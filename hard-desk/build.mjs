@@ -46,7 +46,7 @@ await build({
   logLevel: "warning",
 });
 await build({
-  entryPoints: [join(here, "ui", "styles", crm?"crm-pilot.css":"index.css")],
+  entryPoints: [join(here, "ui", "styles", crm?"crm-desktop.css":"index.css")],
   bundle: true,
   outfile: join(out, "ui", "app.css"),
   loader: { ".woff2": "file", ".svg": "dataurl" },

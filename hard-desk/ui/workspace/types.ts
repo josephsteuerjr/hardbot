@@ -18,6 +18,7 @@ export interface WorkspaceModuleManifest {
 }
 
 export interface WorkspaceManifest {
+  schema_version?: number;
   modules?: readonly (string | WorkspaceModuleManifest)[];
   tree?: readonly WorkspaceModuleManifest[];
   identity_epoch?: WorkspaceEpoch;
@@ -46,6 +47,7 @@ export interface ModuleContext {
 export interface WorkspaceModule {
   id: string;
   label: string;
+  icon?: string;
   title?: string;
   feature?: string;
   hidden?: boolean;

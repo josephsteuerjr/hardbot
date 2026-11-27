@@ -24,11 +24,14 @@ let initialPerson='';
 const grantId=(context=current?.context)=>context?.access_model===2?context.grant_id||null:null;
 const grantScope=(context=current?.context)=>JSON.stringify([context?.actor_uid??null,grantId(context),context?.policy_revision||0]);
 const operationScope=(context=current?.context)=>JSON.stringify([context?.actor_uid??null,grantId(context)]);
+const workspace=(context=current?.context)=>context?.access_model===2 && context.active_workspace!==undefined
+  ? context.active_workspace : context?.workspace;
 const hasModule=(id:string,context=current?.context)=>{
-  const visit=(nodes:any[]):boolean=>nodes.some(node=>node?.id===id||visit(node?.children||[]));
-  return Array.isArray(context?.workspace?.tree)?visit(context.workspace.tree):context?.access_model!==2;
+  const visit=(nodes:unknown):boolean=>Array.isArray(nodes)&&nodes.some(node=>node?.id===id||visit(node?.children));
+  const tree=workspace(context)?.tree;
+  return Array.isArray(tree)?visit(tree):context?.access_model!==2;
 };
-const defaultSection=()=>current?.context?.workspace?.defaultModule||current?.context?.workspace?.default_module||(current?.context?.role==='analyst'?'registry':'portfolio');
+const defaultSection=()=>workspace()?.defaultModule||workspace()?.default_module||(current?.context?.role==='analyst'?'registry':'portfolio');
 const serverRole=(context=current?.context)=>context?.access_model===2?context.grants?.find((grant:any)=>grant.grant_id===grantId(context)&&String(grant.actor_uid)===String(context.actor_uid))?.role:context?.role;
 const fieldAllowed=()=>['employee','owner'].includes(serverRole())&&hasModule('field')&&(current?.context?.capabilities||[]).includes('visit');
 let connectionHost:HTMLElement|undefined,connectionResponse:Reply|undefined;

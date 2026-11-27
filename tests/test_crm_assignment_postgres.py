@@ -14,10 +14,20 @@ import test_crm_assignments as cases
 import test_crm_manager_card as card_cases
 import test_crm_manager_reports as report_cases
 import test_crm_analyst as analyst_cases
+import test_crm_grant_work as grant_cases
+import test_crm_team_activity as activity_cases
 
 pytestmark=pytest.mark.skipif(not os.environ.get('HARD_CRM_TEST_DSN_FILE'),reason='Requires isolated PostgreSQL QA database')
 
 CASES=[f for module in (cases,card_cases,report_cases,analyst_cases) for n,f in vars(module).items() if n.startswith('test_') and callable(f) and set(inspect.signature(f).parameters)=={'crm_world'}]
+
+
+def test_active_workspace_and_assignment_in_postgres(pg_world):
+    grant_cases.test_active_workspace_follows_rights_and_assignment(pg_world)
+
+
+def test_crm_team_activity_in_postgres(pg_world, monkeypatch):
+    activity_cases.test_activity_uses_current_team_and_office_attribution(pg_world, monkeypatch)
 
 
 def test_report_snapshots_and_independent_jobs_in_postgres(pg_world,monkeypatch):

@@ -8,6 +8,7 @@ SCHEMA_VERSION = 1
 REVISION = 1
 
 _CATALOG = (
+    ("activity", "Активность", "activity"),
     ("portfolio", "Портфель", "briefcase"),
     ("registry", "Реестр", "table"),
     ("exchange", "Обмен", "exchange"),
@@ -29,6 +30,7 @@ _CATALOG = (
 )
 _MODULES = {key: dict(title=title, icon=icon) for key, title, icon in _CATALOG}
 _SCOPES = {
+    "activity": ["analytics"],
     "exchange": ["exchange"],
     "field": ["visit"],
     "adoption": ["analytics"],
@@ -40,7 +42,7 @@ _ROLE_MODULES = {
         "active-time", "script", "connection", "help",
     ),
     "manager": (
-        "portfolio", "registry", "manager-statistics", "logistics",
+        "activity", "portfolio", "registry", "manager-statistics", "logistics",
         "active-time", "team", "script", "exchange", "operator", "connection",
     ),
     "analyst": ("registry", "exchange", "statistics", "team", "connection"),
@@ -141,29 +143,49 @@ def require(manifest_value, module_id):
     return node
 
 
-def manifest(principal, requested_module=None):
-    if principal.owner:
-        identifiers = list(catalog_ids())
-        children = {}
+def _active_authorities(principal):
+    for grant in principal.grants:
+        if (_value(grant, "grant_id") == principal.grant_id
+                and principal.grant_id
+                and _value(grant, "actor_uid") == principal.actor_uid
+                and _value(grant, "role") == principal.role
+                and (not principal.owner or _value(grant, "territory") == "all")):
+            return _legacy_authorities(principal)
+    return []
+
+
+def manifest(principal, requested_module=None, *, active_grant=False):
+    selected = active_grant and getattr(principal, "access_model", None) == 2
+    if selected:
+        authorities, grants_mode = _active_authorities(principal), True
+    elif principal.owner:
+        authorities, grants_mode = _legacy_authorities(principal), False
     else:
         authorities, grants_mode = _grant_authorities(principal)
-        identifiers = []
-        children = {}
-        for role, capabilities, server_operator in authorities:
-            if role == "owner":
-                role_ids = list(catalog_ids())
-            else:
-                role_ids = _role_modules(
-                    role, capabilities, server_operator or principal.server_operator,
-                    grants_mode=grants_mode,
-                )
-            for key in role_ids:
-                if key not in identifiers:
-                    identifiers.append(key)
-            if role == "manager" and "script" in role_ids and "tasks" not in identifiers:
-                children["script"] = ["tasks"]
-        if not identifiers:
-            identifiers = ["connection"]
+
+    identifiers = []
+    children = {}
+    for role, capabilities, server_operator in authorities:
+        if role == "owner":
+            role_ids = [key for key in catalog_ids() if not selected or key != "operator"]
+        else:
+            role_ids = _role_modules(
+                role, capabilities, server_operator or principal.server_operator,
+                grants_mode=grants_mode,
+            )
+        for key in role_ids:
+            if key not in identifiers:
+                identifiers.append(key)
+        if role == "manager" and "script" in role_ids and "tasks" not in identifiers:
+            children["script"] = ["tasks"]
+    if selected and not principal.owner and "analytics" not in principal.capabilities:
+        identifiers = [key for key in identifiers if key not in {"manager-statistics", "statistics"}]
+    if selected and "active-time" in identifiers:
+        children["active-time"] = ["shift", "queue"]
+    if selected and principal.role == "analyst" and "connection" in identifiers:
+        children["connection"] = ["queue"]
+    if not identifiers:
+        identifiers = ["connection"]
     tree = []
     for index, key in enumerate(identifiers):
         nested = [

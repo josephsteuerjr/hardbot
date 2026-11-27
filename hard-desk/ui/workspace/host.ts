@@ -11,6 +11,8 @@ export interface WorkspaceHostOptions {
   registry: WorkspaceRegistry;
   view: HTMLElement;
   navigation?: HTMLElement;
+  recoveryNavigation?: HTMLElement;
+  navigationIcon?(module: ResolvedWorkspaceModule): string;
   title?: HTMLElement;
   onLeave?(previous: ModuleContext, next: ModuleContext | null): void;
   onBeforeMount?(context: ModuleContext, previous: ModuleContext | null): void | Promise<void>;
@@ -134,7 +136,8 @@ export class WorkspaceHost {
       }
       this.options.onAfterMount?.(context);
     } catch (error) {
-      if (this.isActive(active, generation)) this.disposeActive();
+      if (!this.isActive(active, generation)) return route;
+      this.disposeActive();
       if ((error as Error)?.name !== 'AbortError') {
         if (this.options.onError) this.options.onError(error, context);
         else throw error;
@@ -149,6 +152,7 @@ export class WorkspaceHost {
     this.generation++;
     this.disposeActive();
     this.options.navigation?.replaceChildren();
+    this.options.recoveryNavigation?.replaceChildren();
     this.states.clear();
     this.routes.clear();
     this.manifest = null;
@@ -175,7 +179,7 @@ export class WorkspaceHost {
         return this.states.get(identity)?.get(key)?.get(module.id) as T | undefined;
       },
       setState: <T>(value: T, requestedScope?: WorkspaceScope): void => {
-        if (this.identity !== identity) return;
+        if (this.identity !== identity || this.active?.context !== context) return;
         const key = requestedScope === undefined ? scope : scopeKey(requestedScope);
         let scopes = this.states.get(identity);
         if (!scopes) this.states.set(identity, scopes = new Map());
@@ -214,16 +218,32 @@ export class WorkspaceHost {
   private renderNavigation(): void {
     const navigation = this.options.navigation;
     if (!navigation || !this.manifest) return;
+    const recovery = this.options.recoveryNavigation;
     const active = this.active?.module;
     const activeRoute = active?.active || active?.id;
-    const buttons = this.manifest.modules.filter(module => !module.hidden).map(module => {
+    const buttons: HTMLButtonElement[] = [];
+    const recoveryButtons: HTMLButtonElement[] = [];
+    for (const module of this.manifest.modules) {
+      if (module.hidden) continue;
       const button = document.createElement('button');
+      button.type = 'button';
       button.dataset.section = module.id;
-      button.textContent = module.label;
+      if (this.options.navigationIcon) {
+        button.innerHTML = this.options.navigationIcon(module);
+        const label = document.createElement('span');
+        label.className = 'workspace-nav-label';
+        label.textContent = module.label;
+        button.append(label);
+        button.title = module.label;
+      } else {
+        button.textContent = module.label;
+      }
       button.classList.toggle('active', module.id === activeRoute);
+      if (module.id === activeRoute) button.setAttribute('aria-current', 'page');
       button.onclick = () => { void this.navigate(module.id); };
-      return button;
-    });
+      (recovery && module.id === 'connection' ? recoveryButtons : buttons).push(button);
+    }
     navigation.replaceChildren(...buttons);
+    recovery?.replaceChildren(...recoveryButtons);
   }
 }

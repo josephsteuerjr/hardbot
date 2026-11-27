@@ -22,6 +22,8 @@ class GrantsBackend(SyntheticBackend):
   value=copy.deepcopy(self.base_context)
   value.update(grant_id=grant_id,grants=copy.deepcopy(GRANTS),access_model=2,policy_revision=1)
   value['workspace']=dict(schema_version=1,revision=1,defaultModule='portfolio',tree=[dict(id='portfolio',title='Портфель',icon='briefcase',order=100,children=[],scopes=[]),dict(id='queue',title='Отправки',icon='outbox',order=200,children=[],scopes=[]),dict(id='connection',title='Подключение',icon='plug',order=300,children=[],scopes=[])])
+  value['active_workspace']=copy.deepcopy(value['workspace'])
+  value['workspace']['tree'].append(dict(id='team',title='Команда',children=[]))
   return value
  async def login(self,body):
   self.base_context=await self.rpc('employee','context',method='GET')
@@ -59,6 +61,8 @@ try:
   page.evaluate('()=>crm.ready()')
   page.evaluate('()=>crm.connect({action:"login",grant_id:"grant-a"})')
   page.wait_for_function('()=>crm.state().then(s=>s.context?.grant_id==="grant-a")')
+  page.locator('[data-section=portfolio]').wait_for(state='attached')
+  assert page.locator('[data-section=team]').count()==0,'The active employee must not see the other workspace'
   owner=page.evaluate('()=>crm.state().then(s=>s.owner)')
   row=page.evaluate('()=>crm.api("GET","work-portfolio").then(r=>r.data.contracts[0])')
   page.evaluate('()=>crm.connect({action:"offline",value:true})')

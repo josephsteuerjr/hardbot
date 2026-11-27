@@ -21,6 +21,7 @@ from . import (
     registry,
     active_time,
     assignments,
+    team_activity,
     manager_reports,
     operator,
     workspace,
@@ -86,7 +87,7 @@ def install(app, host=None, *, authenticate=None):
         from fields import DROPDOWNS
         from . import logistics, tasks
 
-        workspace_manifest = workspace.manifest(p, requested_module)
+        selected_workspace = workspace.manifest(p, requested_module, active_grant=True)
         with storage.connect() as conn:
             cohorts = [
                 dict(r)
@@ -104,7 +105,7 @@ def install(app, host=None, *, authenticate=None):
             staff = tasks.staff(conn, p)
             distribution = assignments.readiness(conn,p)
             logistics_countries = logistics.countries(conn, p)
-        return dict(
+        result = dict(
             schema_version=1,
             employee_uuid=p.employee_uuid,
             actor_uid=p.actor_uid,
@@ -129,8 +130,11 @@ def install(app, host=None, *, authenticate=None):
                                  and p.employee_scope == p.primary_manager_scope),
             distribution=distribution,
             logistics_countries=logistics_countries,
-            workspace=workspace_manifest,
+            workspace=workspace.manifest(p) if p.access_model == 2 else selected_workspace,
         )
+        if p.access_model == 2:
+            result['active_workspace'] = selected_workspace
+        return result
 
     async def dispatch(request):
         try:
@@ -174,6 +178,8 @@ def install(app, host=None, *, authenticate=None):
                     result = await asyncio.to_thread(handlers[action], p, **dict(request.query))
                 elif action == 'active-time':
                     result = await asyncio.to_thread(active_time.summary, p, **dict(request.query))
+                elif action == 'activity':
+                    result = await asyncio.to_thread(team_activity.read, p, **dict(request.query))
                 elif action == "portfolio":
                     result = await asyncio.to_thread(
                         store.portfolio,

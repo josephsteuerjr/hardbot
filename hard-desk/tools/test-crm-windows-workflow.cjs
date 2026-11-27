@@ -98,11 +98,23 @@ async function run(){
     await click('#back');await until(()=>exists('[data-task-row]'),'return to tasks');
     await click('[data-task-complete="'+task.entity_id+'"]');await until(allAccepted,'task completion accepted');
     await click('[data-task-filter=done]');await until(()=>exists('[data-task-row="'+task.entity_id+'"]'),'completed employee task');
+    await section('field','[data-field-person]');
+    await click('[data-field-person]');await until(()=>exists('#card-panel [data-action=visit]'),'field card');
+    await click('#back');await until(()=>exists('[data-field-person]'),'return to visits');
     await section('shift','#shift-start');await click('#shift-start');await until(()=>exists('#shift-pause'),'started shift');
     await click('#shift-pause');await until(()=>js('document.querySelector("#shift-pause")?.innerText==="Продолжить"'),'break');
     await click('#shift-pause');await until(()=>js('document.querySelector("#shift-pause")?.innerText==="Перерыв"'),'resumed');
     await click('#shift-finish');await until(()=>exists('#shift-start'),'closed shift');
-    await role('manager');await section('tasks','[data-task-filter=done]');await click('[data-task-filter=done]');
+    await role('manager');
+    await section('activity','[data-activity-event]');
+    await until(()=>js('document.querySelector("#activity-events")?.innerText.includes("QA employee call")'),'scoped team activity');
+    await screenshot('04-team-activity');
+    await click('[data-activity-kind=visit]');
+    await until(()=>js('!document.querySelector("#activity-events")?.innerText.includes("QA employee visit")'),'activity filter');
+    await click('[data-activity-event]');
+    await until(()=>exists('#card-panel [data-tab=history]'),'activity opens the card history');
+    await click('#back');await until(()=>exists('[data-activity-event]'),'return to event feed');
+    await section('tasks','[data-task-filter=done]');await click('[data-task-filter=done]');
     await until(()=>exists('[data-task-row="'+task.entity_id+'"]'),'manager sees completion');
     const completed=(await api('tasks',{status:'done',employee_uuid:employee.employee_uuid})).tasks.find(t=>t.entity_id===task.entity_id);assert.equal(completed?.status,'done');
     await screenshot('04-manager-completed');
@@ -128,7 +140,7 @@ async function run(){
     assert.equal(own.role,'observer');
     fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,actualMain:true,actualBackend:true,
       managerScript:true,employeeTaskAndCompletion:true,taskReturn:true,shift:true,cabinetAndShiftApi:true,
-      courierOfflineDelivery:true,observerReadOnly:true},null,2));
+      courierOfflineDelivery:true,observerReadOnly:true,fieldRoute:true,teamActivity:true},null,2));
     app.quit();
   }catch(error){
     fs.writeFileSync(path.join(qa,'failure.txt'),error.stack||String(error));

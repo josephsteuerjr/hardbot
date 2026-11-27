@@ -36,6 +36,16 @@ check('logistics module alone is insufficient',!nativeCapability(context('logist
 check('other actor grants do not expand native access',!nativeCapability(context('employee',['exchange'],['connection'],{actor_uid:101,grants:[{actor_uid:202,role:'owner',territory:'all',capabilities:features}]}),'admin'));
 check('malformed workspace fails closed',!nativeCapability({role:'analyst',capabilities:['exchange'],workspace:{tree:[{id:'exchange',children:{}}]}},'admin'));
 check('explicit empty workspace does not reactivate legacy admin',!nativeCapability(context('analyst',['exchange'],[]),'admin'));
+const otherWorkspace=context('analyst',['exchange'],['exchange'],{access_model:2,grant_id:'statistics-grant'});
+otherWorkspace.active_workspace=context('analyst',[],['statistics','connection']).workspace;
+check('model 2 cannot borrow an admin module from the compatibility manifest',!nativeCapability(otherWorkspace,'admin'));
+const selectedOwner=context('owner',[],['exchange'],{owner:true,access_model:2,grant_id:'owner-grant'});
+check('model 2 owner with an unavailable manifest can only recover',!nativeCapability(selectedOwner,'admin'));
+selectedOwner.active_workspace=selectedOwner.workspace;
+check('confirmed owner exchange retains account tools',nativeCapability(selectedOwner,'admin'));
+const logisticManager=context('manager',['logistics'],['logistics'],{access_model:2,grant_id:'logistics-grant'});
+logisticManager.active_workspace=logisticManager.workspace;
+check('selected logistics grant permits a manager to open its workbook',nativeCapability(logisticManager,'workbook-logistics'));
 check('legacy administration remains available in model 1',legacyAdministrationAllowed(legacy('manager',[],{access_model:1})));
 check('scoped model 2 cannot use broad legacy administration',!legacyAdministrationAllowed(legacy('manager',[],{access_model:2})));
 check('global owner can use legacy administration',legacyAdministrationAllowed(legacy('owner',[],{access_model:2,owner:true})));

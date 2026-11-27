@@ -7,12 +7,14 @@ import {mountManagerReports} from './crm-manager-reports';
 import {mountManagerTeam} from './crm-manager-team';
 import {bindPortfolioFilters,portfolioFiltersMarkup,restorePortfolioFilters,type PortfolioFilters} from './crm-portfolio-filters';
 import {mountTeamResults} from './crm-team-results';
+import {mountTeamActivity} from './crm-team-activity';
 import {mountAnalyst} from './crm-analyst';
 import {mountOperator} from './crm-operator';
 import {mountLogistics, mountLogisticsCall} from './crm-logistics';
 import {decimalText} from './crm-format';
+import {icon} from './kit/dom';
 import {grantLabel} from './workspace/grant-label';
-import {WorkspaceHost,WorkspaceRegistry,workspaceManifestModules,type ModuleContext,type WorkspaceManifest,type WorkspaceModule,type WorkspaceModuleManifest} from './workspace';
+import {WorkspaceHost,WorkspaceRegistry,workspaceManifestModules,workspaceModuleId,type ModuleContext,type WorkspaceManifest,type WorkspaceModule,type WorkspaceModuleManifest} from './workspace';
 import type {UpdateState} from '../src/main/updates';
 type API = {
   renderLegacyVisits?(host:HTMLElement,previous?:HTMLElement|null):void;
@@ -97,7 +99,7 @@ let portfolioView='mine', portfolioWork='all', portfolioEmployee='', portfolioSe
 let portfolioFilters:PortfolioFilters={}, portfolioFiltersOpen=false;
 let portfolioCallQueue='today';
 let disposeSection:(()=>void)|undefined;
-let portfolioIdentity='',portfolioGeneration=0, portfolioLoading=false;
+let portfolioIdentity='',portfolioGeneration=0, portfolioLoading=false, bootGeneration=0;
 let analystIdentity='';
 let taskStatus='open',taskEmployee='all',taskWork='all',taskSearch='',taskOffset=0,taskGeneration=0;
 let cardOrigin='portfolio',taskSelectClient=false,newTaskAssignee='';
@@ -280,7 +282,8 @@ async function syncCurrentView(force=false) {
     const openSaves=Array.from(document.querySelectorAll<HTMLElement>('[data-operation]'))
       .filter(el=>el.querySelector('details[open]')).map(el=>el.dataset.operation);
     const othersOpen=!!document.querySelector('[data-other-saves][open]');
-    const main=document.querySelector('main')!;const scroll=main.scrollTop;
+    const scroller=$('card-panel-body') || document.querySelector('main')!;
+    const scroll=scroller.scrollTop;
     clearTimeout(cardRetryTimer);card=result.data;cardRefreshPending=!!result.stale;
     if(result.stale){$('connection').textContent='Сохранённая копия · '+date(result.stale);retryCard(person);}
     else {
@@ -295,7 +298,7 @@ async function syncCurrentView(force=false) {
     for(const host of document.querySelectorAll<HTMLElement>('[data-operation]'))
       if(openSaves.includes(host.dataset.operation))host.querySelector('details')?.setAttribute('open','');
     if(othersOpen)document.querySelector('[data-other-saves]')?.setAttribute('open','');
-    main.scrollTop=scroll;
+    scroller.scrollTop=scroll;
   }else if(section==='tasks' && !$<HTMLDialogElement>('dialog').open){await tasksPage();}
   else if(section==='queue'){await queuePage();}
 }
@@ -359,7 +362,7 @@ function workspaceModule(id:string,label:string,title=label,feature?:string):Wor
   return {id,label,title,feature,mount:moduleContext=>mountWorkspaceModule(id,moduleContext)};
 }
 export function createCrmWorkspaceRegistry():WorkspaceRegistry {
-  return new WorkspaceRegistry().register(
+  const registry = new WorkspaceRegistry().register(
     workspaceModule('portfolio','Портфель','Портфель','portfolio'),
     workspaceModule('field','Маршрут'),
     workspaceModule('manager-statistics','Показатели','Показатели команды'),
@@ -379,6 +382,8 @@ export function createCrmWorkspaceRegistry():WorkspaceRegistry {
     workspaceModule('connection','Подключение','Подключение','shell'),
     workspaceModule('help','Справка','Справка','shell'),
   );
+  if (crm.platform !== 'mobile') registry.register(workspaceModule('activity','Активность','Активность','analytics'));
+  return registry;
 }
 function legacyWorkspaceManifest():WorkspaceManifest {
   const mobileSignIn=crm.platform==='mobile'&&!context&&state.connection.mode!=='synthetic';
@@ -430,6 +435,21 @@ function legacyWorkspaceManifest():WorkspaceManifest {
   };
 }
 function currentWorkspaceManifest():WorkspaceManifest {
+  if (context?.access_model === 2 && (crm.platform !== 'mobile' || context.active_workspace !== undefined)) {
+    const active = context.active_workspace as WorkspaceManifest | undefined;
+    const modules = active?.schema_version === 1 && context.grant_id
+      ? workspaceManifestModules(active).filter(entry => workspaceRegistry.has(workspaceModuleId(entry)))
+      : [];
+    if (!modules.some(entry => workspaceModuleId(entry) === 'connection')) modules.push({id:'connection'});
+    return {
+      modules,
+      identity_epoch: state.owner || 'anonymous',
+      policy_epoch: context.policy_revision ?? active?.revision,
+      scope: context.grant_id,
+      defaultModule: crm.platform !== 'mobile' && context.role === 'manager' && modules.some(entry => workspaceModuleId(entry) === 'activity')
+        ? 'activity' : active?.defaultModule,
+    };
+  }
   const legacy=legacyWorkspaceManifest();
   const server=context?.workspace;
   if(!server)return legacy;
@@ -447,7 +467,8 @@ function currentWorkspaceManifest():WorkspaceManifest {
     identity_epoch:server.identity_epoch??legacy.identity_epoch,
     policy_epoch:server.policy_epoch??server.revision??legacy.policy_epoch,
     scope:server.scope??server.scope_id??legacy.scope,
-    default_module:server.default_module??server.defaultModule??server.default??legacy.default_module,
+    default_module:crm.platform !== 'mobile' && context?.role === 'manager' && has('activity')
+      ? 'activity' : server.default_module??server.defaultModule??server.default??legacy.default_module,
   };
 }
 function workspaceHasModule(id:string):boolean {
@@ -461,9 +482,33 @@ function saveWorkspaceScroll(moduleContext?:ModuleContext){
   const saved=moduleContext.getState<Record<string,any>>()||{};
   moduleContext.setState({...saved,scroll:document.querySelector('main')!.scrollTop});
 }
+
+const workspaceIcons: Record<string, string> = {
+  activity:'activity', portfolio:'registry', registry:'registry', exchange:'download', 'manager-statistics':'report',
+  statistics:'report', cabinet:'report', queue:'mail', field:'activity', tasks:'promises',
+  'active-time':'today', team:'team', script:'phone', shift:'today', adoption:'activity',
+  logistics:'links', operator:'service', connection:'device', help:'report',
+};
+
+function cardSurface() {
+  return $('card-panel-body') || $('view');
+}
+
+function closeCardPanel() {
+  const panel = $('card-panel');
+  if (!panel) return;
+  panel.hidden = true;
+  $('card-panel-body').replaceChildren();
+  $('view').inert = false;
+  document.body.classList.remove('with-card-panel');
+}
+
 function createWorkspaceHost():WorkspaceHost {
+  const recoveryNavigation = $('recovery-navigation') || undefined;
   return new WorkspaceHost({
     registry:workspaceRegistry,view:$('view'),navigation:$('navigation'),title:$('title'),
+    recoveryNavigation,
+    navigationIcon: recoveryNavigation ? module => icon(workspaceIcons[module.id] || 'channels') : undefined,
     onLeave:previous=>{if(!activePerson)saveWorkspaceScroll(previous);},
     onDispose:()=>{disposeSection?.();disposeSection=undefined;},
     onRoute:(route,module)=>{
@@ -474,6 +519,7 @@ function createWorkspaceHost():WorkspaceHost {
     onBeforeMount:()=>{
       ++renderGeneration;
       clearTimeout(cardRetryTimer);
+      closeCardPanel();
       activePerson='';cardSyncGeneration++;lastCardAcknowledgements='';cardRefreshPending=false;
       taskSelectClient=false;newTaskAssignee='';
       document.getElementById('manager-tools-tabs')?.remove();
@@ -517,8 +563,16 @@ async function mountWorkspaceModule(route:string,moduleContext:ModuleContext):Pr
     if(valid())disposeSection=stop;else stop();return;
   }
   const handlers:Record<string,()=>void|Promise<void>>={
+    activity:()=>mountTeamActivity(moduleContext,crm,()=>moduleContext.valid()&&generation===renderGeneration,
+      (person,event)=>openCard(person,undefined,event)),
     portfolio:()=>portfolio(),
-    field:()=>{if(crm.renderFieldWorkspace)disposeSection=crm.renderFieldWorkspace($('view'),openCard,()=>moduleContext.valid()&&generation===renderGeneration);},
+    field:()=>{
+      if(crm.renderFieldWorkspace){
+        disposeSection=crm.renderFieldWorkspace($('view'),openCard,()=>moduleContext.valid()&&generation===renderGeneration);
+        return;
+      }
+      return desktopVisitRoute(moduleContext);
+    },
     'manager-statistics':()=>managerStatistics(moduleContext),
     team:managerTeam,
     operator:()=>mountOperator($('view'),()=>request('GET','operator-status'),()=>moduleContext.valid()&&generation===renderGeneration),
@@ -535,32 +589,44 @@ async function mountWorkspaceModule(route:string,moduleContext:ModuleContext):Pr
   await handler();
 }
 async function boot(openWork=false) {
+  const openingGeneration = ++bootGeneration;
   if(crm.platform==='mobile')await crm.ready?.();
-  state = await crm.state();
+  const next = await crm.state();
+  if (openingGeneration !== bootGeneration) return;
+  state = next;
   if(!state || state.ok===false || !state.connection)throw Error(state?.text || 'Не удалось прочитать защищённый профиль CRM.');
   document.title=state.product||'Взыскание';
   if(analystIdentity&&analystIdentity!==state.owner){location.reload();return;}
   context = state.context;
   const mobileTarget=crm.initialSection?.();if(mobileTarget)section=mobileTarget;
-  if(openWork&&context)section=workSection(context.role);
+  const initialWindowsEntry = crm.platform !== 'mobile' && !workspaceHost && section === 'portfolio' &&
+    state.connection.mode === 'remote';
+  if (context && (openWork || initialWindowsEntry))
+    section = context.role === 'manager' && workspaceHasModule('activity') ? 'activity' : workSection(context.role);
   document.body.classList.toggle('crm-analyst',context?.role==='analyst');
   if(context?.role==='analyst')analystIdentity=state.owner;
-  if (portfolioIdentity!==context?.employee_uuid) {
+  const identity = state.owner || context?.employee_uuid || '';
+  if (portfolioIdentity !== identity) {
+    const [tasksResult, portfolioResult] = await Promise.all([
+      crm.draft('task-view', undefined, state.owner),
+      crm.draft('portfolio-view', undefined, state.owner),
+    ]);
+    if (openingGeneration !== bootGeneration) return;
     taskSelectClient=false;newTaskAssignee='';cardOrigin='portfolio';managerReportWork='soft';
-    portfolioIdentity=context?.employee_uuid || '';
+    portfolioIdentity = identity;
     portfolioView=['manager','owner','analyst','observer'].includes(context?.role)?'all':'mine';
     portfolioEmployee=context?.employee_uuid || '';portfolioWork='all';portfolioSearch='';portfolioOffset=0;
     portfolioFilters={};portfolioFiltersOpen=false;portfolioCallQueue='today';
     taskStatus='open';taskEmployee=['manager','analyst','observer','owner'].includes(context?.role)?'all':context?.employee_uuid;
     taskWork='all';taskSearch='';taskOffset=0;
-    const savedTasks=(await crm.draft('task-view')).data;
+    const savedTasks = tasksResult.data;
     if(savedTasks){
       if(['open','today','overdue','done','all'].includes(savedTasks.status))taskStatus=savedTasks.status;
       if(['all','call','visit','delivery'].includes(savedTasks.work))taskWork=savedTasks.work;
       if(savedTasks.employee==='all' && ['manager','analyst','observer','owner'].includes(context?.role)
           || (context?.staff || []).some((p:any)=>p.employee_uuid===savedTasks.employee))taskEmployee=savedTasks.employee;
     }
-    const saved=(await crm.draft('portfolio-view')).data;
+    const saved = portfolioResult.data;
     if(saved && ['mine','all'].includes(saved.view)) {
       portfolioView=saved.view;
       portfolioWork=['all','call','visit','both','delivery','logistics'].includes(saved.work)?saved.work:'all';
@@ -571,6 +637,11 @@ async function boot(openWork=false) {
     }
   }
   $("identity").textContent = context ? ({owner:'Владелец',manager:'Руководитель',observer:'Наблюдатель',courier:'Курьер',analyst:'Аналитик',logistic:'Логист'} as any)[context.role] || 'Сотрудник' : 'Вход в CRM';
+  const activeGrant = state.context?.grants?.find((grant:any) => grant.grant_id === state.context?.grant_id);
+  if ($('workspace-switch')) {
+    $('workspace-switch').hidden = availableWorkspaceGrants().length < 2;
+    if (activeGrant) $('identity').textContent = grantLabel(activeGrant);
+  }
   $("version").textContent = state.version;
   const mobileSignIn = crm.platform === 'mobile' && !context && state.connection.mode !== 'synthetic';
   $("connection").textContent = mobileSignIn ? '' : state.offline ? 'Нет связи · ввод сохранён '+savedOn :
@@ -578,15 +649,17 @@ async function boot(openWork=false) {
     state.connection.mode === 'unconfigured' ? 'Нужен вход · данные сохранены' : 'Связь есть · '+state.connection.server;
   if(!workspaceHost)workspaceHost=createWorkspaceHost();
   const manifest=currentWorkspaceManifest();
-  if(crm.platform!=='mobile'&&manifest.modules){
+  if(crm.platform!=='mobile'&&!$('recovery-navigation')&&manifest.modules){
     const connection=manifest.modules.find(module=>(typeof module==='string'?module:module.id)==='connection');
     if(connection)manifest.modules=[connection,...manifest.modules.filter(module=>module!==connection)];
   }
   const opening=workspaceHost.open(manifest,context?section:'connection');
   if(workspaceHost.currentRoute && crm.platform!=='mobile')void crm.ready?.().catch(reportError);
   await opening;
+  if (openingGeneration !== bootGeneration) return;
   section=workspaceHost.currentRoute||section;
-  const initialPerson=crm.initialPerson?.();if(context&&initialPerson)await openCard(initialPerson);
+  const initialPerson=crm.initialPerson?.();
+  if(context&&initialPerson&&section!=='connection'&&workspaceHasModule(section))await openCard(initialPerson);
   telemetry("client_ready", "shell", {
     duration_ms: Math.round(performance.now()),
   });
@@ -716,7 +789,9 @@ async function managerTeam(){
   const generation=renderGeneration,expectedOwner=state.owner;
   const valid=()=>generation===renderGeneration&&section==='team';
   const host=$('view');
-  host.innerHTML='<div class="tabs"><button data-team-tab="results" class="active" aria-pressed="true">Результаты</button><button data-team-tab="access" aria-pressed="false">Доступы и устройства</button></div><div id="team-content"></div>';
+  const showResults = context.access_model !== 2 || can('analytics');
+  host.innerHTML='<div class="tabs">'+(showResults?'<button data-team-tab="results">Результаты</button>':'')+
+    '<button data-team-tab="access">Доступы и устройства</button></div><div id="team-content"></div>';
   const content=host.querySelector<HTMLElement>('#team-content')!;
   const tabs=host.querySelectorAll<HTMLButtonElement>('[data-team-tab]');
   const api={...crm,draft:(key:string,value?:any)=>crm.draft(key,value,expectedOwner),
@@ -742,7 +817,7 @@ async function managerTeam(){
   };
   disposeSection=()=>{subview++;stop?.();};
   for(const button of tabs)button.onclick=()=>void show(button.dataset.teamTab!).catch(reportError);
-  await show('results');
+  await show(showResults?'results':'access');
 }
 
 async function managerRegistry(){
@@ -751,6 +826,56 @@ async function managerRegistry(){
   const api={...crm,draft:(key:string,value?:any)=>crm.draft(key,value,expectedOwner),registryEdit:(body:any)=>crm.registryEdit(body,expectedOwner),queue:(action?:string,id?:string)=>crm.queue(action,id,expectedOwner)};
   const stop=await mountRegistry($('view'),api,valid,{manager:true,distribution:context.distribution?.enabled,openPerson:id=>void openCard(id).catch(reportError)});
   if(valid())disposeSection=stop;else stop();
+}
+
+async function desktopVisitRoute(moduleContext: ModuleContext) {
+  const host = moduleContext.view;
+  const saved = moduleContext.getState<{search?:string; offset?:number}>();
+  let offset = saved?.offset || 0;
+  let generation = 0;
+  host.innerHTML = `<form id="route-search" class="toolbar">
+    <input type="search" name="address" aria-label="Поиск выезда" maxlength="200"
+      placeholder="Клиент, договор, адрес" value="${esc(saved?.search || '')}">
+    <button type="submit">Найти</button>
+  </form><p id="route-status" role="status"></p><div id="route-rows"></div>
+  <div class="toolbar"><button id="route-prev">Назад</button><button id="route-next">Далее</button></div>`;
+  const form = $<HTMLFormElement>('route-search');
+  const input = form.elements.namedItem('address') as HTMLInputElement;
+  const previous = $<HTMLButtonElement>('route-prev');
+  const next = $<HTMLButtonElement>('route-next');
+  const pageSize = 100;
+
+  async function load(page: number) {
+    const requestId = ++generation;
+    const search = input.value.trim();
+    previous.disabled = next.disabled = true;
+    $('route-status').textContent = 'Загрузка…';
+    const result = await crm.api('GET','work-portfolio',undefined,{work:'visit',search,offset:page,limit:pageSize});
+    if (!moduleContext.valid() || requestId !== generation) return;
+    if (!result.ok) {
+      $('route-rows').replaceChildren();
+      $('route-status').textContent = result.text || 'Маршрут недоступен.';
+      return;
+    }
+    offset = page;
+    moduleContext.setState({ ...moduleContext.getState<object>(), search, offset });
+    const data = result.data;
+    $('route-status').textContent = data.total_contracts ? `Выезды · ${data.total_contracts}` : 'Назначенных выездов нет.';
+    $('route-rows').innerHTML = data.contracts.length ? table(['Клиент','Договор','Адрес','Результат'],data.contracts.map((row:any) =>
+      `<tr><td><button class="link" data-field-person="${esc(row.person_uuid)}">${esc(row.client_name)}</button></td>
+        <td>${esc(row.external_id)}</td><td>${esc(row.fields.address_customer || row.fields.address || '—')}</td>
+        <td>${esc(row.fields.call_status || '—')}</td></tr>`)) : '';
+    $('route-rows').querySelectorAll<HTMLButtonElement>('[data-field-person]').forEach(button => {
+      button.onclick = () => void openCard(button.dataset.fieldPerson!).catch(reportError);
+    });
+    previous.disabled = offset === 0;
+    next.disabled = !data.has_more;
+  }
+
+  form.onsubmit = event => { event.preventDefault(); void load(0).catch(reportError); };
+  previous.onclick = () => void load(Math.max(0, offset - pageSize)).catch(reportError);
+  next.onclick = () => void load(offset + pageSize).catch(reportError);
+  await load(offset);
 }
 
 async function portfolio(search = portfolioSearch, offset=portfolioOffset, selectedFilters=portfolioFilters) {
@@ -875,13 +1000,21 @@ async function openCard(person: string, visitContract?:string, resultEvent?:stri
   portfolioGeneration++;
   taskGeneration++;const generation=++renderGeneration;
   activePerson=person;cardSyncGeneration++;lastCardAcknowledgements='';cardRefreshPending=false;
-  const linkedSection=['registry','tasks','team','field','manager-statistics'].includes(section)?section:'portfolio';
+  const linkedSection=['activity','registry','tasks','team','field','manager-statistics'].includes(section)?section:'portfolio';
   crm.navigated?.({section:linkedSection,person});
   card=null;cardScript=null;cardRefreshError='';
   const createTask=taskSelectClient;
   cardOrigin=createTask?'tasks':linkedSection;
   taskSelectClient=false;
-  $('view').innerHTML='<p role="status">Загрузка карточки…</p>';
+  const panel = $('card-panel');
+  const surface = cardSurface();
+  if (panel) {
+    $('card-panel-title').textContent = 'Карточка клиента';
+    panel.hidden = false;
+    $('view').inert = true;
+    document.body.classList.add('with-card-panel');
+  }
+  surface.innerHTML='<p role="status">Загрузка карточки…</p>';
   try {
     const loaded = await request("GET", "card", undefined, { person_uuid: person });
     let loadedScript = null;
@@ -894,7 +1027,10 @@ async function openCard(person: string, visitContract?:string, resultEvent?:stri
     tab = resultEvent?'history':'overview';
     telemetry("feature_opened", "card");
     await renderCard();
-    document.querySelector('main')!.scrollTop=0;
+    if (generation !== renderGeneration) return;
+    const scroller = panel ? surface : document.querySelector('main')!;
+    scroller.scrollTop = 0;
+    if (panel) $('card-panel-close').focus({preventScroll:true});
     if(resultEvent){
       const event=document.querySelector<HTMLElement>(`[data-history-event="${CSS.escape(resultEvent)}"]`);
       if(event)event.scrollIntoView({block:'center'});
@@ -912,14 +1048,15 @@ async function openCard(person: string, visitContract?:string, resultEvent?:stri
   } catch (e) {
     if(generation!==renderGeneration || (e as Error).name==='AbortError')return;
     activePerson='';card=null;cardScript=null;
-    $('view').innerHTML=button('card-load-back',cardOrigin==='tasks'?'Вернуться к задачам':'Вернуться к портфелю');
+    surface.innerHTML=button('card-load-back','Вернуться к списку');
     bind('card-load-back',()=>go(cardOrigin));
     notice((e as Error).message);
   }
 }
 async function renderCard() {
   const showCardScript=tab==='overview'&&!!cardScript?.script;
-  $("title").textContent = card.person.name || "Карточка клиента";
+  const surface = cardSurface();
+  ($('card-panel-title') || $("title")).textContent = card.person.name || "Карточка клиента";
   const actions = [
     "call",
     "visit",
@@ -941,12 +1078,16 @@ async function renderCard() {
     ["payments", "Оплаты"],
     ["documents", "Документы"],
   ];
-  $("view").innerHTML =
+  surface.innerHTML =
     `<div class="toolbar">${button("back", cardOrigin==='tasks'?'← Задачи':"← Портфель")}${button('card-refresh','Обновить карточку')}${actions.map((k) => `<button data-action="${k}"${k === "call" ? ' class="primary"' : ""}>${labels[k]}</button>`).join("")}</div><section id="card-saves" aria-label="Отправка результатов"></section><div class="tabs">${tabs.map(([id, title]) => `<button data-tab="${id}" class="${tab === id ? "active" : ""}">${title}</button>`).join("")}</div><div class="card-workspace${showCardScript ? ' with-script' : ''}"><div id="card-content"></div>${showCardScript ? `<aside class="card-script-watermark" aria-label="Скрипт разговора"><h2>${esc(cardScript.script.title)}</h2>${cardScript.script.steps.map((step: any) => `<section><h3>${esc(step.title)}</h3><p>${esc(step.text)}</p></section>`).join('')}<small>Версия ${esc(cardScript.published_revision)}</small></aside>` : ''}</div>`;
-  $('back').textContent=cardOrigin==='tasks'?'← Задачи':cardOrigin==='registry'?'← Реестр':cardOrigin==='team'?'← Команда':cardOrigin==='field'?'← Маршрут':cardOrigin==='manager-statistics'?'← Показатели':'← Портфель';
+  const originTitles: Record<string, string> = {
+    activity:'Активность', tasks:'Задачи', registry:'Реестр', team:'Команда',
+    field:'Маршрут', 'manager-statistics':'Показатели',
+  };
+  $('back').textContent='← '+(originTitles[cardOrigin] || 'Портфель');
   bind("back", () => go(cardOrigin));
   if(crm.platform!=='mobile'){
-    const secondary=[...$('view').querySelectorAll<HTMLButtonElement>('[data-action]')].filter(b=>!['call','visit','delivery','note'].includes(b.dataset.action!));
+    const secondary=[...surface.querySelectorAll<HTMLButtonElement>('[data-action]')].filter(b=>!['call','visit','delivery','note'].includes(b.dataset.action!));
     if(secondary.length){
       const menu=document.createElement('details');menu.className='card-more-actions';
       menu.innerHTML='<summary>Другие действия</summary><div></div>';
@@ -962,14 +1103,14 @@ async function renderCard() {
     });
   }
   bind('card-refresh',()=>syncCurrentView(true));
-  document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach(
+  surface.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach(
     (b) =>
       (b.onclick = () => {
         tab = b.dataset.tab!;
-        void renderCard().then(()=>document.querySelector<HTMLElement>(`#view .tabs [data-tab="${tab}"]`)?.scrollIntoView({block:'nearest',inline:'nearest'}));
+        void renderCard().then(()=>surface.querySelector<HTMLElement>(`.tabs [data-tab="${tab}"]`)?.scrollIntoView({block:'nearest',inline:'nearest'}));
       }),
   );
-  document
+  surface
     .querySelectorAll<HTMLButtonElement>("[data-action]")
     .forEach((b) => (b.onclick = () => void action(b.dataset.action!)));
   const host = $("card-content");
@@ -1807,6 +1948,15 @@ async function adoption() {
   await load();
 }
 
+function availableWorkspaceGrants() {
+  const authority = state.context;
+  if (authority?.access_model !== 2 || !Array.isArray(authority.grants)) return [];
+  return authority.grants.filter((grant:any) => String(grant.actor_uid) === String(authority.actor_uid)
+    && (authority.account_bound || grant.role === authority.role
+      || state.connection.source === 'manager'
+         && ['manager','owner'].includes(authority.role) && ['manager','owner'].includes(grant.role)));
+}
+
 async function connection(host:HTMLElement=document.getElementById('view')!) {
   if(crm.renderConnection){await crm.renderConnection(host,boot);return;}
   const $=<T extends HTMLElement=HTMLElement>(id:string)=>(id==='view'?host:host.querySelector('#'+id)) as T;
@@ -1814,8 +1964,8 @@ async function connection(host:HTMLElement=document.getElementById('view')!) {
   if(!state || state.ok===false || !state.connection)throw Error(state?.text || 'Не удалось прочитать защищённый профиль CRM.');
   const savedLogins = state.existingLogins || [{source:'manager',label:'Руководитель',available:state.existingManager?.available}];
   const available = savedLogins.filter((entry:any)=>entry.available);
-  const grants = state.grantCandidates?.length ? state.grantCandidates :
-    state.context?.access_model === 2 && state.context?.grants?.length > 1 ? state.context.grants : [];
+  const selectable = availableWorkspaceGrants();
+  const grants = state.grantCandidates?.length ? state.grantCandidates : selectable.length > 1 ? selectable : [];
   const grantChoice = grants.length ? `<div class="help"><h2>Рабочее место</h2><div class="toolbar"><select id="grant-choice" aria-label="Рабочее место">${grants.map((grant:any)=>`<option value="${esc(grant.grant_id)}"${grant.grant_id===state.context?.grant_id?' selected':''}>${esc(grantLabel(grant))}</option>`).join('')}</select>${button('grant-connect','Открыть рабочее место',true)}</div></div>` : '';
   const current = state.context ? `<h2>Текущее подключение</h2><p>${state.connection.mode==='synthetic'?'Проверочная база · синтетические данные':esc(state.connection.server)}</p>${button('connection-continue','Продолжить работу',true)}` : '';
   $("view").innerHTML =
@@ -1851,12 +2001,13 @@ async function connection(host:HTMLElement=document.getElementById('view')!) {
     savedDetails.append(description,actions);savedHeading.remove();
   }
   bind('grant-connect',async()=>{
-    const result=await crm.connect({action:'existing-login',source:state.connection.source,grant_id:$<HTMLSelectElement>('grant-choice').value});
+    const result=await crm.connect({action:'existing-login',source:state.grantCandidateSource || state.connection.source,
+      grant_id:$<HTMLSelectElement>('grant-choice').value});
     if(!result.ok)throw Error(result.text||'Полномочие не подтверждено.');
-    await boot();
+    await boot(true);
   });
-  bind('connection-continue',()=>go(workSection(context?.role)));
-  $('view').insertAdjacentHTML('beforeend',`<details class="diagnostics"><summary>Диагностика подключения</summary><div class="actions">${button('diagnostic-run','Проверить и восстановить')}${button('diagnostic-queue','Очередь и сверка')}</div><div id="diagnostic-result" role="status"></div></details>`);
+  bind('connection-continue',()=>go(workspaceHost?.home() || workSection(context?.role)));
+  $('view').insertAdjacentHTML('beforeend',`<details class="diagnostics"><summary>Диагностика подключения</summary><div class="actions">${button('diagnostic-run','Проверить и восстановить')}${workspaceHasModule('queue')?button('diagnostic-queue','Очередь и сверка'):''}</div><div id="diagnostic-result" role="status"></div></details>`);
   const diagnose=async(repair=false)=>{
     if(!crm.diagnostics)return;
     const generation=renderGeneration,button=$<HTMLButtonElement>('diagnostic-run');button.disabled=true;
@@ -1871,7 +2022,11 @@ async function connection(host:HTMLElement=document.getElementById('view')!) {
   bind('diagnostic-report',async()=>{const result=await crm.diagnosticsReport?.();if(result && !result.ok)throw Error(result.text);});
   bind('diagnostic-run',()=>diagnose(true));bind('diagnostic-queue',()=>go('queue'));
   void diagnose().catch(reportError);
-  bind('connection-refresh',()=>connection());
+  bind('connection-refresh',async()=>{
+    const result=await crm.connect({action:'refresh-workspace'});
+    await boot();
+    if (!result.ok) throw Error(result.text || 'Сервер не подтвердил рабочее место.');
+  });
   $('view').querySelectorAll<HTMLButtonElement>('[data-existing-source]').forEach(element=>{
     bind(element.id || (element.id='saved-login-'+element.dataset.existingSource),async()=>{
       const buttons=$('view').querySelectorAll<HTMLButtonElement>('button');
@@ -1946,6 +2101,7 @@ crm.onChange?.(event=>{
   else if(event.type==='identity'){
     clearTimeout(cardRetryTimer);
     workspaceHost?.dispose();workspaceHost=undefined;
+    closeCardPanel();
     renderGeneration++;activePerson='';cardSyncGeneration++;card=null;context=null;
     $<HTMLDialogElement>('dialog').close();
     void boot().catch(reportError);
@@ -1965,11 +2121,42 @@ crm.onChange?.(event=>{
 });
 crm.onNavigate?.(async route=>{
   $<HTMLDialogElement>('dialog').close();
-  if(!document.querySelector(`#navigation [data-section="${CSS.escape(route.section)}"]`)&&!['queue','tasks','shift','script','help'].includes(route.section))return;
-  await go(route.section);if(route.person)await openCard(route.person);
+  const destination = route.section === 'overview' ? 'portfolio' : route.section;
+  if (!workspaceHasModule(destination)) return;
+  await go(destination);
+  if (route.person && workspaceHost?.currentRoute === destination) await openCard(route.person);
 });
 window.addEventListener('focus',()=>{if(activePerson)scheduleSync(true);});
 if(crm.update)mountUpdates(crm.update);
+const railToggle = $('rail-toggle');
+if (railToggle) {
+  const setRail = (collapsed: boolean) => {
+    document.body.classList.toggle('rail-collapsed', collapsed);
+    railToggle.setAttribute('aria-expanded', String(!collapsed));
+  };
+  try { setRail(localStorage.getItem('crm.rail.collapsed') === '1'); } catch { /* profile storage unavailable */ }
+  const toggleRail = () => {
+    const collapsed = !document.body.classList.contains('rail-collapsed');
+    setRail(collapsed);
+    try { localStorage.setItem('crm.rail.collapsed', collapsed ? '1' : '0'); } catch { /* profile storage unavailable */ }
+  };
+  railToggle.addEventListener('click', toggleRail);
+  $('card-panel-close').addEventListener('click', () => void go(cardOrigin).catch(reportError));
+  $('workspace-switch').innerHTML = icon('links') + '<span class="workspace-switch-label">Сменить рабочее место</span>';
+  $('workspace-switch').title = 'Сменить рабочее место';
+  $('workspace-switch').addEventListener('click', () => {
+    void go('connection').then(() => $('grant-choice')?.focus()).catch(reportError);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.ctrlKey && event.key.toLowerCase() === 'b') {
+      event.preventDefault();
+      toggleRail();
+    } else if (event.key === 'Escape' && !$('card-panel').hidden && !$<HTMLDialogElement>('dialog').open) {
+      event.preventDefault();
+      void go(cardOrigin).catch(reportError);
+    }
+  });
+}
 void boot().catch((e) => {
   notice(e.message);
   $('title').textContent='Не удалось открыть CRM';

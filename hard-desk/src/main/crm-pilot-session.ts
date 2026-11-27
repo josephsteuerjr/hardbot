@@ -13,8 +13,8 @@ type PilotSession = {
 const exchanging = new Map<string, Promise<PilotSession>>();
 const path = () => join(app.getPath('userData'), 'crm-shared-session.bin');
 let decoded: {file: string; bytes: Buffer; session: PilotSession} | undefined;
-let candidates: any[] = [];
-export function pilotGrantCandidates(): any[] { return candidates.map(grant => ({...grant})); }
+let candidates: {source: EntrySource; grants: any[]} | undefined;
+export function pilotGrantCandidates() { return candidates; }
 
 function saved(): PilotSession | null {
   try {
@@ -44,7 +44,6 @@ async function exchange(entry: EntrySource, grantId?: string): Promise<PilotSess
   }, 15000);
   const result = await response.json();
   if (!response.ok || !result.ok) {
-    if (result.error === 'grant_required' && Array.isArray(result.details?.grants)) candidates = result.details.grants;
     throw Object.assign(new Error(String(result.text || 'Не удалось подтвердить вход Руководителя.').slice(0, 500)), {
       status: response.status, code: result.error, details: result.details,
     });
@@ -59,14 +58,17 @@ async function exchange(entry: EntrySource, grantId?: string): Promise<PilotSess
     throw new Error('Сервер не подтвердил сессию CRM.');
   }
   if (entryFingerprint(entry) !== source.fingerprint) throw new Error('Сохранённый вход изменился. Повторите подключение.');
-  candidates = [];
+  if (grantId !== undefined && result.grant_id !== grantId) throw new Error('Сервер подтвердил другое полномочие.');
   return {token: result.token, expires_at: result.expires_at, employee_uuid: result.employee_uuid,
     actor_uid: result.actor_uid, access_model: result.access_model, policy_revision: result.policy_revision,
     grant_id: result.grant_id ?? null, grants: Array.isArray(result.grants) ? result.grants : [],
     name: String(result.name || ''), fingerprint: source.fingerprint, source: entry};
 }
 
-export async function pilotCredential(expectedEmployee?: string, force = false, source: EntrySource = 'manager', grantId?: string): Promise<string> {
+export async function pilotCredential(
+  expectedEmployee?: string, force = false, source: EntrySource = 'manager', grantId?: string,
+  current: () => boolean = () => true,
+): Promise<string> {
   let session = force ? null : saved();
   let changed = false;
   if (session && ((session.source || 'manager') !== source || session.expires_at < Date.now() / 1000 + 45 ||
@@ -75,12 +77,21 @@ export async function pilotCredential(expectedEmployee?: string, force = false, 
     changed = true;
     const key = source + '\n' + (grantId || '');
     if (!exchanging.has(key)) exchanging.set(key, exchange(source, grantId).finally(() => {exchanging.delete(key);}));
-    session = await exchanging.get(key)!;
+    try {
+      session = await exchanging.get(key)!;
+    } catch (error) {
+      const failure = error as {code?: string; details?: {grants?: unknown[]}};
+      if (current() && failure.code === 'grant_required' && Array.isArray(failure.details?.grants))
+        candidates = {source, grants:failure.details.grants};
+      throw error;
+    }
   }
+  if (!current()) throw Object.assign(new Error('Рабочее место изменилось.'), {status: 409});
   if (expectedEmployee && session.employee_uuid !== expectedEmployee) {
     throw Object.assign(new Error('В Руководителе вошёл другой пользователь. Подключите его явно; прежняя очередь сохранена.'), {status: 409});
   }
   if (changed) {
+    candidates = undefined;
     const file = path(), bytes = sealCrmRecord(JSON.stringify(session));
     writeFileSync(file + '.tmp', bytes, {flush: true});
     renameSync(file + '.tmp', file);

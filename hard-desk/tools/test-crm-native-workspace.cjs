@@ -27,8 +27,13 @@ require(path.join(desk,'out/main.js'));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(check,label){for(let i=0;i<600;i++){if(await check())return;await pause(100);}throw Error('Timeout: '+label);}
 const workspace=modules=>({schema_version:1,revision:7,defaultModule:'connection',tree:modules.map(id=>({id,title:id,icon:'qa',order:1,children:[],scopes:[]}))});
-const selected=(role,capabilities,modules,extra={})=>context=>({...context,role,capabilities,owner:false,workspace:workspace(modules),...extra});
-const ownerContext=context=>({...context,role:'owner',owner:true,capabilities:[],workspace:workspace([])});
+const selected=(role,capabilities,modules,extra={})=>context=>{
+  const manifest=workspace(modules);
+  return {...context,role,capabilities,owner:false,workspace:manifest,...extra,
+    ...(extra.access_model===2 ? {active_workspace:manifest} : {})};
+};
+const ownerContext=context=>({...context,role:'owner',owner:true,capabilities:[],workspace:workspace([]),
+  ...(context.access_model===2 ? {active_workspace:workspace(['exchange','statistics','team','connection'])} : {})});
 (async()=>{let win;try{
   await app.whenReady();
   await until(()=>{win=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL()==='hard://app/index.html');return win&&win.webContents.executeJavaScript('!!window.crm').catch(()=>false);},'CRM renderer');

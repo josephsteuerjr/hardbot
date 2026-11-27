@@ -60,12 +60,19 @@ def server_capabilities(session):
 
 def workspace_has(session,*modules):
     context=session.get('context') or {}
-    tree=(context.get('workspace') or {}).get('tree')
-    if tree is None:return context.get('access_model',session.get('access_model',1))!=2
+    model = context.get('access_model', session.get('access_model', 1))
+    manifest = context.get('active_workspace', context.get('workspace')) if model == 2 else context.get('workspace')
+    tree = manifest.get('tree') if isinstance(manifest, dict) else None
+    if tree is None:
+        return model != 2
     found=set()
     def visit(nodes):
+        if not isinstance(nodes, list):
+            return
         for node in nodes:
-            found.add(node.get('id'));visit(node.get('children') or ())
+            if isinstance(node, dict) and isinstance(node.get('id'), str):
+                found.add(node['id'])
+                visit(node.get('children'))
     visit(tree)
     return any(module in found for module in modules)
 

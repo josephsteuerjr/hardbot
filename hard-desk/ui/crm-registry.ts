@@ -479,7 +479,12 @@ export async function mountRegistry(host:HTMLElement, crm:any, isCurrent:()=>boo
   }
   const filters=()=>({search:prefs.search,employee_uuid:prefs.employee_uuid,work:prefs.work,unassigned:prefs.unassigned});
   if(options.manager){
-    $('registry-open').onclick=()=>{const row=data?.rows[active.row];if(row?.person_uuid)options.openPerson?.(row.person_uuid);};
+    $('registry-open').onclick=protect(async()=>{
+      const row=data?.rows[active.row];
+      if(!row?.person_uuid)return;
+      await savePreferences();
+      if(!disposed && isCurrent())options.openPerson?.(row.person_uuid);
+    });
     $('registry-select-page').onclick=()=>{if(!data)return;allSelected=false;data.rows.forEach((r:any)=>selectedRows.add(r.contract_uuid));selectionChanged();};
     $('registry-select-all').onclick=()=>{allSelected=true;selectedRows.clear();selectionChanged();};
     $('registry-select-clear').onclick=()=>{allSelected=false;selectedRows.clear();selectionChanged();};

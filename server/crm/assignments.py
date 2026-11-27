@@ -918,17 +918,11 @@ def team_results_roster(conn, principal):
     return team_territories.staff(principal, rows, shared=bool(shared))
 
 
-def statistics_period(principal, period, employee_uuid, kind, offset, country='', office='',
-                      date_from=None,date_to=None,download=None,employee_search=''):
-    from datetime import date, datetime, time, timezone
+def team_results_period(principal, period, date_from, date_to):
+    from datetime import date
     from zoneinfo import ZoneInfo
 
     zone=ZoneInfo(principal.timezone)
-    if download not in (None,'visits','daily') or (download and (employee_uuid is not None or kind is not None)):
-        raise CRMError('Неизвестная выгрузка результатов команды.')
-    if not isinstance(employee_search,str) or len(employee_search)>150 or (employee_search and not download):
-        raise CRMError('Некорректный поиск сотрудника.')
-    employee_search=employee_search.strip().casefold()
     today=instant(now()).astimezone(zone).date()
     end=today+timedelta(days=1)
     if period!='custom' and (date_from is not None or date_to is not None):
@@ -952,6 +946,19 @@ def statistics_period(principal, period, employee_uuid, kind, offset, country=''
         end=last+timedelta(days=1)
     else:
         raise CRMError('Неизвестный период отчёта.')
+    return zone, start, end
+
+
+def statistics_period(principal, period, employee_uuid, kind, offset, country='', office='',
+                      date_from=None,date_to=None,download=None,employee_search=''):
+    from datetime import datetime, time, timezone
+
+    if download not in (None,'visits','daily') or (download and (employee_uuid is not None or kind is not None)):
+        raise CRMError('Неизвестная выгрузка результатов команды.')
+    if not isinstance(employee_search,str) or len(employee_search)>150 or (employee_search and not download):
+        raise CRMError('Некорректный поиск сотрудника.')
+    employee_search=employee_search.strip().casefold()
+    zone, start, end = team_results_period(principal, period, date_from, date_to)
     since,until=start.isoformat(),end.isoformat()
     lower=datetime.combine(start,time.min,zone).astimezone(timezone.utc).isoformat()
     upper=datetime.combine(end,time.min,zone).astimezone(timezone.utc).isoformat()

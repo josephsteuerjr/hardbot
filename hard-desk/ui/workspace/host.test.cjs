@@ -127,6 +127,29 @@ test('policy epoch removes an invalid route but retains the surviving module sta
   workspace.dispose();
 });
 
+test('a detached module cannot overwrite stored view state or report an old failure', async () => {
+  let failMount;
+  let previous;
+  const errors = [];
+  const workspace = host([
+    module('alpha', context => {
+      previous = context;
+      context.setState({selection: 'original'});
+      return new Promise((resolve, reject) => { failMount = reject; });
+    }),
+    module('beta'),
+  ], {onError: error => errors.push(error.message)});
+  const first = workspace.open({modules:['alpha','beta']});
+  await Promise.resolve();
+  await workspace.navigate('beta');
+  previous.setState({selection: 'late response'});
+  failMount(Error('Old timeout'));
+  await first;
+  assert.deepEqual(previous.getState(), {selection:'original'});
+  assert.deepEqual(errors, []);
+  workspace.dispose();
+});
+
 test('server tree flattens child routes and uses revision/defaultModule epochs', async () => {
   const manifest = {
     revision: 7,

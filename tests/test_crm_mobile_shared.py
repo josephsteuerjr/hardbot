@@ -526,3 +526,15 @@ def test_scoped_admin_proxy_allows_only_safe_reads_and_filters_accounts():
         except CRMError as exc:
             assert exc.status==403
     asyncio.run(run())
+def test_active_mobile_workspace_controls_module_access():
+    from crm.mobile_backend import workspace_has
+
+    session = {'context': {
+        'access_model': 2,
+        'workspace': {'tree': [{'id': 'exchange'}]},
+        'active_workspace': {'tree': [{'id': 'connection'}]},
+    }}
+    assert workspace_has(session, 'connection')
+    assert not workspace_has(session, 'exchange')
+    session['context']['active_workspace'] = {'tree': [{'id': 'future-section', 'children': {}}]}
+    assert not workspace_has(session, 'exchange')

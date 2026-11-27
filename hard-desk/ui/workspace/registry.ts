@@ -6,14 +6,16 @@ import type {
 } from './types';
 
 export function workspaceModuleId(entry: string | WorkspaceModuleManifest): string {
-  return typeof entry === 'string' ? entry : entry.id || entry.module || entry.route || '';
+  return typeof entry === 'string' ? entry : entry?.id || entry?.module || entry?.route || '';
 }
 
 export function workspaceManifestModules(manifest: WorkspaceManifest): (string | WorkspaceModuleManifest)[] {
   if (Array.isArray(manifest.modules)) return [...manifest.modules];
   const result: WorkspaceModuleManifest[] = [];
   const visit = (nodes: readonly WorkspaceModuleManifest[], parent?: string) => {
+    if (!Array.isArray(nodes)) return;
     for (const node of nodes) {
+      if (!node || typeof node !== 'object') continue;
       result.push(parent ? {...node, hidden: node.hidden ?? true, active: node.active || parent} : node);
       if (node.children) visit(node.children, node.id || node.module || node.route || parent);
     }

@@ -42,7 +42,7 @@ def flatten(nodes):
         ),
         (
             "manager",
-            ["portfolio", "registry", "manager-statistics", "active-time", "team", "script", "exchange", "connection"],
+            ["activity", "portfolio", "registry", "manager-statistics", "active-time", "team", "script", "exchange", "connection"],
             "portfolio",
         ),
         (
@@ -125,6 +125,34 @@ def test_legacy_shadow_grants_never_replace_the_legacy_menu():
     result = workspace.manifest(value)
     assert ids(result) == ids(workspace.manifest(principal("manager", {"exchange"})))
     assert "cabinet" not in ids(result) and result["revision"] == 3
+
+
+def test_active_owner_workspace_respects_the_separate_server_operator_gate():
+    value = SimpleNamespace(**vars(principal("owner")), owner=True)
+    value.access_model = 2
+    value.grant_id = "owner-grant"
+    value.grants = [SimpleNamespace(
+        grant_id=value.grant_id, actor_uid=value.actor_uid, role="owner", territory="all",
+    )]
+    active = workspace.manifest(value, active_grant=True)
+    assert ids(active) == [key for key in workspace.catalog_ids() if key != "operator"]
+    assert "operator" in ids(workspace.manifest(value))
+
+
+def test_active_workspace_uses_effective_rights_and_keeps_supported_child_routes():
+    value = SimpleNamespace(**vars(principal("manager", {"assign"})), owner=False)
+    value.access_model = 2
+    value.grant_id = "manager-grant"
+    value.grants = [SimpleNamespace(
+        grant_id=value.grant_id, actor_uid=value.actor_uid, role="manager", territory="team",
+        capabilities={"assign", "analytics"},
+    )]
+    active = workspace.manifest(value, active_grant=True)
+    assert {"activity", "manager-statistics"}.isdisjoint(ids(active))
+    assert workspace.require(active, "shift")['id'] == "shift"
+    assert workspace.require(active, "queue")['id'] == "queue"
+    value.grant_id = "unavailable"
+    assert ids(workspace.manifest(value, active_grant=True)) == ["connection"]
 
 
 def test_explicit_empty_grants_do_not_reactivate_legacy_modules():

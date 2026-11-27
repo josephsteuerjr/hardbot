@@ -138,7 +138,15 @@ const stopQueueChanges = queue.onChange(authority => {
   if (authority === owner) notifyChanged('queue');
 });
 app.once('will-quit', stopQueueChanges);
+let authorityGeneration = 0;
+let switchingWorkspace = false;
+
+function authorityChanged(): queue.Result {
+  return {ok:false, status:409, data:{error:'grant_changed'}, text:'Рабочее место изменилось. Повторите действие.'};
+}
+
 function forgetAuthority(message: string) {
+  authorityGeneration++;
   live.stop();
   analystRuntime.stop();
   activeTime.stop();
@@ -260,7 +268,7 @@ async function diagnostics(repair=false){
     }
   }
   const authority=owner;
-  if(config()){
+  if(config() && !switchingWorkspace){
     const result=await identify();
     const code=result.ok?'identity_confirmed':result.data?.error || (result.status===401?'login_required':result.status===403?'access_denied':'identity_unverified');
     add('identity',result.ok,code,result.ok?'Сервер подтвердил текущий вход и права.':result.status===401 || result.status===403?(result.text || 'Требуется действующий вход; доступ автоматически не выдаётся.'):'Вход не проверен из-за недоступности API. Локальная работа сохранена.');
@@ -338,6 +346,7 @@ const actions = new Set([
   'logistics','logistics-export','logistics-export-download','logistics-preview','logistics-apply','logistics-update','logistics-call',
   'manager-access','grant-catalog','grant-admin',
   'active-time',
+  'activity',
   "shifts",
   'shift-report',
   'cabinet',
@@ -359,7 +368,10 @@ const actions = new Set([
   "telemetry",
   "document",
 ]);
-const transport: queue.Transport = async (method, action, body, query, binding) => {
+async function transport(
+  method: string, action: string, body?: any, query?: any, binding?: queue.AuthorityBinding,
+  selectedGrant?: string,
+): Promise<queue.Result> {
   if (!actions.has(action) || !["GET", "POST"].includes(method))
     return { ok: false, status: 400, text: "Неизвестный запрос." };
   if (!["synthetic", "remote"].includes(config()?.mode || ""))
@@ -387,46 +399,59 @@ const transport: queue.Transport = async (method, action, body, query, binding) 
     }catch{return {ok:false,status:0,text:'Нет подтверждённого ответа общего проверочного сервера.'};}
   }
   if (demo()) return local(action, body, query, method);
+  const generation = authorityGeneration;
+  const current = () => generation === authorityGeneration;
+  const grant = selectedGrant ?? currentContext?.grant_id ?? undefined;
+  const entryRole = role();
   const base = origin();
   const source = shared() ? entrySource() : undefined;
   const fingerprint = source === 'crm' ? savedAccountFingerprint() : undefined;
   try {
     const previous = readSettings().crmLast as any;
     const expected = currentContext?.employee_uuid || (previous?.origin === base ? previous.context?.employee_uuid : undefined);
-    let token = shared() ? await pilotCredential(expected, false, entrySource(), currentContext?.grant_id || undefined) : role() === "employee" ? readFieldToken() : readToken();
+    let token = source ? await pilotCredential(expected, false, source, grant, current) : entryRole === "employee" ? readFieldToken() : readToken();
+    if (!current()) return authorityChanged();
     if (!base || !token) return {ok: false, status: 401, text: "Войдите в CRM."};
-    const url = new URL(shared() ? pilotBase() + "/api/crm/" + action : "/api/crm/" + action, base);
+    const url = new URL(source ? pilotBase() + "/api/crm/" + action : "/api/crm/" + action, base);
     for (const [key, value] of Object.entries(query || {})) if (value != null) url.searchParams.set(key, String(value));
     const request = (credential: string) => fetchBuffered((target, init) => net.fetch(target, init), url.toString(), {
       method,
       headers: {
-        ...(shared() ? {Authorization: "Bearer " + credential} : {[role() === "employee" ? "X-App-Token" : "X-Pult-Token"]: credential}),
+        ...(source ? {Authorization: "Bearer " + credential} : {[entryRole === "employee" ? "X-App-Token" : "X-Pult-Token"]: credential}),
         "Content-Type": "application/json", "X-Client-Version": app.getVersion(), "X-Work-Product": "hard",
-        ...(shared() && binding ? {'X-CRM-Work-Authority':`${binding.actor_uid}/${binding.access_model}/${binding.grant_id||''}`} : {}),
-        ...(shared() && binding?.recover_legacy_receipt ? {'X-CRM-Recover-Legacy':'1'} : {}),
+        ...(source && binding ? {'X-CRM-Work-Authority':`${binding.actor_uid}/${binding.access_model}/${binding.grant_id||''}`} : {}),
+        ...(source && binding?.recover_legacy_receipt ? {'X-CRM-Recover-Legacy':'1'} : {}),
       },
       body: method === "POST" ? JSON.stringify(body || {}) : undefined,
     }, action==='changes'?12000:["export", "import-preview", "import-apply", "manager-report", "manager-statistics", "manager-report-download", "analyst-report", "analyst-statistics", "three-hour"].includes(action) ? 120000 : 30000);
     let response = await request(token), value = await response.json();
+    if (!current()) return authorityChanged();
     if (source && response.status === 401 && ["pilot_session_expired","pilot_session_invalid"].includes(value.error)) {
-      token = await pilotCredential(expected, true, source, currentContext?.grant_id || undefined);
+      token = await pilotCredential(expected, true, source, grant, current);
+      if (!current()) return authorityChanged();
       response = await request(token); value = await response.json();
+      if (!current()) return authorityChanged();
     }
-    if (source && (response.status === 401 || (response.status === 403 &&
+    if (source && response.status === 403 && value.error === 'grant_revoked') {
+      forgetAuthority(value.text || 'Полномочие отозвано. Подключите действующее рабочее место.');
+    } else if (source && (response.status === 401 || (response.status === 403 &&
         ["manager_required", "identity_unmapped", "pilot_session_invalid"].includes(value.error)))) {
       if (!requireFreshAccountLogin(fingerprint,response.status) && shared())
         forgetAuthority(value.text || "Сервер отозвал доступ к CRM.");
     }
     return {ok: response.ok, status: response.status, data: value, text: value.text || value.error};
   } catch (error) {
+    if (!current()) return authorityChanged();
     const status = Number((error as any)?.status || 0);
-    if (source && [401,403,410].includes(status)) {
+    if (source && status === 403 && (error as any)?.code === 'grant_revoked') {
+      forgetAuthority((error as Error).message);
+    } else if (source && [401,403,410].includes(status)) {
       if(!requireFreshAccountLogin(fingerprint,status) && shared())
         forgetAuthority(String((error as Error).message));
     }
     return {ok: false, status, kind: status ? "auth" : "offline", text: status ? String((error as Error).message) : "Нет подтверждённой связи с сервером CRM. Проверьте сохранённый вход и подключение к сети."};
   }
-};
+}
 
 async function managerAccess(method:string,body:any,query:any):Promise<queue.Result>{
   const routes:any={team:['GET','team'],revoke:['POST','team/device-revoke'],roster:['GET','employee_board'],entered:['GET','entered'],
@@ -483,13 +508,16 @@ async function managerAccess(method:string,body:any,query:any):Promise<queue.Res
   }catch{return {ok:false,status:0,text:'Не удалось подтвердить результат в службе входа. Не повторяйте изменение с новым ID.'};}
 }
 
-const send:queue.Transport=async(method,action,body,query,binding)=>{
-  const result=await transport(method,action,body,query,binding);
+async function send(
+  method: string, action: string, body?: any, query?: any, binding?: queue.AuthorityBinding,
+  selectedGrant?: string,
+): Promise<queue.Result> {
+  const result=await transport(method,action,body,query,binding,selectedGrant);
   if(result.ok)lastConfirmedAt=new Date().toISOString();
   const stage=['registry-edit','command','active-time'].includes(action)?'save':'api';
   diagnostic(stage,result.ok?'confirmed':result.status===401?'login_required':result.status===403?'access_denied':result.status===409?'requires_review':result.status===0?'network_unavailable':'api_error',result.ok,{status:result.status});
   return result;
-};
+}
 
 const analystRuntime=new AnalystRuntime({home:data,window:()=>win,synthetic:demo,
   writeTable:(report,path)=>local('report-write',{report,path,kind:'table'}),
@@ -552,13 +580,19 @@ const live=new CrmLive(query=>send('GET','changes',undefined,query),()=>owner,
   event=>notifyChanged('live',event));
 app.once('will-quit',()=>live.stop());
 
-async function identify(previous = readSettings().crmLast as any) {
-  const result = await send("GET", "context");
+async function identify(previous = readSettings().crmLast as any, selectedGrant?: string) {
+  const generation = authorityGeneration;
+  const result = await send("GET", "context", undefined, undefined, undefined, selectedGrant);
+  if (generation !== authorityGeneration) return result.ok ? authorityChanged() : result;
   if (result.ok) {
-    currentContext = result.data;
-    owner = origin() + "\n" + currentContext.employee_uuid +
-      (currentContext.actor_uid !== undefined ? "\n" + currentContext.actor_uid : "") +
-      (currentContext.access_model === 2 ? "\n" + currentContext.grant_id : "");
+    const next = result.data;
+    const nextOwner = origin() + "\n" + next.employee_uuid +
+      (next.actor_uid !== undefined ? "\n" + next.actor_uid : "") +
+      (next.access_model === 2 ? "\n" + next.grant_id : "");
+    if (owner !== nextOwner || currentContext?.policy_revision !== next.policy_revision)
+      authorityGeneration++;
+    currentContext = next;
+    owner = nextOwner;
     const sameActor = previous?.context?.actor_uid !== undefined &&
       String(previous.context.actor_uid) === String(currentContext.actor_uid);
     const selected = currentContext.grants?.find((grant:any) => grant.grant_id === currentContext.grant_id);
@@ -814,7 +848,8 @@ app
         source: entrySource(),
         shared: shared(),
       },
-      grantCandidates: pilotGrantCandidates(),
+      grantCandidates: pilotGrantCandidates()?.grants || [],
+      grantCandidateSource: pilotGrantCandidates()?.source,
       context: currentContext,
       existingManager: CRM_REHEARSAL ? {available:false} : existingManagerStatus(),
       existingLogins: existingLogins(),
@@ -874,7 +909,7 @@ app
         if (authority !== owner && result.ok)
           return { ok: false, status: 409, text: "Учётная запись изменилась." };
         const key = action + JSON.stringify(query || {});
-        const freshOnly=action==='operator-status'||action==='changes'||action.startsWith('assignment-')||action.startsWith('logistics')||action==='managed-portfolio'||action==='manager-statistics'||action==='manager-report'||action==='analyst-report'||action==='analyst-statistics';
+        const freshOnly=action==='operator-status'||action==='changes'||action==='activity'||action.startsWith('assignment-')||action.startsWith('logistics')||action==='managed-portfolio'||action==='manager-statistics'||action==='manager-report'||action==='analyst-report'||action==='analyst-statistics';
         if (result.ok && method === "GET" && owner && !freshOnly)
           queue.cache(owner, key, result.data);
         else if (method === "GET" && result.status === 0 && owner && !freshOnly) {
@@ -985,6 +1020,8 @@ app
       return { ok: true };
     });
     safeHandler("crm:connect", async (input: any) => {
+      if (switchingWorkspace && input?.action !== 'offline') return authorityChanged();
+      if (input?.action === 'refresh-workspace') return config() ? identify() : {ok:true};
       if(input?.action==='rehearsal-origin'){
         if(accountState().available||activeRequests>1)throw Error('Перед сменой адреса завершите вход и текущие операции.');
         const origin=await setRehearsalOrigin(String(input.origin||''),()=>!accountState().available&&activeRequests===1);
@@ -1019,7 +1056,7 @@ app
           throw error;
         }
         writeSettings({crmConnection:{mode:'remote',source:'crm',server:pilotBase(),auth:'existing-login'}});
-        offline=false;return identify(priorWorkspace);
+        offline=false;return identify(priorWorkspace, input.grant_id);
       }
       if (input?.action === "offline") {
         offline = !!input.value;
@@ -1028,14 +1065,20 @@ app
       if (input?.action === "existing-manager" || input?.action === 'existing-login') {
         const source: EntrySource = input.action === 'existing-manager' ? 'manager' : input.source;
         if (!ENTRY_SOURCES.includes(source)) throw new Error('Выберите сохранённый вход.');
-        await pilotCredential(undefined, true, source, input.grant_id);
-        const priorWorkspace = readSettings().crmLast as any;
-        forgetAuthority('');
-        writeSettings({crmConnection: {mode: "remote", role: source === 'manager' || source === 'analyst' ? source : 'employee', source,
-          server: pilotBase(), auth: "existing-login"}, crmLast: undefined});
-        connectionNotice = "";
-        offline=false;
-        return identify(priorWorkspace);
+        if (switchingWorkspace) return authorityChanged();
+        switchingWorkspace = true;
+        try {
+          await pilotCredential(undefined, true, source, input.grant_id);
+          const priorWorkspace = readSettings().crmLast as any;
+          forgetAuthority('');
+          writeSettings({crmConnection: {mode: "remote", role: source === 'manager' || source === 'analyst' ? source : 'employee', source,
+            server: pilotBase(), auth: "existing-login"}, crmLast: undefined});
+          connectionNotice = "";
+          offline=false;
+          return await identify(priorWorkspace, input.grant_id);
+        } finally {
+          switchingWorkspace = false;
+        }
       } else if (input?.mode === "synthetic") {
         if(CRM_REHEARSAL)throw Error('Подключитесь к проверенной копии CRM.');
         if(!isolatedProfile)throw new Error('Проверочная база доступна только в отдельном проверочном профиле.');
@@ -1080,6 +1123,7 @@ app
           },
         });
       }
+      authorityGeneration++;
       owner = "";
       currentContext = null;
       clock = null;

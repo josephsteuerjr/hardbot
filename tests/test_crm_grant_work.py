@@ -282,3 +282,124 @@ def test_replay_requires_exact_grant_even_for_legacy_unbound_receipt(crm_world):
         with pytest.raises(CRMError) as denied:
             store.replay(conn, narrow, operation, body)
         assert denied.value.code == 'grant_required'
+
+
+def test_active_workspace_follows_rights_and_assignment(crm_world):
+    import asyncio
+    import secrets
+
+    from aiohttp.test_utils import TestClient, TestServer
+    from crm import shared_auth, shared_server
+    from test_crm_grant_admin import apply_body, editable
+
+    world = allocation_world(crm_world)
+    team, _, foreign = manager_grants(world)
+    legacy = world['managers'][0]
+    with storage.connect() as conn:
+        conn.execute("INSERT INTO crm_meta VALUES('deployment_namespace',?)", (shared_auth.NAMESPACE,))
+        grants.upsert(conn, legacy.actor_uid, grant_id=team.grant_id, role='manager',
+                      territory='team', capabilities=team.capabilities - {'assign'})
+        employee = make_grant(conn, legacy, role='employee', territory='self',
+                              capabilities={'call', 'visit'})
+
+    manager_credential = secrets.token_urlsafe(32)
+    owner_credential = secrets.token_urlsafe(32)
+
+    async def verify(credential):
+        return {
+            manager_credential: dict(uid=legacy.actor_uid, device_id=41, name='Manager A',
+                                     role='manager', account_bound=True),
+            owner_credential: dict(uid=world['owner'].actor_uid, device_id=42, name='Owner',
+                                   role='manager', account_bound=True),
+        }[credential]
+
+    def resolve(identity, *, grant_id=None):
+        if identity['uid'] == world['owner'].actor_uid:
+            return world['owner']
+        return shared_auth.principal(identity, grant_id=grant_id)
+
+    async def scenario():
+        sessions = shared_auth.Sessions(secrets.token_bytes(32), verify, resolve=resolve,
+                                        audit=lambda principal, identity: None)
+        async with TestClient(TestServer(shared_server.create_app(sessions=sessions))) as client:
+            async def authenticate(credential, grant=None):
+                headers = {'X-Pult-Token': credential}
+                if grant:
+                    headers['X-CRM-Grant'] = grant
+                response = await client.post('/auth/exchange', headers=headers)
+                assert response.status == 200, await response.text()
+                return (await response.json())['token']
+
+            async def request(method, path, token, status=200, body=None):
+                headers = {'Authorization': 'Bearer ' + token}
+                async with client.request(method, '/api/crm/' + path, headers=headers, json=body) as response:
+                    data = await response.json()
+                    assert response.status == status, data
+                    return data
+
+            async def change_access(owner_token, revision, desired):
+                preview = await request('POST', 'grant-admin', owner_token, body=dict(
+                    operation='preview', actor_uid=legacy.actor_uid, base_revision=revision,
+                    grants=desired, operation_id=str(uuid.uuid4()),
+                ))
+                await request('POST', 'grant-admin', owner_token, body=apply_body(preview))
+
+            owner_token = await authenticate(owner_credential)
+            manager_token = await authenticate(manager_credential, team.grant_id)
+            employee_token = await authenticate(manager_credential, employee.grant_id)
+            manager = await request('GET', 'context', manager_token)
+            member = await request('GET', 'context', employee_token)
+            assert manager['actor_uid'] == member['actor_uid'] == legacy.actor_uid
+            assert manager['grant_id'] == team.grant_id
+            assert member['grant_id'] == employee.grant_id
+
+            def modules(context, key):
+                return {node['id'] for node in context[key]['tree']}
+
+            assert {'manager-statistics', 'field'} <= modules(member, 'workspace')
+            assert {'registry', 'team', 'manager-statistics'} <= modules(manager, 'active_workspace')
+            assert 'field' not in modules(manager, 'active_workspace')
+            assert {'registry', 'field', 'cabinet'} <= modules(member, 'active_workspace')
+            assert {'team', 'manager-statistics'}.isdisjoint(modules(member, 'active_workspace'))
+            await request('GET', 'context?module=team', manager_token)
+            await request('GET', 'context?module=team', employee_token, status=404)
+            assert not manager['distribution']['enabled']
+
+            contract = world['contracts'][0]
+            selection = assignment_body(world, ids=[contract])
+            await request('GET', 'registry', manager_token)
+            card = await request('GET', 'card?person_uuid=' + world['person'], manager_token)
+            assert contract in {row['contract_uuid'] for row in card['contracts']}
+            await request('POST', 'assignment-preview', manager_token, status=403, body=selection)
+
+            with storage.connect() as conn:
+                desired = [editable(grant.to_dict()) for grant in grants.load(conn, legacy.actor_uid)]
+            selected = next(grant for grant in desired if grant['grant_id'] == team.grant_id)
+            selected['capabilities'].append('assign')
+            await change_access(owner_token, manager['policy_revision'], desired)
+            manager = await request('GET', 'context', manager_token)
+            assert manager['distribution']['enabled']
+            await request('POST', 'assignment-preview', manager_token, status=403,
+                          body=assignment_body(world, ids=[foreign]))
+
+            preview = await request('POST', 'assignment-preview', manager_token, body=selection)
+            operation_id = str(uuid.uuid4())
+            command = dict(schema_version=1, preview_id=preview['preview_id'], operation_id=operation_id)
+            await request('POST', 'assignment-commit', manager_token, body=command)
+            receipt = await request('POST', 'assignment-commit', manager_token, body=command)
+            assert receipt == await request('GET', 'assignment-receipt?operation_id=' + operation_id,
+                                            manager_token)
+            assert receipt['status'] == 'applied'
+            assert len(receipt['changes']) == 1
+            with storage.connect() as conn:
+                for table in ('crm_assignment_changes', 'crm_assignment_operations'):
+                    assert conn.execute('SELECT COUNT(*) FROM ' + table + ' WHERE operation_id=?',
+                                        (operation_id,)).fetchone()[0] == 1
+
+            await request('POST', 'assignment-preview', employee_token, status=403, body=selection)
+            selected['capabilities'].remove('assign')
+            await change_access(owner_token, manager['policy_revision'], desired)
+            assert not (await request('GET', 'context', manager_token))['distribution']['enabled']
+            await request('POST', 'assignment-preview', manager_token, status=403, body=selection)
+
+    asyncio.run(scenario())

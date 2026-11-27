@@ -1,8 +1,29 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'"><meta name="color-scheme" content="light"><title>CRM СНГ</title><link rel="stylesheet" href="app.css"></head>
-<body><aside id="rail"><div class="brand">Взыскание</div><nav id="navigation" aria-label="Разделы"></nav><footer><div id="identity"></div><div id="version"></div></footer></aside><main>
+<body class="crm-desktop">
+<aside id="rail">
+  <div class="rail-head">
+    <button id="rail-toggle" type="button" aria-label="Свернуть или развернуть полку" aria-controls="navigation" aria-expanded="true" title="Свернуть или развернуть полку · Ctrl+B">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+    </button>
+    <span class="brand">CRM СНГ</span>
+  </div>
+  <nav id="navigation" aria-label="Разделы"></nav>
+  <footer>
+    <div id="identity"></div>
+    <button id="workspace-switch" type="button" hidden>Сменить рабочее место</button>
+    <nav id="recovery-navigation" aria-label="Подключение и восстановление"></nav>
+    <div id="version"></div>
+  </footer>
+</aside>
+<main>
 <header class="workspace">
   <div><h1 id="title">Портфель</h1><div id="connection" role="status"></div></div>
-  <div class="window-controls"><button id="crm-update-check" aria-label="Проверить обновления" title="Проверить обновления" aria-controls="crm-update" aria-expanded="false" hidden>↻</button><button data-win="minimize" aria-label="Свернуть">−</button><button data-win="maximize" aria-label="Развернуть">□</button><button data-win="close" aria-label="Закрыть">×</button></div>
+  <div class="window-controls">
+    <button id="crm-update-check" aria-label="Проверить обновления" title="Проверить обновления" aria-controls="crm-update" aria-expanded="false" hidden>↻</button>
+    <button data-win="minimize" aria-label="Свернуть"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10"/></svg></button>
+    <button data-win="maximize" aria-label="Развернуть или восстановить"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1"/></svg></button>
+    <button data-win="close" aria-label="Закрыть"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg></button>
+  </div>
   <div id="crm-update" hidden>
     <div class="crm-update-detail">
       <div id="crm-update-status" role="status"></div>
@@ -13,4 +34,14 @@
     <button id="crm-update-dismiss" aria-label="Закрыть состояние обновления" hidden>×</button>
   </div>
 </header>
-<div id="notice" role="status"></div><section id="view"><p role="status">Загрузка CRM…</p></section></main><dialog id="dialog"></dialog><script src="app.js"></script></body></html>
+<div id="notice" role="status"></div><section id="view"><p role="status">Загрузка CRM…</p></section></main>
+<aside id="card-panel" aria-labelledby="card-panel-title" hidden>
+  <header class="card-panel-head">
+    <h2 id="card-panel-title">Карточка клиента</h2>
+    <button id="card-panel-close" type="button" aria-label="Закрыть карточку" title="Закрыть карточку · Esc">
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+    </button>
+  </header>
+  <div id="card-panel-body"></div>
+</aside>
+<dialog id="dialog"></dialog><script src="app.js"></script></body></html>

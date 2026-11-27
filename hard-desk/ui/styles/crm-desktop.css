@@ -1,0 +1,389 @@
+@import './crm-pilot.css';
+
+:root:has(body.crm-desktop) {
+  --u-paper-day: #f4e4cf;
+}
+
+body.crm-desktop {
+  --rail-width: 244px;
+  --card-width: 0px;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--card-width);
+}
+
+body.crm-desktop.with-card-panel {
+  --card-width: clamp(408px, 36vw, 560px);
+}
+
+body.crm-desktop.rail-collapsed {
+  --rail-width: 54px;
+}
+
+.crm-desktop #rail {
+  padding: 0 14px 10px;
+  border-color: var(--line-ink);
+  gap: 14px;
+}
+
+.crm-desktop .rail-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 39px;
+  -webkit-app-region: drag;
+}
+
+.crm-desktop .brand {
+  padding: 0;
+  font: 13px var(--sans);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.crm-desktop #rail-toggle,
+.crm-desktop #card-panel-close {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  border: 0;
+  -webkit-app-region: no-drag;
+}
+
+.crm-desktop :is(nav button, #rail-toggle, #card-panel-close, .window-controls button) svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.crm-desktop nav {
+  gap: 2px;
+}
+
+.crm-desktop nav button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 35px;
+  padding: 6px 10px;
+  color: var(--ink-2);
+}
+
+.crm-desktop nav button.active {
+  padding-right: 23px;
+  color: var(--ink);
+  font-weight: 600;
+  background: transparent;
+}
+
+.crm-desktop nav button.active::after {
+  position: absolute;
+  right: 10px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--terra);
+  content: '';
+}
+
+.crm-desktop :is(nav button, nav button.active):hover {
+  background: var(--ctrl-hover);
+}
+
+.crm-desktop footer {
+  flex-shrink: 0;
+  display: grid;
+  gap: 4px;
+  padding: 9px 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.crm-desktop #identity,
+.crm-desktop #version {
+  padding-inline: 10px;
+}
+
+.crm-desktop #version {
+  margin-top: 0;
+}
+
+.crm-desktop #workspace-switch {
+  padding: 5px 10px;
+  border: 0;
+  text-align: left;
+  color: var(--accent);
+}
+
+.crm-desktop.rail-collapsed #rail {
+  padding-inline: 7px;
+}
+
+.crm-desktop.rail-collapsed :is(.brand, #identity, #version) {
+  display: none;
+}
+
+.crm-desktop.rail-collapsed nav button {
+  padding-inline: 9px;
+}
+
+.crm-desktop.rail-collapsed nav button.active::after {
+  right: 3px;
+  width: 5px;
+  height: 5px;
+}
+
+.crm-desktop.rail-collapsed :is(.workspace-nav-label, #workspace-switch .workspace-switch-label) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.crm-desktop #workspace-switch svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+}
+
+.crm-desktop main {
+  min-width: 0;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.crm-desktop .workspace {
+  z-index: 5;
+  min-height: 101px;
+  padding: 35px 32px 14px;
+}
+
+.crm-desktop .window-controls {
+  position: fixed;
+  z-index: 9;
+  top: 5px;
+  right: 8px;
+}
+
+.crm-desktop .window-controls button:not([hidden]) {
+  display: grid;
+  place-items: center;
+  height: 25px;
+  padding: 0;
+}
+
+.crm-desktop .window-controls button svg {
+  width: 12px;
+  height: 12px;
+}
+
+.crm-desktop #card-panel:not([hidden]) {
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--line-ink);
+  background: var(--paper);
+}
+
+.crm-desktop .card-panel-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 37px 18px 10px 22px;
+  -webkit-app-region: drag;
+}
+
+.crm-desktop .card-panel-head h2 {
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.crm-desktop #card-panel-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 22px 20px;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.crm-desktop #card-panel-body .card-workspace.with-script {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.crm-desktop #card-panel-body .card-script-watermark {
+  position: static;
+  grid-row: 1;
+  max-height: 210px;
+  padding: 9px 10px;
+  border-left: 1px solid var(--line-ink);
+  color: var(--ink-2);
+  font: 13px/1.45 var(--sans);
+}
+
+.crm-desktop #card-panel-body .card-script-watermark h2 {
+  font-size: 21px;
+  margin: 0 0 10px;
+}
+
+.crm-desktop #card-panel-body .card-script-watermark h3 {
+  font: 600 13px var(--sans);
+  margin: 0 0 4px;
+}
+
+.crm-desktop #card-panel-body .card-script-watermark p {
+  margin: 0 0 10px;
+}
+
+.crm-desktop #card-panel-body .card-workspace {
+  gap: 14px;
+}
+
+.crm-desktop #card-panel-body .toolbar {
+  margin-bottom: 7px;
+}
+
+.crm-desktop #card-panel-body .toolbar button {
+  padding: 5px 10px;
+}
+
+.crm-desktop #card-panel-body .tabs {
+  flex-wrap: wrap;
+}
+
+.crm-activity .activity-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 9px;
+}
+
+.crm-activity .activity-toolbar[hidden] {
+  display: none;
+}
+
+.crm-activity .activity-periods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.crm-activity .activity-toolbar button {
+  border-radius: 999px;
+  padding: 5px 12px;
+}
+
+.crm-activity .activity-toolbar button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+.crm-activity #activity-kinds button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--line-ink);
+}
+
+.crm-activity .activity-content {
+  display: grid;
+  grid-template-columns: minmax(145px, 230px) minmax(0, 1fr);
+  gap: 24px;
+}
+
+.crm-activity #activity-status:empty {
+  display: none;
+}
+
+.crm-activity #activity-staff > h2,
+.crm-activity .activity-day {
+  margin: 10px 0 4px;
+  color: var(--ink-3);
+  font: 500 12px var(--sans);
+}
+
+.crm-activity #activity-staff button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 7px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.crm-activity #activity-staff button[aria-pressed="true"] {
+  background: var(--accent-soft);
+}
+
+.crm-activity .activity-event {
+  display: grid;
+  grid-template-columns: 42px 10px minmax(0, 1fr) minmax(0, auto);
+  gap: 10px;
+  width: 100%;
+  padding: 9px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.crm-activity .activity-event time,
+.crm-activity .activity-event small,
+.crm-activity #activity-staff small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.crm-activity .activity-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border: 1px solid var(--line-ink);
+  border-radius: 50%;
+  background: var(--terra);
+}
+
+.crm-activity .activity-detail {
+  display: block;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.crm-activity #activity-more {
+  margin-top: 10px;
+}
+
+body.with-card-panel .activity-content {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body.with-card-panel #activity-staff {
+  display: none;
+}
+
+@media (max-width: 1000px) {
+  body.crm-desktop { --rail-width: 176px; }
+  body.crm-desktop.with-card-panel { --card-width: 0px; }
+  .crm-desktop #card-panel:not([hidden]) {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(520px, calc(100vw - var(--rail-width)));
+  }
+  .crm-activity .activity-content {
+    grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
+    gap: 14px;
+  }
+}

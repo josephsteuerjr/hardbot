@@ -20,7 +20,7 @@ const rules: Record<NativeCapability, Rule> = {
     legacy: context => ['manager', 'analyst'].includes(context.role),
   },
   'workbook-logistics': {
-    modules: ['logistics'], roles: ['logistic'], capability: 'logistics',
+    modules: ['logistics'], roles: ['logistic', 'manager'], capability: 'logistics',
     legacy: context => context.role === 'logistic',
   },
   'workbook-manager-report': {
@@ -135,8 +135,16 @@ export function filterScopedAdminResult(context:any,action:string,args:any[],res
 
 export function nativeCapability(context: any, capability: NativeCapability): boolean {
   if (!context) return false;
-  if (context.owner === true) return true;
   const rule = rules[capability];
+  if (context.access_model === 2) {
+    const workspace = context.active_workspace;
+    if (!context.grant_id || workspace?.schema_version !== 1) return false;
+    const available = workspaceModules(workspace);
+    return !!available && rule.modules.some(module => available.has(module)) &&
+      (context.owner === true || rule.roles.includes(context.role) &&
+        (!rule.capability || context.capabilities?.includes(rule.capability) === true));
+  }
+  if (context.owner === true) return true;
   if (context.workspace === undefined)
     return rule.legacy(context) && (!rule.capability || context.capabilities?.includes(rule.capability));
   const available = workspaceModules(context.workspace);

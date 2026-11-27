@@ -15,7 +15,8 @@ const grants=[
   {grant_id:'grant-a',actor_uid:303,role:'manager',territory:'self',capabilities:['call','note'],is_default:false},
   {grant_id:'grant-b',actor_uid:303,role:'manager',territory:'team',capabilities:['call','note'],is_default:false},
 ];
-let selected='',offline=false;
+const menu = ids => ({schema_version:1, defaultModule:'portfolio', tree:ids.map(id=>({id, children:[]}))});
+let selected='',offline=false,unknownWorkspace=true,finishOldRequest;
 const realFetch=net.fetch.bind(net);
 net.fetch=async(url,init={})=>{
   if(String(url).startsWith('https:')){
@@ -28,7 +29,17 @@ net.fetch=async(url,init={})=>{
       return new Response(JSON.stringify({ok:true,token:'crm1.'+'C'.repeat(180),employee_uuid:employee,actor_uid:303,expires_at:Math.floor(Date.now()/1000)+1800,name:'Synthetic manager',access_model:2,policy_revision:4,grant_id:grant,grants}),{headers:{'X-CRM-Namespace':'crm-shared-pilot-v1'}});
     }
     if(offline)throw Error('Synthetic offline');
-    if(route.endsWith('/context'))return Response.json({employee_uuid:employee,actor_uid:303,team_id:'demo-team',role:'manager',capabilities:['call','note'],owner:false,access_model:2,policy_revision:4,grant_id:selected,grants,fields:[],dropdowns:{},cohorts:[],distribution:{enabled:false},workspace:{defaultModule:'portfolio',tree:[{id:'portfolio',children:[]},{id:'connection',children:[]}]}});
+    if(route.endsWith('/context'))return Response.json({
+      employee_uuid:employee,actor_uid:303,team_id:'demo-team',role:'manager',capabilities:['call','note'],
+      owner:false,access_model:2,policy_revision:4,grant_id:selected,grants,fields:[],dropdowns:{},cohorts:[],
+      distribution:{enabled:false},
+      workspace:menu(['portfolio','team','cabinet','connection']),
+      active_workspace:menu(selected==='grant-a'&&unknownWorkspace?['future-module']:['portfolio','team','connection']),
+    });
+    if(route.endsWith('/cabinet')){
+      await new Promise(resolve=>{finishOldRequest=resolve;});
+      return Response.json({error:'manager_required'},{status:403});
+    }
     if(route.endsWith('/anchor'))return Response.json({anchor_id:crypto.randomUUID(),installation_id:'synthetic-installation',server_at:new Date().toISOString()});
     if(route.endsWith('/portfolio'))return Response.json({people:[],total_people:0,total_contracts:0,truncated:false});
     if(route.endsWith('/command'))return Response.json({operation_id:JSON.parse(init.body).operation_id,status:'accepted',event_id:crypto.randomUUID(),grant_id:selected});
@@ -50,6 +61,9 @@ async function until(fn,label){for(let i=0;i<400;i++){if(await fn())return;await
   await until(()=>js('document.querySelectorAll("#grant-choice option").length===2'),'grant candidates');
   await js('document.querySelector("#grant-choice").value="grant-b";document.querySelector("#grant-connect").click()');
   await until(()=>js('window.crm.state().then(s=>s.context?.grant_id==="grant-b")'),'selected context');
+  await until(()=>js('!!document.querySelector("nav [data-section=team]")'),'active workspace menu');
+  assert.equal(await js('!!document.querySelector("nav [data-section=cabinet]")'),false,
+               'A section from a different authority must stay out of the current menu');
   const state=await js('window.crm.state()');
   assert(state.owner.includes('303')&&state.owner.includes('grant-b'));
   await js('window.crm.connect({action:"offline",value:true})');offline=true;
@@ -58,6 +72,26 @@ async function until(fn,label){for(let i=0;i<400;i++){if(await fn())return;await
   assert(result.ok,result.text);
   const entries=(await js('window.crm.queue()')).data.entries;
   assert.equal(entries[0].grant_id,'grant-b');assert.equal(entries[0].actor_uid,303);assert.equal(entries[0].state,'pending');
+  offline=false;
+  await js('window.crm.connect({action:"offline",value:false})');
+  const stale = js('window.crm.api("GET","cabinet")');
+  await until(()=>finishOldRequest,'in-flight request from the first grant');
+  await js('document.querySelector("nav [data-section=connection]").click()');
+  await until(()=>js('!!document.querySelector("#grant-choice")'),'connected grant picker');
+  await js('document.querySelector("#grant-choice").value="grant-a";document.querySelector("#grant-connect").click()');
+  await until(()=>js('window.crm.state().then(s=>s.context?.grant_id==="grant-a")'),'second grant');
+  await until(()=>js('!!document.querySelector("#connection-continue")'),'safe connection page');
+  assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.dataset.section)'),
+                   ['connection'],'An unknown workspace can only offer recovery');
+  finishOldRequest();
+  assert.equal((await stale).status,409,'A late denial belongs to the first grant');
+  assert.equal((await js('window.crm.state()')).context?.grant_id,'grant-a',
+               'A late denial must not clear the new workspace');
+  assert.deepEqual((await js('window.crm.queue()')).data.entries,[],'The other grant owns the pending command');
+  unknownWorkspace=false;
+  await js('document.querySelector("#connection-refresh").click()');
+  await until(()=>js('!!document.querySelector("nav [data-section=team]")'),
+              'manual retry uses the fresh server manifest');
   fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,grant_required:true,explicit_choice:true,grant_binding:true,owner_isolated:true},null,2));
   app.quit();
 }catch(error){fs.writeFileSync(path.join(qa,'FAIL.txt'),String(error.stack||error));console.error(error);app.exit(1);}})();
