@@ -34,7 +34,7 @@ const nodeOptions={bundle:true,platform:'node',format:'cjs',target:'node22',exte
 const expectedUi = await build({ entryPoints: [join(here, crmUi?'ui/crm-app.ts':'ui/app.ts')], bundle: true, format: 'iife', target: ['chrome130'], logLevel: 'warning', write: false });
 const preload=await build({...nodeOptions,entryPoints:[join(here,crmUi?'src/crm-preload.ts':'src/preload.ts')]});
 const tray=await build({entryPoints:[join(here,'ui/tray.ts')],bundle:true,format:'iife',target:['chrome130'],logLevel:'warning',write:false});
-const styles=await build({entryPoints:[join(here,crmUi?'ui/styles/crm-pilot.css':'ui/styles/index.css')],bundle:true,outfile:join(here,'out/ui/app.css'),
+const styles=await build({entryPoints:[join(here,crmUi?'ui/styles/crm-desktop.css':'ui/styles/index.css')],bundle:true,outfile:join(here,'out/ui/app.css'),
   loader:{'.woff2':'file','.svg':'dataurl'},assetNames:'fonts/[name]',logLevel:'warning',write:false});
 const setupPreload=await build({...nodeOptions,entryPoints:[join(here,'src/setup/preload.ts')]});
 const setupUi=await build({entryPoints:[join(here,crmOnly?'setup-ui/crm-setup.ts':'setup-ui/setup.ts')],bundle:true,format:'iife',target:['chrome130'],logLevel:'warning',write:false});
@@ -93,9 +93,15 @@ for (const id of selectedProducts) {
   auditRuntimeDependencies(packed);
   const expected = await build({ bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'electron-updater', 'original-fs'],
     logLevel: 'warning', entryPoints: [join(here, 'src/main/launcher.ts')], write: false, define: productDefines(id) });
-  if (sha(extractFile(packed, join('out', 'main.js'))) !== sha(expected.outputFiles[0].contents)
-    || sha(extractFile(packed, join('out', 'ui', 'app.js'))) !== sha(expectedUi.outputFiles[0].contents)
-    || staticFiles.some(([name,bytes])=>sha(extractFile(packed,normalize(name)))!==sha(bytes))) stale.push(id);
+  const outdated = [
+    ['out/main.js', expected.outputFiles[0].contents],
+    ['out/ui/app.js', expectedUi.outputFiles[0].contents],
+    ...staticFiles,
+  ].filter(([name, bytes]) => sha(extractFile(packed, normalize(name))) !== sha(bytes));
+  if(outdated.length) {
+    stale.push(id);
+    console.error('Outdated application files in', id, outdated.map(([name]) => name));
+  }
   const paths = listPackage(packed);
   if (paths.some(p => /(?:^|[/\\])(?:_local|\.env|tests|tools|backend-build)(?:[/\\]|$)|\.db$|\.xlsb$|calls-pending\.bin$|settings\.json$|\.private\.pem$/i.test(p)))
     throw new Error('Forbidden build payload in ' + id);
