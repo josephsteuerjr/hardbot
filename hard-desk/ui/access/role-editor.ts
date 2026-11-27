@@ -185,6 +185,7 @@ export const ROLE_EDITOR_CSS = `.access-editor{border-top:1px solid var(--line);
 .access-grant-fields label{display:grid;gap:5px;font-size:12px;color:var(--ink-2)}
 .access-grant-fields select{width:100%}.access-grant-employees{grid-column:1/-1}
 .access-grant-employees select{min-height:92px}.access-grant-readonly{color:var(--ink-3);font-size:12px;margin:8px 0 0}
+.access-grant-capabilities{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 14px;border:0;padding:0}.access-grant-capabilities label{display:flex;gap:5px;align-items:center}
 .access-editor-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .access-editor-status{min-height:1.5em;color:var(--ink-2)}.access-editor-status[data-kind=error]{color:var(--err)}
 .access-editor-warnings{color:var(--warn)}.access-editor-warnings p{margin:5px 0}
@@ -319,6 +320,7 @@ export async function mountRoleEditor(
 
   function renderCards() {
     const staff = employeeCatalog();
+    const capabilityCatalog = unique([...(Array.isArray(catalog?.capabilities) ? catalog.capabilities : []), ...roles.flatMap(role => role.capabilities)]);
     $('[data-access-cards]').innerHTML = state.grants.map((grant, index) => {
       const readonly = !canManage || isProtected(grant);
       const availableRoles = roleDefinition(grant.role) || readonly
@@ -329,13 +331,16 @@ export async function mountRoleEditor(
         [...territories, { id: grant.territory, label: TERRITORY_LABELS[grant.territory] || grant.territory }];
       const territoryOptions = availableTerritories.map(territory => `<option value="${esc(territory.id)}"${territory.id === grant.territory ? ' selected' : ''}>${esc(territory.label)}</option>`).join('');
       const employeeOptions = staff.map(employee => `<option value="${esc(employee.employee_uuid)}"${grant.employees.includes(employee.employee_uuid) ? ' selected' : ''}>${esc(employee.name)}</option>`).join('');
-      return `<article class="access-grant-card" data-access-card="${index}">
+      return `<article class="access-grant-card" data-access-card="${index}" data-grant-id="${esc(grant.grant_id || '')}">
         <div class="access-grant-card-head"><strong>${esc(ROLE_LABELS[grant.role] || grant.role)} · ${esc(TERRITORY_LABELS[grant.territory] || grant.territory)}</strong><span>
           <label class="access-grant-default"><input type="radio" name="access-default" data-access-default="${index}"${grant.is_default ? ' checked' : ''}${readonly ? ' disabled' : ''}>По умолчанию</label>
           ${readonly ? '' : `<button type="button" class="link" data-access-remove="${index}">Удалить</button>`}</span></div>
         <div class="access-grant-fields"><label>Роль<select data-access-role="${index}"${readonly ? ' disabled' : ''}>${roleOptions}</select></label>
           <label>Территория<select data-access-territory="${index}"${readonly ? ' disabled' : ''}>${territoryOptions}</select></label>
           <label class="access-grant-employees" data-access-employees="${index}"${grant.territory === 'employees' ? '' : ' hidden'}>Сотрудники территории<select multiple data-access-employee="${index}"${readonly ? ' disabled' : ''}>${employeeOptions}</select></label>
+          <fieldset class="access-grant-capabilities"><legend>Действия</legend>${capabilityCatalog.map(capability => `<label><input type="checkbox" data-access-capability="${esc(capability)}" data-index="${index}"${grant.capabilities.includes(capability) ? ' checked' : ''}${readonly ? ' disabled' : ''}>${esc(capability)}</label>`).join('')}</fieldset>
+          <label><input type="checkbox" data-access-all-contracts="${index}"${grant.all_contracts ? ' checked' : ''}${readonly ? ' disabled' : ''}>Все договоры</label>
+          <label><input type="checkbox" data-access-read-all-contracts="${index}"${grant.read_all_contracts ? ' checked' : ''}${readonly ? ' disabled' : ''}>Чтение всех договоров</label>
         </div>${readonly ? '<p class="access-grant-readonly">Серверное полномочие показано только для чтения.</p>' : ''}</article>`;
     }).join('') || (accessModel === 1
       ? '<p>Доступ действует по модели 1. Полномочия модели 2 ещё не настроены.</p>'
@@ -363,20 +368,30 @@ export async function mountRoleEditor(
       const employee = host.querySelector<HTMLSelectElement>(`[data-access-employee="${index}"]`);
       if (!role || !territory) return grant;
       const selectedTerritory = territory.value;
-      return {
+      const allowedCapabilities = roleDefinition(role.value)?.capabilities || [];
+      const capabilities = allowedCapabilities.filter(capability =>
+        host.querySelector<HTMLInputElement>(`[data-access-capability="${CSS.escape(capability)}"][data-index="${index}"]`)?.checked === true);
+      const next: RoleGrant = {
         ...grant,
         role: role.value,
         territory: selectedTerritory,
-        capabilities: role.value === grant.role ? grant.capabilities : roleDefinition(role.value)?.capabilities || [],
+        capabilities,
         employees: selectedTerritory === 'employees' ? Array.from(employee?.selectedOptions || []).map(option => option.value) : [],
+        all_contracts: host.querySelector<HTMLInputElement>(`[data-access-all-contracts="${index}"]`)?.checked === true,
+        read_all_contracts: host.querySelector<HTMLInputElement>(`[data-access-read-all-contracts="${index}"]`)?.checked === true,
         is_default: host.querySelector<HTMLInputElement>(`[data-access-default="${index}"]`)?.checked === true,
       };
+      if (next.role !== grant.role || next.territory !== grant.territory) {
+        delete next.grant_id;
+        delete next.revision;
+      }
+      return next;
     });
     return state.grants;
   }
 
   function changed(repaint: boolean) {
-    readForm();
+    if (!repaint) readForm();
     editRevision += 1;
     state.operation_id = crypto.randomUUID();
     uncertain = false;
@@ -649,7 +664,7 @@ export async function mountRoleEditor(
   $('[data-access-form]').addEventListener('change', event => {
     const target = event.target as HTMLElement;
     if (target.matches('[data-access-default]')) return;
-    if (target.matches('[data-access-role], [data-access-territory], [data-access-employee]')) changed(false);
+    if (target.matches('[data-access-role], [data-access-territory], [data-access-employee], [data-access-capability], [data-access-all-contracts], [data-access-read-all-contracts]')) changed(false);
   });
   $('[data-access-add]').addEventListener('click', () => {
     if (busy || !roles.length) return;

@@ -11,6 +11,7 @@
 .access-grant-fields label{display:grid;gap:5px;font-size:12px;color:var(--ink-2)}
 .access-grant-fields select{width:100%}.access-grant-employees{grid-column:1/-1}
 .access-grant-employees select{min-height:92px}.access-grant-readonly{color:var(--ink-3);font-size:12px;margin:8px 0 0}
+.access-grant-capabilities{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 14px;border:0;padding:0}.access-grant-capabilities label{display:flex;gap:5px;align-items:center}
 .access-editor-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .access-editor-status{min-height:1.5em;color:var(--ink-2)}.access-editor-status[data-kind=error]{color:var(--err)}
 .access-editor-warnings{color:var(--warn)}.access-editor-warnings p{margin:5px 0}

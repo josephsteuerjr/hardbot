@@ -237,6 +237,43 @@ async function browser() {
     assert.equal(await js('document.querySelector("[data-access-apply]").disabled'), false);
     console.log('Role editor Chromium: activation-only server diff enables apply PASS');
 
+    await js('(async()=>{resetFixture();await mountEditor();document.querySelector("[data-access-remove=\\"0\\"]").click();document.querySelector("[data-access-form]").requestSubmit();return true})()');
+    await until('calls.some(call=>call.body?.operation==="preview")', 'remove first grant preview');
+    const removal = await js('calls.find(call=>call.body?.operation==="preview").body');
+    assert.equal(removal.grants.length, 1);
+    assert.equal(removal.grants[0].grant_id, 'g-team');
+    assert.equal(removal.grants[0].role, 'manager');
+    assert.equal(removal.grants[0].territory, 'team');
+    console.log('Role editor Chromium: removing the first card preserves the remaining grant PASS');
+
+    await js('(async()=>{resetFixture();await mountEditor();return true})()');
+    await js(`(()=>{
+      const role=document.querySelector('[data-access-role="1"]');role.value='analyst';role.dispatchEvent(new Event('change',{bubbles:true}));
+      const territory=document.querySelector('[data-access-territory="1"]');territory.value='all';territory.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('[data-access-form]').requestSubmit();
+    })()`);
+    await until('calls.some(call=>call.body?.operation==="preview")', 'changed grant identity preview');
+    const changedGrant = (await js('calls.find(call=>call.body?.operation==="preview").body')).grants[1];
+    assert.equal(changedGrant.role, 'analyst');
+    assert.equal(changedGrant.territory, 'all');
+    assert.equal(changedGrant.grant_id, undefined);
+    assert.equal(changedGrant.revision, undefined);
+    console.log('Role editor Chromium: role and territory changes create a replacement instead of reusing stale identity PASS');
+
+    await js('(async()=>{resetFixture();currentGrants[1].capabilities=[];await mountEditor();return true})()');
+    await js(`(()=>{
+      const assign=document.querySelector('[data-access-card="1"] [data-access-capability="assign"]');assign.checked=true;assign.dispatchEvent(new Event('change',{bubbles:true}));
+      const all=document.querySelector('[data-access-all-contracts="1"]');all.checked=true;all.dispatchEvent(new Event('change',{bubbles:true}));
+      const read=document.querySelector('[data-access-read-all-contracts="1"]');read.checked=true;read.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('[data-access-form]').requestSubmit();
+    })()`);
+    await until('calls.some(call=>call.body?.operation==="preview")', 'capability editor preview');
+    const capabilityGrant = (await js('calls.find(call=>call.body?.operation==="preview").body')).grants[1];
+    assert.deepEqual(capabilityGrant.capabilities, ['assign']);
+    assert.equal(capabilityGrant.all_contracts, true);
+    assert.equal(capabilityGrant.read_all_contracts, true);
+    console.log('Role editor Chromium: individual capabilities and contract visibility are editable PASS');
+
     await js('(async()=>{resetFixture();catalog.editable_roles=["employee"];await mountEditor(false);return true})()');
     assert.equal(await js(`document.querySelector('[data-access-role="0"]').disabled`), false);
     assert.equal(await js(`document.querySelector('[data-access-role="1"]').disabled`), true);
