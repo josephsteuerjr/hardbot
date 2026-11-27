@@ -170,3 +170,37 @@ def _apply_catching(grant_admin, principal, body):
         return grant_admin.apply(principal, body)
     except CRMError as exc:
         return exc
+
+
+@pytest.mark.skipif(not os.environ.get('HARD_CRM_TEST_GRANT_ADMIN_DSN_FILE'), reason='Requires the dedicated grant editor')
+def test_owner_grant_keeps_the_existing_manager_default(pg_world, monkeypatch, tmp_path):
+    from urllib.parse import urlencode, urlsplit, urlunsplit
+
+    from crm import grant_admin
+    from crm.roles import GRANT_ROLE_CAPABILITIES
+    from test_crm_grants import prepare_shared_person
+
+    _, authority = prepare_shared_person(pg_world)
+    with storage.connect() as conn:
+        namespace = conn.execute('SELECT current_schema()').fetchone()[0]
+        permissions = (Path(__file__).parents[1] / 'tools/crm_grant_admin_permissions.sql').read_text()
+        conn.execute(permissions.replace('ON SCHEMA public ', f'ON SCHEMA {namespace} '))
+        legacy, entry, allowed = shared_auth._legacy_principal(conn, authority)
+    source = urlsplit(Path(os.environ['HARD_CRM_TEST_GRANT_ADMIN_DSN_FILE']).read_text().strip())
+    editor = tmp_path / 'editor-dsn'
+    editor.write_text(urlunsplit(source._replace(query=urlencode({'options': '-csearch_path=' + namespace}))))
+    monkeypatch.setenv('HARD_CRM_GRANT_ADMIN_DSN_FILE', str(editor))
+    with grant_admin._writer() as writer:
+        assert writer.execute('SELECT current_user').fetchone()[0] == 'crm_access_admin'
+        assert grants.backfill(writer, legacy, role=entry, allow_owner=allowed)['equivalent']
+        owner_grant = grants.upsert(writer, legacy.actor_uid, role='owner', territory='all',
+                                   capabilities=GRANT_ROLE_CAPABILITIES['owner'], all_contracts=True,
+                                   read_all_contracts=True, is_default=False)
+        grants.set_model(writer, legacy.actor_uid, grants.GRANTS_MODEL)
+    default = shared_auth.principal(authority)
+    assert default.role == legacy.role
+    assert default.capabilities == legacy.capabilities and default.employee_scope == legacy.employee_scope
+    assert default.read_all_contracts == legacy.read_all_contracts
+    owner = shared_auth.principal(authority, grant_id=owner_grant.grant_id)
+    assert owner.owner
+    assert grant_admin.catalog(owner)

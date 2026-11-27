@@ -3,7 +3,7 @@ Run with --assets <isolated mobile bundle> --output <local evidence dir> --engin
 """
 from pathlib import Path
 import argparse,json,os,sys,time
-parser=argparse.ArgumentParser();parser.add_argument('--assets',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--engine',choices=['chromium','webkit'],required=True);args=parser.parse_args()
+parser=argparse.ArgumentParser();parser.add_argument('--assets',type=Path,required=True);parser.add_argument('--previous-assets',type=Path);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--engine',choices=['chromium','webkit'],required=True);args=parser.parse_args()
 SOURCE=Path(__file__).resolve().parents[2];BASE=args.output.resolve();BASE.mkdir(parents=True,exist_ok=True)
 assert (args.assets/'BUILD.json').is_file()
 def save(name,value):(BASE/name).write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -20,19 +20,24 @@ os.environ['PYTHONPATH']=os.pathsep.join(map(str,[SOURCE,SOURCE/'server',SOURCE/
 from aiohttp import web
 from crm.mobile_backend import SyntheticBackend
 import crm.mobile_server as server
-qa=BASE/('update-'+args.engine+'-'+str(int(time.time())));qa.mkdir(exist_ok=False);assets=qa/'web';shutil.copytree(args.assets,assets);server.ASSETS=assets
-sw=(assets/'sw.js').read_text();version=json.loads((assets/'BUILD.json').read_text())['version']
+qa=BASE/('update-'+args.engine+'-'+str(int(time.time())));qa.mkdir(exist_ok=False);assets=qa/'web';shutil.copytree(args.previous_assets or args.assets,assets);server.ASSETS=assets
+sw=(args.assets/'sw.js').read_text();build=(args.assets/'BUILD.json').read_text();version=json.loads(build)['version']
+index=(args.assets/'index.html').read_bytes().decode('utf-8')
 # Two complete shell versions: activation must not interrupt the loaded old UI.
-previous=hashlib.sha256((version+'-previous').encode()).hexdigest()[:16]
-index=(assets/'index.html').read_bytes().decode('utf-8');old_index=index.replace(version,previous)
-legacy=sw.replace(version,previous)
-for ext in ('js','css'):
- shutil.copyfile(assets/f'app-{version}.{ext}',assets/f'app-{previous}.{ext}')
-legacy=legacy.replace(hashlib.sha256(index.encode()).hexdigest(),hashlib.sha256(old_index.encode()).hexdigest())
-build=(assets/'BUILD.json').read_text();(assets/'BUILD.json').write_text(build.replace(version,previous))
-(assets/'index.html').write_bytes(old_index.encode('utf-8'))
-(assets/'sw.js').write_text(legacy)
-(assets/f'sw-{previous}.js').write_text(legacy)
+if args.previous_assets:
+ previous=json.loads((assets/'BUILD.json').read_text())['version']
+ assert previous!=version
+else:
+ previous=hashlib.sha256((version+'-previous').encode()).hexdigest()[:16]
+ old_index=index.replace(version,previous)
+ legacy=sw.replace(version,previous)
+ for ext in ('js','css'):
+  shutil.copyfile(assets/f'app-{version}.{ext}',assets/f'app-{previous}.{ext}')
+ legacy=legacy.replace(hashlib.sha256(index.encode()).hexdigest(),hashlib.sha256(old_index.encode()).hexdigest())
+ (assets/'BUILD.json').write_text(build.replace(version,previous))
+ (assets/'index.html').write_bytes(old_index.encode('utf-8'))
+ (assets/'sw.js').write_text(legacy)
+ (assets/f'sw-{previous}.js').write_text(legacy)
 stop=threading.Event();state={}
 async def serve():
  runner=web.AppRunner(server.create_app(SyntheticBackend(qa/'data/synthetic'),qa/'data'));await runner.setup()
@@ -50,10 +55,10 @@ try:
   p.evaluate('()=>crm.connect({action:"offline",value:true})');op=str(uuid.uuid4());p.evaluate('({cid,op})=>crm.command({schema_version:1,operation_id:op,kind:"note",contract_ids:[cid],payload:{text:"Update pending"}})',dict(cid=cid,op=op))
   p.evaluate('()=>caches.open("crm-mobile:other-scope:preserve").then(c=>c.put("/other",new Response("keep")))')
   second=ctx.new_page();second.goto(state['url']);second.locator('[data-person]').first.wait_for();second.locator('[data-person]').first.click();second.locator('[data-action=call]').click();second.locator('#v-soft_comment').fill('Other open form stays intact')
-  (assets/'BUILD.json').write_text(build);(assets/'index.html').write_bytes(index.encode('utf-8'));(assets/'sw.js').write_text(sw)
+  shutil.copytree(args.assets,assets,dirs_exist_ok=True)
   p.bring_to_front()
   p.evaluate('()=>window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))')
-  until(p,'(version)=>navigator.serviceWorker.getRegistration().then(r=>new Promise(resolve=>{const ch=new MessageChannel();ch.port1.onmessage=e=>{ch.port1.close();resolve(e.data.version===version)};r.active.postMessage({type:"GET_VERSION"},[ch.port2])}))',version)
+  until(p,'(version)=>navigator.serviceWorker.getRegistration().then(r=>r?.active?.scriptURL.endsWith("/sw-"+version+".js"))',version)
   assert p.locator('#v-soft_comment').input_value()=='Draft retained across mobile update'
   assert p.locator('meta[name=crm-build]').get_attribute('content')==previous
   assert second.locator('#v-soft_comment').input_value()=='Other open form stays intact'
@@ -75,6 +80,6 @@ try:
   p.evaluate('()=>{Object.defineProperty(visualViewport,"height",{configurable:true,value:460});visualViewport.dispatchEvent(new Event("resize"));}')
   bounds=p.locator('dialog[open]').bounding_box();assert bounds['height']<=440,bounds
   p.screenshot(path=str(qa/'keyboard-layout.png'))
-  save(qa.name+'.json',dict(passed=True,engine=engine,automatic_fresh_open=True,automatic_resume=True,form_guard=True,other_open_form_retained=True,draft_and_operation_retained=True,other_scope_cache_retained=True,keyboard_geometry=bounds,physical_keyboard=False))
+  save(qa.name+'.json',dict(passed=True,engine=engine,previous=previous,current=version,exact_previous=bool(args.previous_assets),automatic_fresh_open=True,automatic_resume=True,form_guard=True,other_open_form_retained=True,draft_and_operation_retained=True,other_scope_cache_retained=True,keyboard_geometry=bounds,physical_keyboard=False))
   print(engine,'automatic opening/resume + draft + queue + other open form PASS',flush=True);browser.close()
 finally:stop.set();thread.join(20)
