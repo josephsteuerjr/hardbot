@@ -154,7 +154,7 @@ try:
             assert inspect_cache(page)['activity']==last,'A background API read extended retention'
             page.evaluate('()=>crm.draft("retention-draft",{text:"Synthetic draft"})')
             page.evaluate("""({cid,owner})=>crm.visitPhotoQueue('retention-photo',owner).stage(
-                cid,[new File(['test'],'fixture.png',{type:'image/png'})])""",dict(cid=cid,owner=owner))
+                cid,[new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0))],'fixture.png',{type:'image/png'})])""",dict(cid=cid,owner=owner))
             assert legacy_work(page,True)['counts']==[1,1,1]
             page.evaluate('()=>crm.connect({action:"offline",value:true})')
             operation=str(uuid.uuid4())

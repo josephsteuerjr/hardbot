@@ -17,7 +17,7 @@ def test_mobile_visit_with_scoped_photo(crm_world):
         http.install(app, authenticate=authenticate)
         cid, other = w['contracts']
         doc = str(uuid.uuid4())
-        content = base64.b64encode(b'synthetic-image').decode()
+        content = base64.b64encode(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')).decode()
         blob = dict(operation_id=doc, kind='attachment', document_id=doc, contract_uuid=cid,
                     filename='visit.png', media_type='image/png', content_base64=content)
         visit = dict(schema_version=1, kind='visit', operation_id=str(uuid.uuid4()), contract_ids=[cid],

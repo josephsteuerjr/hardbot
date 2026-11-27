@@ -46,7 +46,7 @@ def test_correction_requires_current_original_action_authority(crm_world, revoca
 def test_document_retry_is_exact_and_media_type_cannot_change(crm_world, tmp_path, monkeypatch):
     monkeypatch.setenv('HARD_CRM_DOCUMENTS', str(tmp_path/'documents'))
     w = crm_world
-    args=(w['member'], str(uuid.uuid4()), w['contracts'][0], 'synthetic.pdf', 'application/pdf', b'synthetic')
+    args=(w['member'], str(uuid.uuid4()), w['contracts'][0], 'synthetic.pdf', 'application/pdf', b'%PDF-1.4 synthetic')
     first = documents.upload(*args)
     assert documents.upload(*args) == first
     with pytest.raises(CRMError) as caught:

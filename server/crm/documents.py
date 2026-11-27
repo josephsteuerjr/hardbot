@@ -29,6 +29,34 @@ def verify(row):
     return path
 
 
+PDF = "application/pdf"
+JPEG = "image/jpeg"
+PNG = "image/png"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+EXTENSIONS = {PDF: {".pdf"}, PNG: {".png"}, JPEG: {".jpg", ".jpeg"}, DOCX: {".docx"}}
+
+
+def content_type(data):
+    """The type the bytes prove, or None. Names and declared types are the client's word only."""
+    if b"%PDF-" in data[:1024]:
+        return PDF
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return PNG
+    if data.startswith(b"\xff\xd8\xff"):
+        return JPEG
+    if data.startswith(b"PK\x03\x04"):
+        import io
+        import zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = set(archive.namelist())
+        except (OSError, ValueError, zipfile.BadZipFile):
+            return None
+        if {"[Content_Types].xml", "word/document.xml"} <= names:
+            return DOCX
+    return None
+
+
 def upload(principal, identifier, contract_id, filename, media_type, data):
     operation_id(identifier)
     access.require(principal, "document")
@@ -38,12 +66,7 @@ def upload(principal, identifier, contract_id, filename, media_type, data):
         or any(c in filename for c in "\r\n/\\\x00")
     ):
         raise CRMError("Некорректное имя файла.")
-    if media_type not in {
-        "application/pdf",
-        "image/jpeg",
-        "image/png",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    }:
+    if media_type not in EXTENSIONS:
         raise CRMError("Поддерживаются PDF, изображения и DOCX.")
     if not data or len(data) > 10 * 1024 * 1024:
         raise CRMError("Документ должен быть не больше 10 МБ.", "size", 413)
@@ -51,7 +74,7 @@ def upload(principal, identifier, contract_id, filename, media_type, data):
     at = now()
     with storage.connect() as conn:
         store.begin(conn, ["document:" + identifier, "contract:" + str(contract_id)])
-        principal=access.refresh_write(conn,principal)
+        principal = store.write_principal(access.refresh_write(conn, principal))
         access.contracts(conn, principal, [contract_id], capability="document")
         previous = conn.execute(
             "SELECT * FROM crm_documents WHERE document_id=?", (identifier,)
@@ -71,6 +94,12 @@ def upload(principal, identifier, contract_id, filename, media_type, data):
                 )
             verify(previous)
             return {key: previous[key] for key in ("document_id", "contract_uuid", "filename", "media_type", "sha256", "bytes", "created_at")}
+        # A new document must be what it claims: attachments are shared with every reader of the card.
+        if content_type(data) != media_type:
+            raise CRMError("Содержимое файла не соответствует заявленному типу.", "document_type", 422)
+        suffix = Path(filename).suffix.lower()
+        if suffix and suffix not in EXTENSIONS[media_type]:
+            raise CRMError("Расширение файла не соответствует заявленному типу.", "document_type", 422)
         target = root() / checksum
         if target.exists():
             if hashlib.sha256(target.read_bytes()).hexdigest() != checksum:

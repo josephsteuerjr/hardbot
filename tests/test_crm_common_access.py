@@ -1,6 +1,9 @@
 """Common client visibility never grants a business write or an export."""
+import base64
 from dataclasses import replace
+import io
 import uuid
+import zipfile
 
 import pytest
 
@@ -50,12 +53,47 @@ def test_assignment_revocation_keeps_reading_but_removes_writing(crm_world):
 def test_common_reader_can_download_but_not_replace_another_clients_document(crm_world):
     w = crm_world
     doc = str(uuid.uuid4())
-    documents.upload(w["member"], doc, w["contracts"][0], "test.pdf", "application/pdf", b"fixture")
+    pdf = b"%PDF-1.4 fixture"
+    documents.upload(w["member"], doc, w["contracts"][0], "test.pdf", "application/pdf", pdf)
     principal = replace(w["stranger"], read_all_contracts=True)
     row, path = documents.download(principal, doc)
-    assert row["document_id"] == doc and path.read_bytes() == b"fixture"
+    assert row["document_id"] == doc and path.read_bytes() == pdf
     with pytest.raises(CRMError):
-        documents.upload(principal, str(uuid.uuid4()), w["contracts"][0], "test.pdf", "application/pdf", b"changed")
+        documents.upload(principal, str(uuid.uuid4()), w["contracts"][0], "test.pdf", "application/pdf", b"%PDF-1.4 changed")
+
+
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
+DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
+
+def _docx():
+    book = io.BytesIO()
+    with zipfile.ZipFile(book, 'w') as archive:
+        archive.writestr('[Content_Types].xml', '<Types/>')
+        archive.writestr('word/document.xml', '<document/>')
+    return book.getvalue()
+
+
+def test_document_content_must_match_the_declared_type_and_extension(crm_world):
+    w = crm_world
+    accepted = [('a.pdf', 'application/pdf', b'%PDF-1.4\n1 0 obj\n%%EOF'),
+                ('b.PNG', 'image/png', PNG),
+                ('c.jpeg', 'image/jpeg', b'\xff\xd8\xff\xe0' + bytes(16)),
+                ('d.docx', DOCX, _docx()),
+                ('e', 'image/png', PNG)]
+    for name, media_type, data in accepted:
+        assert documents.upload(w["member"], str(uuid.uuid4()), w["contracts"][0], name, media_type, data)["filename"] == name
+    rejected = [('x.pdf', 'application/pdf', b'MZ\x90\x00\x03 executable'),  # executable as PDF
+                ('x.pdf.exe', 'application/pdf', b'%PDF-1.4'),                # double extension
+                ('x.png', 'image/png', b'%PDF-1.4'),                          # PDF as PNG
+                ('x.docx', DOCX, b'PK\x03\x04 not a word book'),              # archive without the word part
+                ('x.pdf', 'application/pdf', b'fixture')]                     # arbitrary bytes
+    for name, media_type, data in rejected:
+        with pytest.raises(CRMError) as denied:
+            documents.upload(w["member"], str(uuid.uuid4()), w["contracts"][0], name, media_type, data)
+        assert denied.value.code == "document_type" and denied.value.status == 422
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM crm_documents").fetchone()[0] == len(accepted)
 
 
 def test_export_scope_does_not_inherit_common_read(crm_world):

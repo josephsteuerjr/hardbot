@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from crm import assignments, grants, manager_reports, registry, storage, store, tasks, work_portfolio
+from crm import access, assignments, documents, grants, manager_reports, registry, storage, store, tasks, work_portfolio
 from crm.contract import CRMError, identifier, now
 from test_crm_assignments import allocation_world
 from test_crm_core import crm_world, call_body
@@ -410,3 +410,28 @@ def test_active_workspace_follows_rights_and_assignment(crm_world):
             await request('POST', 'assignment-preview', manager_token, status=403, body=selection)
 
     asyncio.run(scenario())
+
+
+def test_employee_grant_wider_territory_cannot_attach_document_to_a_colleague_contract(crm_world, tmp_path, monkeypatch):
+    monkeypatch.setenv('HARD_CRM_DOCUMENTS', str(tmp_path / 'documents'))
+    world = crm_world
+    own, colleague = world['contracts']
+    pdf = b'%PDF-1.4\n1 0 obj\n%%EOF'
+    with storage.connect() as conn:
+        conn.execute('UPDATE crm_assignments SET ends_at=? WHERE employee_uuid=? AND contract_uuid=?',
+                     (now(), world['employee'], colleague))
+        conn.execute('INSERT INTO crm_assignments VALUES(?,?,?,?,?,NULL,?)',
+                     (str(uuid.uuid4()), world['stranger'].employee_uuid, colleague, 'call',
+                      '2026-01-01T00:00:00Z', 'grant-fixture'))
+        principal = make_grant(conn, world['member'], territory='employees',
+                               employees={world['employee'], world['stranger'].employee_uuid})
+    with storage.connect(readonly=True) as conn:
+        assert colleague in access.scoped_contracts(conn, principal)
+    # The grant reads the colleague's contract, but a document is a write under the employee's own identity.
+    with pytest.raises(CRMError) as denied:
+        documents.upload(principal, str(uuid.uuid4()), colleague, 'note.pdf', 'application/pdf', pdf)
+    assert denied.value.status == 403
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM crm_documents').fetchone()[0] == 0
+    uploaded = documents.upload(principal, str(uuid.uuid4()), own, 'note.pdf', 'application/pdf', pdf)
+    assert uploaded['contract_uuid'] == own
