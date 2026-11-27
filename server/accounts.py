@@ -1034,10 +1034,14 @@ def _reviewable(conn, acc, uid, manager, team, *, declared=None, privileged=None
         if listed:
             keys=listed[0]['keys']
             if any(keys & r['keys'] for r in declared if r['employee_id']!=listed[0]['employee_id']):return False
+    manager_keys = {db._name_key(manager.get("name"))} if manager else set()
+    if manager:
+        manager_keys.update(db._name_key(row[0]) for row in conn.execute(
+            'SELECT employee FROM agent_bind WHERE telegram_id=?', (uid,)))
     return bool(acc and manager and acc["role"] == "agent" and acc["status"] != "disabled"
                 and keys & team
                 and acc["telegram_id"] != uid
-                and db._name_key(manager.get("name")) not in keys
+                and not keys & manager_keys
                 and (not keys & (_privileged_names(conn) if privileged is None else privileged)
                      or separate_staff_account(conn, acc, keys))
                 and not conn.execute("SELECT 1 FROM managers WHERE telegram_id=?", (acc["telegram_id"],)).fetchone())
