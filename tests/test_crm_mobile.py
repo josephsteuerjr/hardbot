@@ -1,6 +1,8 @@
 """Mobile boundary against actual isolated canonical engines, never live data."""
 import asyncio
+from contextlib import suppress
 from datetime import datetime,timezone
+import hashlib
 import sqlite3
 import uuid
 import os,time,pytest
@@ -380,3 +382,26 @@ def test_grant_replacement_fences_a_late_request_from_the_old_session(tmp_path):
             current=await (await client.get('/mobile/boot')).json()
             assert current['session']['context']['grant_id']=='B'
     asyncio.run(run())
+
+
+def test_background_executor_stops_when_grant_is_revoked(tmp_path):
+    from crm.mobile_backend import WindowsExecutor
+    key=tmp_path/'executor.key';key.write_bytes(os.urandom(32))
+    executor=WindowsExecutor(tmp_path/'executor','https://hard.rimborso.ru',server_key_file=key)
+    owner='mobile:revoked'
+    folder=executor.home/hashlib.sha256(owner.encode()).hexdigest();folder.mkdir(parents=True)
+    executor.state.write(folder/'authority.bin',dict(owner=owner,context={}))
+    stopped=asyncio.Event();checks=[]
+    async def denied(session):
+        checks.append('ensure');raise CRMError('Grant revoked','grant_revoked',403)
+    async def stop(actor):
+        checks.append('stop');assert actor==owner;stopped.set()
+    executor.ensure=denied;executor.stop=stop
+    async def run():
+        task=asyncio.create_task(executor.recover())
+        try:await asyncio.wait_for(stopped.wait(),1)
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):await task
+    asyncio.run(run())
+    assert checks==['ensure','stop']

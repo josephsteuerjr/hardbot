@@ -436,6 +436,11 @@ class WindowsExecutor:
                     session=self.state.read(path)
                     async with self.locks.setdefault(session['owner'],asyncio.Lock()):await self.ensure(session)
                 except asyncio.CancelledError:raise
+                except CRMError as exc:
+                    if exc.code in {'authority_denied','grant_revoked','identity_changed'}:
+                        try:await self.stop(session['owner'])
+                        except Exception:pass
+                    continue
                 except Exception:
                     # Keep the queue intact. A denied account never starts work;
                     # temporary authority failures are retried on the next pass.
