@@ -1,5 +1,6 @@
 import {app,BrowserWindow,dialog} from 'electron';
 import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {applyCrmWindowFrame} from './crm-window-frame';
 
 let recovery:BrowserWindow|null=null;
@@ -17,6 +18,7 @@ export async function showStartupRecovery(code:string){
   const retry=()=>{app.relaunch();app.exit(0);};
   try {
   const window=new BrowserWindow({width:860,height:560,frame:false,thickFrame:false,show:false,backgroundColor:'#f8eee0',
+    icon:join(__dirname,'icons','icon.ico'),
     webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
   recovery=window;
   window.setMenu(null);

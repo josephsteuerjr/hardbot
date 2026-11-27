@@ -7,6 +7,7 @@ import type { Section } from "../kit/shell";
 import { DataTable, tupleCols } from "../kit/table";
 import { adm, chipsHtml, fn, fnMap, guard, kvHtml, local, note, runJob } from "./lib";
 import { mountImportStatus } from "./import-status";
+import { WorkspacePoll, type PollResult } from "../../src/workspace-poll";
 
 const REVIEW_PAGE_SIZE = 80;
 const XLS = [{ name: "Excel", extensions: ["xlsx", "xlsm", "xlsb", "xls"] }];
@@ -22,8 +23,13 @@ const st = {
   busy: false, progress: "", jobStarted: 0,
 };
 let activeRoot: HTMLElement | null = null;
-let queueTimer: ReturnType<typeof setTimeout> | undefined;
 let queueGeneration = 0;
+let queueCheck: { generation: number; promise: Promise<PollResult> } | undefined;
+const queuePoll = new WorkspacePoll(() =>
+  !activeRoot?.isConnected || document.hidden || !navigator.onLine ? 'paused' : 'idle');
+document.addEventListener('visibilitychange', () => queuePoll.wake());
+window.addEventListener('online', () => queuePoll.wake());
+window.addEventListener('offline', () => queuePoll.wake());
 let deliveryOperation: any = null;
 let deliveryKnown = false;
 let deliveryReadFailed = false;
@@ -71,13 +77,24 @@ function updateEnrichmentStatus(): void {
   if (label.textContent !== text) label.textContent = text;
 }
 
-async function showDeliveryQueue(root: HTMLElement, generation: number): Promise<void> {
-  if (!root.isConnected || activeRoot !== root || generation !== queueGeneration) return;
+function showDeliveryQueue(root: HTMLElement, generation: number): Promise<PollResult> {
+  if (queueCheck?.generation === generation) return queueCheck.promise;
+  const promise = readDeliveryQueue(root, generation).finally(() => {
+    if (queueCheck?.promise === promise) queueCheck = undefined;
+  });
+  queueCheck = { generation, promise };
+  return promise;
+}
+
+async function readDeliveryQueue(root: HTMLElement, generation: number): Promise<PollResult> {
+  const current = () => root.isConnected && activeRoot === root && generation === queueGeneration;
   const host = root.querySelector<HTMLElement>('[data-delivery-queue]');
-  if (!host) return;
+  if (!host || !current()) return {ok:false};
   try {
-    const operation = await local<any>('/enr/operation');
-    if (generation !== queueGeneration || activeRoot !== root) return;
+    const result: Awaited<ReturnType<typeof hard.local>> & {status?:number} = await hard.local('/enr/operation');
+    if (!current()) return {ok:false};
+    if (!result.ok) throw Object.assign(Error(result.error || 'Ответ сервера недоступен.'), {status:result.status});
+    const operation = result.data;
     deliveryOperation = operation?.id ? operation : null;
     deliveryKnown = true;
     deliveryReadFailed = false;
@@ -159,15 +176,14 @@ async function showDeliveryQueue(root: HTMLElement, generation: number): Promise
         button.disabled=button.dataset.deliveryProcessing==='1';delete button.dataset.deliveryProcessing;
       }
     });
+    return {ok:true,pending:!!deliveryOperation?.processing};
   } catch (error) {
+    if (!current()) return {ok:false};
     deliveryReadFailed = true;
     updateEnrichmentStatus();
     delete host.dataset.signature;
     host.innerHTML = `<div class="notice err">Не удалось проверить очередь переноса: ${esc(String((error as Error).message || error))}</div>`;
-  } finally {
-    if (root.isConnected && generation === queueGeneration && activeRoot === root) {
-      clearTimeout(queueTimer); queueTimer = setTimeout(() => void showDeliveryQueue(root, generation), 2000);
-    }
+    return {ok:false,status:(error as {status?:number}).status};
   }
 }
 
@@ -589,7 +605,7 @@ async function recalledTab(el: HTMLElement, limit = 500) {
 
 async function draw(root: HTMLElement) {
   activeRoot = root;
-  clearTimeout(queueTimer); const generation = ++queueGeneration;
+  queuePoll.stop(); const generation = ++queueGeneration;
   enrichmentStatus?.remove();
   enrichmentStatus = null;
   importStatus?.dispose();
@@ -618,8 +634,9 @@ async function draw(root: HTMLElement) {
   } catch (e) {
     el.innerHTML = `<div class="notice err"><span class="grow">${esc((e as Error).message)}</span></div>`;
   }
+  if (activeRoot !== root || generation !== queueGeneration || !root.isConnected) return;
   showProgress();
-  await showDeliveryQueue(root,generation);
+  queuePoll.start(() => showDeliveryQueue(root,generation));
 }
 
 export const registry: Section = {
@@ -628,14 +645,20 @@ export const registry: Section = {
   icon: "registry",
   kicker: "импорт, обогащение книг, колонки, выгрузки",
   render(root) { return draw(root); },
-  leave() { enrichmentStatus?.remove(); enrichmentStatus = null; importStatus?.dispose(); importStatus = undefined; },
+  leave() {
+    activeRoot = null;
+    queueGeneration++;
+    queuePoll.stop();
+    enrichmentStatus?.remove(); enrichmentStatus = null;
+    importStatus?.dispose(); importStatus = undefined;
+  },
 };
 
 export async function mountRegistryTools(root:HTMLElement,tab:RegistryTab):Promise<()=>void>{
   embeddedTab=tab;
   st.tab=tab;
   await draw(root);
-  return()=>{if(activeRoot===root){activeRoot=null;queueGeneration++;clearTimeout(queueTimer);embeddedTab=undefined;registry.leave?.();}};
+  return()=>{if(activeRoot===root){embeddedTab=undefined;registry.leave?.();}};
 }
 
 // «Приоритет выезда»: очередь по весам — долг, свежесть, кластер.

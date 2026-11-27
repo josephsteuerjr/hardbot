@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import { copyBrandedElectron } from './brand-electron.mjs';
 import { extractFile, listPackage } from '@electron/asar';
 import { nativeHelperDigest } from './native-helper-digest.mjs';
 import { auditRuntimeDependencies } from './runtime-dependencies.mjs';
@@ -39,7 +40,7 @@ const styles=await build({entryPoints:[join(here,crmUi?'ui/styles/crm-desktop.cs
 const setupPreload=await build({...nodeOptions,entryPoints:[join(here,'src/setup/preload.ts')]});
 const setupUi=await build({entryPoints:[join(here,crmOnly?'setup-ui/crm-setup.ts':'setup-ui/setup.ts')],bundle:true,format:'iife',target:['chrome130'],logLevel:'warning',write:false});
 const setupStyles=await build({entryPoints:[join(here,crmOnly?'setup-ui/crm-setup.css':'setup-ui/setup.css')],bundle:true,outfile:join(here,'out/setup/setup.css'),loader:{'.woff2':'file','.svg':'dataurl'},assetNames:'fonts/[name]',logLevel:'warning',write:false});
-const setupStatic=[['out/setup-preload.js',setupPreload.outputFiles[0].contents],['out/setup/setup.js',setupUi.outputFiles[0].contents],['out/setup/index.html',readFileSync(join(here,crmOnly?'setup-ui/crm-index.html':'setup-ui/index.html'))],...setupStyles.outputFiles.map(f=>[relative(here,f.path),f.contents])];
+const setupStatic=[['out/setup/icon.ico',readFileSync(join(here,'icons/icon.ico'))],['out/setup-preload.js',setupPreload.outputFiles[0].contents],['out/setup/setup.js',setupUi.outputFiles[0].contents],['out/setup/index.html',readFileSync(join(here,crmOnly?'setup-ui/crm-index.html':'setup-ui/index.html'))],...setupStyles.outputFiles.map(f=>[relative(here,f.path),f.contents])];
 const staticFiles=[['out/preload.js',preload.outputFiles[0].contents],['out/ui/tray.js',tray.outputFiles[0].contents],
   ...['index.html','tray.html'].map(name=>['out/ui/'+name,readFileSync(join(here,'ui',crmUi&&name==='index.html'?'crm-index.html':name))]),
   ...styles.outputFiles.map(file=>[relative(here,file.path),file.contents])];
@@ -51,10 +52,12 @@ const sevenZip=join(here,'node_modules/electron-winstaller/vendor/7z-x64.exe');
 if(!existsSync(sevenZip)) throw new Error('The local NSIS audit requires the bundled Windows 7-Zip');
 const lab=mkdtempSync(join(tmpdir(),'hard-nsis-audit-'));
 const pristineElectron=join(process.env.HARD_ELECTRON_DIST?resolve(process.env.HARD_ELECTRON_DIST):join(here,'node_modules/electron/dist'),'electron.exe');
-const pristineElectronSha=sha(readFileSync(pristineElectron));
-function assertPristineElectron(directory,id,setup=false){
+const expectedElectron=join(lab,'expected-electron.exe');
+copyBrandedElectron(pristineElectron,expectedElectron,here);
+const expectedElectronSha=sha(readFileSync(expectedElectron));
+function assertBrandedElectron(directory,id,setup=false){
   const executable=join(directory,(setup?'hard-setup-':'hard-')+id+'.exe');
-  if(sha(readFileSync(executable))!==pristineElectronSha)throw new Error('Modified Electron runtime breaks renderer navigation: '+id);
+  if(sha(readFileSync(executable))!==expectedElectronSha)throw new Error('Electron executable differs from the pinned runtime with the application icon: '+id);
 }
 try {
 for (const id of selectedProducts) {
@@ -67,7 +70,7 @@ for (const id of selectedProducts) {
   execFileSync(sevenZip,['x','-y','-bd','-o'+unpacked,archive],{stdio:'pipe'});
   const component=join(unpacked,'resources/application-installer.exe');
   if(existsSync(component)){
-    assertPristineElectron(unpacked,id,true);
+    assertBrandedElectron(unpacked,id,true);
     const outerAsar=join(unpacked,'resources/app.asar');
     const outerPackage=JSON.parse(extractFile(outerAsar,'package.json').toString());
     if(JSON.stringify(JSON.parse(extractFile(outerAsar,'out/setup-registry.json').toString()))!==JSON.stringify(productionRegistry))throw new Error('Non-production wizard registry identity: '+id);
@@ -85,7 +88,7 @@ for (const id of selectedProducts) {
     if(sha(extractFile(join(unpacked,'resources/app.asar'),'out/setup-main.js'))!==sha(setupExpected.outputFiles[0].contents))throw new Error('Stale removal wizard: '+id);
     if(nativeHelperDigest(readFileSync(join(unpacked,'resources/process-check.exe')))!==nativeHelperDigest(readFileSync(join(here,'installer/bin/process-check.exe'))))throw new Error('Stale app native helper: '+id);
   }
-  assertPristineElectron(unpacked,id);
+  assertBrandedElectron(unpacked,id);
   if(walk(unpacked).some(path=>/(?:^|[/\\])(?:_local|\.env(?:\..*)?|calls-pending\.bin|backend-settings\.json)(?:[/\\]|$)|\.(?:db|xlsb|xlsx|private\.pem)$/i.test(relative(unpacked,path))))
     throw new Error('Forbidden operational data in installer resources: '+id);
   const packed=join(unpacked,'resources/app.asar');

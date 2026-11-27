@@ -1,24 +1,25 @@
 // Four local builds. This script never uploads or installs an application.
 import { build, Platform, Arch } from 'electron-builder';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync,realpathSync,lstatSync,rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync,realpathSync,lstatSync,rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import yaml from 'js-yaml';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { includesBackend, productReleaseUrl, products, stableProducts, usesCrm } from './products.mjs';
 import { auditRuntimeDependencies } from './runtime-dependencies.mjs';
+import { copyBrandedElectron } from './brand-electron.mjs';
 const here = join(dirname(fileURLToPath(import.meta.url)), '..');
 const qa = !!process.env.HARD_SETUP_QA_BUILD;
 const localElectron = process.env.HARD_ELECTRON_DIST;
 const pinnedElectron = JSON.parse(readFileSync(join(here, 'package.json'))).devDependencies.electron;
 if (localElectron && readFileSync(join(localElectron, 'version'), 'utf8').trim() !== pinnedElectron)
   throw new Error('Local Electron distribution differs from the pinned version');
+const windowsIcon = join(here, 'icons/icon.ico');
 const restoreElectron = name => async context => {
   const pristine = localElectron || join(here, 'node_modules/electron/dist');
   if (readFileSync(join(pristine, 'version'), 'utf8').trim() !== pinnedElectron) throw new Error('Pristine Electron distribution differs from the pinned version');
-  // electron-builder's resedit breaks all renderer navigation in Electron 44.
-  copyFileSync(join(pristine, 'electron.exe'), join(context.appOutDir, name));
+  copyBrandedElectron(join(pristine, 'electron.exe'), join(context.appOutDir, name), here);
 };
 mkdirSync(join(here,'installer/bin'),{recursive:true});
 execFileSync(join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),['/nologo','/target:winexe','/platform:x64','/reference:System.Web.Extensions.dll','/reference:System.Security.dll','/out:'+join(here,'installer/bin/process-check.exe'),join(here,'installer/process-check.cs')],{stdio:'inherit'});
@@ -42,6 +43,7 @@ for (const id of (selected.length ? selected : stableProducts)) {
       win: { icon: 'icons/icon.ico', executableName: `hard-${id}`, target: ['nsis'], signExecutable: false },
       nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: false,
         installerLanguages: ['ru_RU'], language: '1049', createDesktopShortcut: 'always', createStartMenuShortcut: true,
+        installerIcon: windowsIcon, uninstallerIcon: windowsIcon,
         shortcutName: p.name+(qa?' — проверка':''), uninstallDisplayName: p.name+(qa?' — проверка':''), deleteAppDataOnUninstall: false, include: 'installer/brand.nsh',
         runAfterFinish: false, differentialPackage: false },
       publish: { provider: 'generic', url: productReleaseUrl(id), channel: id, useMultipleRangeRequest: false },

@@ -255,6 +255,23 @@ def test_job_conflicting_pack_does_not_undo_or_poison_other_packs(crm_world):
     assert final['pending_slots']==0
 
 
+def test_idle_changes_reads_watermark_and_scope_once(crm_world, monkeypatch):
+    actor = crm_world['member']
+    baseline = assignments.changes(actor)['cursor']
+    connect = storage.connect
+    selects = []
+
+    def traced(*, readonly=False):
+        conn = connect(readonly=readonly)
+        conn.set_trace_callback(lambda sql: selects.append(sql) if sql.lstrip().startswith('SELECT') else None)
+        return conn
+
+    monkeypatch.setattr(storage, 'connect', traced)
+    steady = assignments.changes(actor, **baseline)
+    assert steady['cursor'] == baseline and steady['dirty'] is False
+    assert len(selects) == 2
+
+
 def test_permission_cursor_changes_and_history_cannot_be_rewritten(crm_world):
     w=allocation_world(crm_world);m=w['managers'][0]
     result,_=apply(w,preview(w))

@@ -28,6 +28,7 @@ type API = {
   onNavigate?(handler:(route:{section:string;person?:string})=>Promise<void>):void;
   renderConnection?(host:HTMLElement,refresh:()=>Promise<void>):Promise<void>;
   ready?():Promise<any>;
+  presence?(online?:boolean):void;
   state(): Promise<any>;
   update?(action: 'state' | 'check' | 'install'): Promise<UpdateState | {ok:boolean;text?:string}>;
   onUpdate?(callback:(state:UpdateState)=>void):()=>void;
@@ -1629,7 +1630,7 @@ async function documentForm() {
 
 async function queuePage(host:HTMLElement=document.getElementById('view')!) {
   const $=<T extends HTMLElement=HTMLElement>(id:string)=>(id==='view'?host:host.querySelector('#'+id)) as T;
-  const result = await crm.queue();
+  const result = await crm.queue('receipts');
   if (!result.ok) throw new Error(result.text);
   const entries = result.data.entries;
   const pending = entries.filter((e: any) => e.state !== "accepted" && !e.reviewed_at);
@@ -2176,7 +2177,19 @@ crm.onNavigate?.(async route=>{
   await go(destination);
   if (route.person && workspaceHost?.currentRoute === destination) await openCard(route.person);
 });
-window.addEventListener('focus',()=>{if(activePerson)scheduleSync(true);});
+if(crm.presence){
+  const link=()=>crm.presence?.(navigator.onLine);
+  window.addEventListener('online',link);
+  window.addEventListener('offline',link);
+  link();
+  let lastPulse=-Infinity;
+  for(const event of ['pointerdown','keydown','wheel']){
+    window.addEventListener(event,input=>{
+      const at=performance.now();
+      if(input.isTrusted && at-lastPulse>=1000){lastPulse=at;crm.presence?.();}
+    },{capture:true,passive:true});
+  }
+}
 if(crm.update)mountUpdates(crm.update);
 const railToggle = $('rail-toggle');
 if (railToggle) {

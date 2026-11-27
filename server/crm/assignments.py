@@ -268,8 +268,9 @@ def _filters(principal, *, search='', employee_uuid='', work='all', unassigned='
 
 
 def watermark(conn):
-    return dict(assignments=conn.execute('SELECT COALESCE(MAX(sequence),0) FROM crm_assignment_changes').fetchone()[0],
-                facts=conn.execute('SELECT COALESCE(MAX(sequence),0) FROM crm_events').fetchone()[0])
+    row = conn.execute('SELECT (SELECT COALESCE(MAX(sequence),0) FROM crm_assignment_changes) AS assignments, '
+                       '(SELECT COALESCE(MAX(sequence),0) FROM crm_events) AS facts').fetchone()
+    return dict(assignments=row[0], facts=row[1])
 
 
 @contextmanager
@@ -281,12 +282,15 @@ def snapshot(*, wait=True):
     """
     with storage.connect(readonly=True) as reader:
         if storage.is_postgres(reader):
-            with storage.connect() as gate:
-                if wait:
+            if wait:
+                with storage.connect() as gate:
                     storage.begin(gate)
                     mark=watermark(reader)
-                else:
-                    mark=watermark(reader) if storage.try_maintenance_barrier(gate) else None
+            elif storage.try_snapshot_barrier(reader):
+                mark=watermark(reader)
+                storage.release_snapshot_barrier(reader)
+            else:
+                mark=None
         else:
             reader.execute('BEGIN')
             mark=watermark(reader)
@@ -657,20 +661,23 @@ def changes(principal, *, assignments='0', facts='0', scope=''):
         if mark is None:
             return dict(cursor=dict(cursor, scope=scope), resync=False, dirty=False,
                         pending=True, as_of=now())
-        return _changes(conn,principal,cursor,scope)
+        return _changes(conn,principal,cursor,scope,mark)
 
 
-def _changes(conn, principal, cursor, previous_scope=''):
-    end=watermark(conn)
+def _changes(conn, principal, cursor, previous_scope, end):
     scope = [principal.employee_uuid,principal.role,principal.team_id]
     if principal.access_model == 2:
         scope.extend([principal.grant_id,principal.policy_revision])
+    details = list(conn.execute(
+        'SELECT 1 AS kind,team_id AS scope_key,capability AS work FROM crm_distribution_managers WHERE employee_uuid=? '
+        'UNION ALL SELECT 2,country,work FROM crm_logistics_staff WHERE employee_uuid=? '
+        'UNION ALL SELECT 3,MAX(recorded_at),NULL FROM crm_contact_status '
+        'ORDER BY kind,scope_key,work', (principal.employee_uuid,principal.employee_uuid),
+    ))
     scope.extend([sorted(principal.capabilities),sorted(principal.employee_scope),principal.all_contracts,principal.read_all_contracts,
-        [dict(r) for r in conn.execute('SELECT team_id,capability FROM crm_distribution_managers WHERE employee_uuid=? ORDER BY team_id,capability',
-                                      (principal.employee_uuid,))],
-        [dict(r) for r in conn.execute('SELECT country,work FROM crm_logistics_staff WHERE employee_uuid=? ORDER BY country,work',
-                                      (principal.employee_uuid,))],
-        conn.execute('SELECT MAX(recorded_at) FROM crm_contact_status').fetchone()[0]])
+        [dict(team_id=row['scope_key'],capability=row['work']) for row in details if row['kind']==1],
+        [dict(country=row['scope_key'],work=row['work']) for row in details if row['kind']==2],
+        details[-1]['scope_key']])
     current_scope=digest(scope)
     new_cursor=dict(end,scope=current_scope)
     if previous_scope and previous_scope!=current_scope:

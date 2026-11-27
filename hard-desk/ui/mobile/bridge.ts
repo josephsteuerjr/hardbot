@@ -5,6 +5,7 @@ import {mountConnection} from './connection';
 import {MobileActivity} from './activity';
 import {grantLabel} from '../workspace/grant-label';
 import {clearLegacyWork} from './legacy-visits';
+import {WorkspacePoll,type PollResult} from '../../src/workspace-poll';
 type Reply={ok:boolean;status:number;data?:any;text?:string;stale?:string;cancelled?:boolean;retryAt?:number};
 type Entry={action:string;body:any;queued_at:string;state:'pending'|'attention'|'accepted';result?:any;error?:string;code?:string;sha256?:string;grant_id?:string|null;actor_uid?:string|number;access_model?:number;recover_legacy_receipt?:boolean};
 const cachedReadTimeout=3500,startupReadTimeout=10000;
@@ -13,15 +14,20 @@ const onlineReads=new Set(['operator-status','changes','assignment-job','assignm
 const listeners=new Set<(event:any)=>void>();
 const canonical=(v:any):string=>JSON.stringify(v,(_,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 const background=(work:Promise<any>)=>{void work.catch(()=>emit({type:'storage-error',text:'Не удалось сохранить данные на телефоне. Оставьте окно открытым и повторите действие.'}));};
-let current:any=null,csrf='',offline=false,flushing:Promise<any>|null=null,liveTimer:ReturnType<typeof setTimeout>,polling=false;
-let checkingSavedWorkspace=true;
+let current:any=null,csrf='',offline=false,flushing:Promise<boolean>|null=null;
+let checkingSavedWorkspace=true,sessionLoaded=false,receiptsRequired=true,lastWorkInput=-Infinity;
+let pollingOwner='';
+const changesPoll=new WorkspacePoll(()=>{
+  if(!current?.owner||offline||!navigator.onLine||document.hidden)return 'paused';
+  return performance.now()-lastWorkInput<8000?'active':'idle';
+});
 let expiryTimer:ReturnType<typeof setTimeout>;
 let retentionTimer:ReturnType<typeof setTimeout>;
 let retentionReady:Promise<void>|undefined;
 let retentionTouch:Promise<unknown>|undefined;
 let workingEpoch:number|undefined;
 let lastTouch=0;
-let queueRetryAt=0;
+let queueRetryAt=0, queuedVersion=0;
 let initializing:Promise<Reply>|null=null, legacyTried=false;
 let navigationTarget='';
 let initialPerson='';
@@ -130,6 +136,9 @@ async function initializeWorkRetention(){
 }
 function markWorkUse(event:Event){
   if(document.hidden||!event.isTrusted)return;
+  const wasIdle=performance.now()-lastWorkInput>=8000;
+  lastWorkInput=performance.now();
+  if(wasIdle)changesPoll.wake();
   const now=Date.now();
   if(now>=lastTouch&&now-lastTouch<60_000)return;
   lastTouch=now;
@@ -140,7 +149,7 @@ for(const event of ['pointerdown','keydown','wheel'])
 function expireSession(){
   const expired=current;
   if(!expired?.owner||expired.expires_at>Date.now())return;
-  current=null;csrf='';clearTimeout(expiryTimer);
+  current=null;csrf='';clearTimeout(expiryTimer);changesPoll.stop();
   background(vault.update(deviceScope,'last-state',saved=>saved?.owner===expired.owner&&saved.expires_at===expired.expires_at?null:saved));
   background(activity.stop());queueMicrotask(()=>emit({type:'identity'}));
 }
@@ -152,10 +161,10 @@ function scheduleSessionExpiry(){
   expiryTimer=setTimeout(scheduleSessionExpiry,Math.min(remaining,2_147_483_647));
 }
 function authority(expected?:string){expireSession();if(!current?.owner||expected&&expected!==current.owner)throw Error('Вход изменился. Ввод сохранён у исходного сотрудника.');return current.owner;}
-async function revoke(status:number,expected=current?.owner){if(status===401&&expected&&current?.owner===expected){await vault.update(deviceScope,'last-state',saved=>saved?.owner===expected?null:saved);if(current?.owner!==expected)return;current=null;background(activity.stop());emit({type:'identity'});}}
+async function revoke(status:number,expected=current?.owner){if(status===401&&expected&&current?.owner===expected){await vault.update(deviceScope,'last-state',saved=>saved?.owner===expected?null:saved);if(current?.owner!==expected)return;current=null;changesPoll.stop();background(activity.stop());emit({type:'identity'});}}
 function closeWorkspace(owner:string,duringBoot=false){
   if(current?.owner!==owner)return;
-  current=null;clearTimeout(expiryTimer);clearTimeout(liveTimer);navigationTarget='connection';
+  current=null;clearTimeout(expiryTimer);changesPoll.stop();navigationTarget='connection';
   background(activity.stop());
   if(!duringBoot)emit({type:'identity'});
 }
@@ -188,7 +197,7 @@ async function request(path:string,body?:any,timeout=120000):Promise<Reply>{
   }catch{return {ok:false,status:0,text:body===undefined?'Не удалось подключиться.':'Ответ не получен. Исходная операция сохранена на телефоне.'};}
 }
 async function initialize(){
-  initializing ??= loadSession().finally(()=>{initializing=null;});
+  initializing ??= loadSession().then(result=>{sessionLoaded=true;return result;}).finally(()=>{initializing=null;});
   return initializing;
 }
 async function refreshWorkspace(){
@@ -287,7 +296,8 @@ async function loadSession():Promise<Reply>{
   if(current?.owner&&response.ok&&!document.hidden&&current.context?.source!=='legacy-analyst-web')
     await activity.start(current.owner,await vault.get(deviceScope,'installation'));
   else if(!current||current.context?.source==='legacy-analyst-web')await activity.stop();
-  startPolling();return response;
+  if(previousOwner!==current?.owner){queueRetryAt=0;receiptsRequired=true;}
+  updatePolling(response.ok);return response;
 }
 async function api(method:string,action:string,body?:any,query?:any,recoverLegacyReceipt=false,expectedEpoch?:number):Promise<Reply>{
   const owner=authority(),requestedGrant=grantId(),scope=current.context?.access_model===2?grantScope()+':':'',operation=current.context?.access_model===2?operationScope()+':':'',key='read:'+scope+action+':'+JSON.stringify(query||{});
@@ -335,7 +345,7 @@ async function persistEntry(owner:string,action:string,body:any,sha256?:string,e
     if(epoch!==undefined)return {ok:false,status:409,data:{error:'working_data_expired'}};
     throw Error('Срок хранения работы на этом устройстве истёк. Откройте форму заново.');
   }
-  if(current?.owner===owner){emit({type:'queue',owner},true);background(flush());}return {ok:true,status:202,data:{operation_id:body.operation_id,state:'pending'}};
+  if(current?.owner===owner){queuedVersion++;emit({type:'queue',owner},true);background(flush());changesPoll.wake();}return {ok:true,status:202,data:{operation_id:body.operation_id,state:'pending'}};
 }
 async function command(body:any,expected?:string){
   const owner=authority(expected),entries:Entry[]=await vault.get(owner,'queue')||[],old=entries.find(e=>e.body.operation_id===body.operation_id);
@@ -346,11 +356,14 @@ async function flush(){
   if(flushing)return flushing;
   const run=async()=>{
     expireSession();
-    if(!current?.owner||offline||!navigator.onLine||queueRetryAt>Date.now())return;
-    const owner=authority();if(!csrf){await initialize();if(current?.owner!==owner||!csrf)return;}
+    if(!current?.owner||offline||!navigator.onLine)return false;
+    if(queueRetryAt>Date.now())return true;
+    const owner=authority();if(!csrf){await initialize();if(current?.owner!==owner||!csrf)return false;}
     const epoch=await vault.workEpoch();
-    if(epoch===null)return;
+    if(epoch===null)return false;
+    const version=queuedVersion;
     const rows:Entry[]=await vault.get(owner,'queue')||[];
+    let pending=false;
     for(const entry of rows.filter(e=>e.state==='pending')){
       if(current?.owner!==owner||await vault.workEpoch()!==epoch)break;
       if(!entryMatchesGrant(entry))continue;
@@ -366,22 +379,34 @@ async function flush(){
       if(!entryMatchesGrant(entry))continue;
       const response=await api('POST',entry.action,entry.body,undefined,entry.recover_legacy_receipt===true,epoch);
       if(!response.status||response.status>=500||['grant_changed','working_data_expired'].includes(response.data?.error)||[401,408,425,429].includes(response.status)){
-        if([408,425,429,503].includes(response.status))queueRetryAt=Math.max(Date.now()+5000,response.retryAt||0);
+        queueRetryAt=Math.max(Date.now()+5000,response.retryAt||0);
+        pending=true;
         break;
       }
       if(response.ok&&entry.action==='command'&&
-         (response.data?.status!=='accepted'||response.data.operation_id!==entry.body.operation_id||!response.data.event_id))break;
+         (response.data?.status!=='accepted'||response.data.operation_id!==entry.body.operation_id||!response.data.event_id)){pending=true;break;}
       if(response.ok&&entry.action==='document'){
         const digest=entry.sha256||await bytesSha256(Uint8Array.from(atob(entry.body.content_base64),c=>c.charCodeAt(0)));
         if(response.data?.document_id!==entry.body.document_id||response.data.contract_uuid!==entry.body.contract_uuid||
-           response.data.sha256!==digest)break;
+           response.data.sha256!==digest){pending=true;break;}
       }
       await vault.update(owner,'queue',(latest:Entry[]|null)=>(latest||[]).map(e=>e.body.operation_id!==entry.body.operation_id?e:{...e,state:response.ok?'accepted':'attention',result:response.data,error:response.ok?undefined:response.text,code:response.data?.error}),epoch);
       emit({type:'queue',owner},true);
     }
-    if(current?.owner===owner&&!offline&&await vault.workEpoch()===epoch)await request('receipts',{action:'flush'});
+    if(receiptsRequired&&current?.owner===owner&&!offline&&await vault.workEpoch()===epoch){
+      await refreshReceipts(owner,{action:'flush'});
+    }
+    return current?.owner===owner&&(pending||receiptsRequired||queuedVersion!==version);
   };
-  flushing=(navigator.locks?navigator.locks.request('crm-mobile-send',run):run()).finally(()=>{flushing=null;});return flushing;
+  flushing=Promise.resolve(navigator.locks?navigator.locks.request('crm-mobile-send',run):run()).finally(()=>{flushing=null;});return flushing;
+}
+async function refreshReceipts(owner:string,body?:{action:string;operation_id?:string}){
+  const response=await request('receipts',body);
+  if(response.ok&&current?.owner===owner){
+    const entries=response.data.entries;
+    receiptsRequired=entries.some((entry:Entry)=>entry.state==='pending');
+    await vault.put(owner,'server-receipts',entries);
+  }
 }
 async function queue(action?:string,id?:string,expected?:string){
   const owner=authority(expected);
@@ -390,38 +415,52 @@ async function queue(action?:string,id?:string,expected?:string){
     return {ok:true,status:200,data:{entries:entries.filter(entry=>entry.action==='registry-edit')}};
   }
   if(action==='retry'||action==='review-registry')await vault.update(owner,'queue',(rows:Entry[]|null)=>(rows||[]).map(e=>e.body.operation_id===id?{...e,state:action==='retry'?'pending':'attention',reviewed_at:action==='review-registry'?new Date().toISOString():undefined}:e));
-  if(action==='retry')await request('receipts',{action:'retry',operation_id:id});
-  if(action==='retry'||action==='flush')await flush();
+  if(action==='retry'&&(await vault.get(owner,'server-receipts')||[]).some((entry:Entry)=>entry.body.operation_id===id))
+    await refreshReceipts(owner,{action:'retry',operation_id:id});
+  if(action==='receipts')await refreshReceipts(owner);
+  if(action==='retry'||action==='flush'){await flush();changesPoll.wake();}
   const entries:Entry[]=await vault.get(owner,'queue')||[];
-  const server=await request('receipts');if(server.ok){await vault.put(owner,'server-receipts',server.data.entries);entries.push(...server.data.entries);}else entries.push(...(await vault.get(owner,'server-receipts')||[]));
+  entries.push(...(await vault.get(owner,'server-receipts')||[]));
   return {ok:true,status:200,data:{entries:entries.map(e=>{if(e.action!=='document')return e;const {content_base64,...body}=e.body;return {...e,body};}),exports:(await vault.get(owner,'download-jobs')||[]).map(({intentKey,...job}:any)=>job)}};
 }
-function startPolling(){clearTimeout(liveTimer);liveTimer=setTimeout(async()=>{
-  if(!polling&&current?.owner&&!document.hidden){polling=true;try{
-    const owner=current.owner,epoch=await vault.workEpoch();await flush();if(current?.owner!==owner)return;
-    const cursor=await vault.get(owner,'live-cursor')||{assignments:0,facts:0};
-    const response=await request('api',{method:'GET',action:'changes',query:cursor});
-    if(current?.owner!==owner)return;
-    if(response.ok){await vault.put(owner,'live-cursor',response.data.cursor);if(response.data.dirty){
-      // Facts refresh in place. Evicting all reads here left a cold offline start empty.
-      // Assignment/scope changes can remove authority, so those do invalidate reads.
-      if(response.data.resync||response.data.cursor.assignments!==cursor.assignments||cursor.scope&&response.data.cursor.scope!==cursor.scope){await vault.clearReads(owner);await api('GET','work-portfolio');}
-      const context=await request('api',{method:'GET',action:'context'});
-      if(context.ok&&current?.owner===owner){
-        if((context.data.access_model||1)!==(current.context?.access_model||1)||grantId(context.data)!==grantId()){
-          await initialize();
-          emit({type:'identity',owner:current?.owner},true);
-          return;
-        }
-        const before=grantScope();current.context=context.data;
-        if(grantScope()!==before)await vault.clearReads(owner);
-        await saveSession(current,epoch);
-      }
-    }}
-    emit({type:'live',connected:response.ok,dirty:!!response.data?.dirty,resync:!!response.data?.resync,as_of:response.data?.as_of||new Date().toISOString(),reason:response.ok?'':response.status===0?'offline':response.data?.error||'server'});
-  }catch{emit({type:'live',connected:false,dirty:false,reason:'offline'});}finally{polling=false;}}
-  startPolling();
-},document.hidden?15000:2000+Math.floor(Math.random()*750));}
+function updatePolling(confirmed:boolean){
+  const owner=current?.owner||'';
+  if(!owner){pollingOwner='';changesPoll.stop();return;}
+  if(pollingOwner!==owner || confirmed&&changesPoll.blocked){
+    pollingOwner=owner;
+    changesPoll.start(pollWorkspace);
+  }else if(confirmed)changesPoll.wake();
+}
+
+async function pollWorkspace(latest:()=>boolean):Promise<PollResult>{
+  const owner=authority(), epoch=await vault.workEpoch();
+  const cursor=await vault.get(owner,'live-cursor')||{assignments:0,facts:0};
+  const expectedGrant=grantId();
+  const response=await request('api',{method:'GET',action:'changes',query:cursor,
+    ...(expectedGrant?{grant_id:expectedGrant}:{})});
+  const stillCurrent=()=>latest()&&current?.owner===owner;
+  if(!stillCurrent())return {ok:false};
+  if(response.data?.error==='grant_changed'){
+    await refreshWorkspace();
+    return {ok:false,status:409};
+  }
+  if(response.ok){
+    const next=response.data.cursor;
+    const scopeChanged=!!cursor.scope&&cursor.scope!==next.scope;
+    if(response.data.resync||scopeChanged||(response.data.dirty&&cursor.assignments!==next.assignments))await vault.clearReads(owner);
+    if(scopeChanged){
+      const updated=await refreshWorkspace();
+      if(!updated.ok||!stillCurrent())return {ok:false,status:updated.status};
+    }
+    if(epoch!==null&&stillCurrent()&&canonical(next)!==canonical(cursor))await vault.put(owner,'live-cursor',next,epoch);
+  }
+  if(!stillCurrent())return {ok:false};
+  emit({type:'live',connected:response.ok,dirty:!!response.data?.dirty,resync:!!response.data?.resync,
+    pending:!!response.data?.pending,as_of:response.data?.as_of,reason:response.ok?'':response.status===0?'offline':response.data?.error||'server'});
+  const pending=response.ok&&await flush();
+  return {ok:response.ok,status:response.status,pending:pending||response.data?.pending===true,
+    blocked:response.data?.error==='grant_required',retryAt:response.retryAt};
+}
 export function chooseFile(accept='',multiple=false,folder=false):Promise<File[]>{return new Promise(resolve=>{
   const input=document.createElement('input');input.type='file';input.accept=accept;input.multiple=multiple;input.hidden=true;document.body.append(input);
   if(folder)input.setAttribute('webkitdirectory','');
@@ -505,9 +544,11 @@ async function workbook(action:string,input:any={}){
   }
   const result=await download(response,undefined,owner,report);await vault.put(owner,intentKey,null);
   await vault.update(owner,'download-jobs',(jobs:any[])=>jobs.map(j=>j.operation_id===operation_id?{...j,completed:true,error:null}:j));
+  if(response.headers.get('X-CRM-Receipt-State')==='pending'){receiptsRequired=true;changesPoll.wake();}
   if(payload.snapshot?.manifest?.export_id){const key=await vault.get(owner,'export-key:'+scope+payload.snapshot.manifest.export_id);if(key)await vault.put(owner,key,null);}
   return {...result,data:{...result.data,path:'Файл скачан',receipt_state:response.headers.get('X-CRM-Receipt-State')}};
-  }catch(error){if(action!=='read')await vault.update(owner,'download-jobs',(jobs:any[])=>jobs.map(j=>j.operation_id===operation_id?{...j,error:'Скачивание не подтверждено. Повторите исходную выгрузку.'}:j));throw error;}
+  }catch(error){if(action!=='read')await vault.update(owner,'download-jobs',(jobs:any[])=>jobs.map(j=>j.operation_id===operation_id?{...j,error:'Скачивание не подтверждено. Повторите исходную выгрузку.'}:j));
+    if(action==='write'&&current?.owner===owner){receiptsRequired=true;changesPoll.wake();}throw error;}
 }
 async function phoneDocument(input:File){
   const ext=input.name.split('.').at(-1)?.toLowerCase()||'',known:Record<string,string>={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'};
@@ -584,7 +625,7 @@ export const bridge:any={
       mountFieldOffline(host,bridge,current.owner,current.context.employee_uuid);
     }
   },
-  platform:'mobile',ready:initialize,
+  platform:'mobile',ready:()=>sessionLoaded?undefined:initialize(),
   navigated:(route:any)=>{if(navigating||!current?.owner)return;const next={...route,owner:current.owner,workEpoch:workingEpoch};if(canonical(history.state?.crmMobile)===canonical(next))return;const method=history.state?.crmMobile?.owner===current.owner?'pushState':'replaceState';history[method]({crmMobile:next},'',location.pathname+'#'+route.section+(route.person?'/'+route.person:''));},
   onNavigate:(handler:any)=>{routeHandler=handler;},
   initialSection:()=>{const target=navigationTarget;navigationTarget='';initialPerson='';const route=history.state?.crmMobile;if(!target&&route&&current?.owner&&route.owner===current.owner&&(route.workEpoch??0)===workingEpoch){navigating=true;initialPerson=route.person||'';return route.section;}return target;},
@@ -614,7 +655,7 @@ export const bridge:any={
     if(input.action==='account-registration-lookup')return request('registration',
       {action:'lookup-employee',query:input.query,code:input.code});
     if(input.action==='refresh')return connectionResponse=await refreshWorkspace();
-    if(input.action==='offline'){offline=!!input.value;if(!offline)background(flush());return {ok:true};}
+    if(input.action==='offline'){offline=!!input.value;if(!offline)queueRetryAt=0;changesPoll.wake();return {ok:true};}
     const installation=await vault.get(deviceScope,'installation');
     const device_id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(installation)))).map(v=>v.toString(16).padStart(2,'0')).join('');
     if(input.action==='account-register')return request('registration',{...input,device_id,device_label:navigator.userAgent.slice(0,120)});
@@ -646,7 +687,15 @@ export const bridge:any={
     });if(connectionHost===host)renderGrantPicker();
   },
 };
-window.addEventListener('online',()=>{background(refreshWorkspace().then(()=>flush()));});
+function resumePolling(){
+  expireSession();
+  if(!navigator.onLine||document.hidden){changesPoll.wake();return;}
+  if(!current?.owner||!csrf||checkingSavedWorkspace)background(refreshWorkspace());
+  else {queueRetryAt=0;changesPoll.wake();}
+}
+window.addEventListener('online',resumePolling);
+window.addEventListener('offline',()=>changesPoll.wake());
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden)background(checkWorkRetention(false).then(()=>refreshWorkspace()).then(()=>flush()));
+  if(document.hidden)changesPoll.wake();
+  else background(checkWorkRetention(false).then(resumePolling));
 });

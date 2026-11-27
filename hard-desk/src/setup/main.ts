@@ -131,6 +131,7 @@ function boot(): void {
     if (!removing && !automaticUpdate && product.id !== "crm") candidates = discoverProfiles(product.id, { appData: app.getPath("appData"), localAppData: process.env.LOCALAPPDATA, home: app.getPath("home"),
       shortcuts: [app.getPath("desktop"), join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs")], readShortcut: p => shell.readShortcutLink(p) }, profile);
     win = new BrowserWindow({ width: 960, height: 700, minWidth: 820, minHeight: 610, frame: false, thickFrame: false, show: false, backgroundColor: "#f8eee0", title: product.name + (removing ? " — удаление" : " — установка"),
+      icon: join(__dirname, 'setup', 'icon.ico'),
       webPreferences: { preload: join(__dirname, "setup-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false } });
     const url = pathToFileURL(join(__dirname, "setup", "index.html")).href;
     function trusted(e: Electron.IpcMainInvokeEvent): void { if (e.sender !== win?.webContents || e.senderFrame !== win.webContents.mainFrame || e.senderFrame.url !== url) throw new Error("Недопустимый запрос"); }

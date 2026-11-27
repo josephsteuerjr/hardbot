@@ -8,21 +8,29 @@ sys.path[:0]=[str(repo),str(repo/'pult'),str(repo/'server')]
 os.environ['APP_DATA']=str(qa/'synthetic-server')
 import db,enrich
 from exchange_contract import contract_binding
-from openpyxl import Workbook
-import win32com.client
+from python_calamine import CalamineWorkbook
+import xlwings as xw
 fields=db.export_schema();hard_fields=[f for f in fields if f['source'] in ('сх','хард')]
 base=qa/'books';jobs=[]
-excel=win32com.client.DispatchEx('Excel.Application');excel.Visible=False;excel.DisplayAlerts=False
-try:
+def create_book(excel, path, title, columns, rows, *, witness=False):
+ book=excel.books.add()
+ try:
+  sheet=book.sheets[0];sheet.name=enrich.SHEET_NAME
+  sheet.range('A1').value=title
+  sheet.range('A2').value=[[f['title'] for f in columns],[f['source'] for f in columns],
+                          *[[row.get(f['key']) for f in columns] for row in rows]]
+  if witness:book.sheets.add('Witness').range('A1').formula='=SUM(2,3)'
+  book.save(str(path))
+ finally:book.close()
+
+with xw.App(visible=False, add_book=False) as excel:
+ excel.display_alerts=False
  for number,name in enumerate(['Test Alpha','Test Beta'],1):
   folder=base/'Таджикистан/Портфели отдела взыскания РТ/City'/name;folder.mkdir(parents=True)
-  xlsx=qa/(name+'.xlsx');book=Workbook();sheet=book.active;sheet.title=enrich.SHEET_NAME
-  sheet.append(['Synthetic workbook']);sheet.append([f['title'] for f in hard_fields]);sheet.append([f['source'] for f in hard_fields])
   row={'contract_id':'TEST-'+str(number),'client':'Synthetic client '+str(number),'responsible':name,'debt_total':123.45}
-  sheet.append([row.get(f['key']) for f in hard_fields]);book.create_sheet('Witness')['A1']='=SUM(2,3)';book.save(xlsx)
-  path=folder/(name+'.xlsb');wb=excel.Workbooks.Open(str(xlsx));wb.SaveAs(str(path),FileFormat=50);wb.Close(False)
+  path=folder/(name+'.xlsb')
+  create_book(excel,path,'Synthetic workbook',hard_fields,[row],witness=True)
   jobs.append(dict(path=path,employee=name,contract_id=row['contract_id']))
-finally:excel.Quit()
 rows=[dict(contract_id=j['contract_id'],client='Synthetic client',responsible=j['employee'],
            _bot_completed=True,visit_date='2026-11-01',call_status='Обещает оплатить',visit_comment='Synthetic native queue visit') for j in jobs]
 export={'data_exchange_contract':contract_binding(),'fields':fields,'rows':copy.deepcopy(rows)};books={};seen=[];posts=[];lose=[True]
@@ -89,12 +97,14 @@ def renderer(phase):
  result=subprocess.run(['node','tools/test-enrichment-queue-ui.cjs',phase],cwd=repo/'hard-desk',env={**env,'HARD_ENR_QUEUE_QA_ROOT':str(qa)},capture_output=True,text=True,encoding='utf-8')
  (qa/('renderer-'+phase+'.log')).write_text(result.stdout+result.stderr,'utf-8');assert result.returncode==0,result.stdout+result.stderr
 master_fields=[*fields,{'key':'responsible_soft','title':'ответственный Сотрудник СОФТ','source':'софт'}]
-master=Workbook();sheet=master.active;sheet.title=enrich.SHEET_NAME;sheet.append(['Synthetic master']);sheet.append([f['title'] for f in master_fields]);sheet.append([f['source'] for f in master_fields]);
-for row in rows:sheet.append([row.get(f['key']) for f in master_fields])
-master.save(qa/'master.xlsx')
+with xw.App(visible=False, add_book=False) as excel:
+ excel.display_alerts=False
+ create_book(excel,qa/'master.xlsx','Synthetic master',master_fields,rows)
 held=None;excel=None
 try:
- start('first');excel=win32com.client.DispatchEx('Excel.Application');excel.Visible=False;excel.DisplayAlerts=False;held=excel.Workbooks.Open(str(jobs[0]['path']))
+ start('first')
+ excel=xw.App(visible=False, add_book=False);excel.display_alerts=False
+ held=excel.books.open(str(jobs[0]['path']))
  before=sha(jobs[0]['path']);_,preview=job('/enr/preview');assert preview['state']=='done';keys=[r['key'] for r in preview['result']['matched']];assert len(keys)==2,preview
  _,checked=job('/enr/check',{'keys':keys,'since':'01.11.2026','until':'01.11.2026'});assert checked['state']=='done' and not checked['result']['conflicts']
  identifier,applied=job('/enr/apply',{'keys':keys,'since':'01.11.2026','until':'01.11.2026'});assert applied['state']=='waiting',applied
@@ -102,7 +112,7 @@ try:
  protected=call('/reg/preview',{},False);assert not protected['ok'] and 'не завершено' in protected['error'] and not any('/import' in p for p in seen)
  done_sha=sha(jobs[1]['path']);assert len(posts)==1,'Lost ledger response must be reconciled, not re-posted'
  renderer('waiting')
- stop();held.Close(False);held=None;excel.Quit();excel=None
+ stop();held.close();held=None;excel.quit();excel=None
  start('restarted');deadline=time.monotonic()+120
  while time.monotonic()<deadline:
   state=call('/job',{'id':identifier});operation=call('/enr/operation')
@@ -118,9 +128,14 @@ try:
  assert operation['completed']==2 and operation['remaining']==0 and sha(jobs[1]['path'])==done_sha and len(posts)==2
  if omission_mode:assert operation['excluded']==1 and not any(e['contract_id']=='OLD-ASSIGNMENT' for p in posts for e in p['entries'])
  renderer('done')
+ for item in jobs:
+  with CalamineWorkbook.from_path(str(item['path'])) as published:
+   assert published.get_sheet_by_name('Witness').to_python()[0][0]==5
+   rows_after=published.get_sheet_by_name(enrich.SHEET_NAME).to_python()
+   assert any(item['contract_id'] in row and 'Synthetic native queue visit' in row for row in rows_after)
  result={'stage':'verified','actual_backend':command[0],'waiting_job_persisted':True,'restart_automatically_completed':True,'completed_book_not_rewritten':True,'lost_ledger_reply_not_reposted':True,'import_blocked_before_any_remote_import':True,'ledger_posts':len(posts),'books':2,'native_excel':True,'synthetic_only':True,'operation':operation}
  (qa/'RESULT.private.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),'utf-8');print(json.dumps({k:v for k,v in result.items() if k!='operation'},ensure_ascii=False),flush=True)
 finally:
- if held is not None:held.Close(False)
- if excel is not None:excel.Quit()
+ if held is not None:held.close()
+ if excel is not None:excel.quit()
  stop();server.shutdown()

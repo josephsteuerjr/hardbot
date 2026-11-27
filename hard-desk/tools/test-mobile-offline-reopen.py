@@ -35,6 +35,8 @@ ready, stop = threading.Event(), threading.Event()
 @web.middleware
 async def network(request, handler):
     path = request.path.removeprefix(prefix)
+    if state["mode"] == "disconnected":
+        return web.Response(status=503, text="Controlled disconnected fixture")
     if state["mode"] == "stall":
         action = None
         if path == "api":
@@ -104,9 +106,10 @@ def shell_cache(page):
     return page.evaluate("""async () => {
       const registration = await navigator.serviceWorker.getRegistration();
       const script = document.querySelector('script[src]')?.src;
-      const index = new URL('./index.html', location.href).href;
+      const index = new URL('./index.html', registration?.scope || location.href).href;
       return {active:registration?.active?.scriptURL, controller:navigator.serviceWorker.controller?.scriptURL,
-        saved_index:!!await caches.match(index), saved_script:!!script && !!await caches.match(script)};
+        saved_index:!!await caches.match(index, {ignoreVary:true}),
+        saved_script:!!script && !!await caches.match(script, {ignoreVary:true})};
     }""")
 
 worker = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
@@ -125,7 +128,9 @@ try:
         page.evaluate("() => crm.draft('qa-cold-reopen', {text:'Retained draft after upgrade'})")
 
         mobile_server.ASSETS = candidate
-        page.evaluate("() => navigator.serviceWorker.getRegistration().then(r => r.update())")
+        # The new release gives the worker a new URL. Opening from the
+        # launcher must discover it even when the previous URL is retired.
+        page.reload(wait_until="domcontentloaded")
         wait_for_worker(page)
         page.close()
         page = cold_portfolio(context)
@@ -142,11 +147,16 @@ try:
         assert "boot" in state["stalled"] and any(action in state["stalled"] for action in ("portfolio", "work-portfolio"))
         cache = shell_cache(page)
         (output / "SHELL-BEFORE-DISCONNECT.json").write_text(json.dumps(cache, indent=2), encoding="utf8")
-        assert cache["saved_index"] and cache["saved_script"], "Updated shell is not cached"
+        page.close()
+        state["mode"] = "disconnected"
+        page = cold_portfolio(context)
+        assert page.evaluate("() => crm.state().then(s => s.owner)") == owner
+        assert page.evaluate("() => crm.draft('qa-cold-reopen').then(r => r.data.text)") == "Retained draft after upgrade"
         browser.close()
 
     result = {"engine": args.engine, "passed": True, "bundle": version,
               "cold_reopen_after_upgrade": True, "stalled_network_cached_portfolio": True,
+              "cached_shell_reopened_after_total_http_failure": True,
               "stalled_start_seconds": stalled_seconds, "same_owner_and_draft": True}
     (output / "RESULT.json").write_text(json.dumps(result, indent=2), encoding="utf8")
     print(json.dumps(result), flush=True)

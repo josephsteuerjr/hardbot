@@ -23,6 +23,16 @@ pytestmark=pytest.mark.skipif(not os.environ.get('HARD_CRM_TEST_DSN_FILE'),reaso
 CASES=[f for module in (cases,card_cases,report_cases,analyst_cases) for n,f in vars(module).items() if n.startswith('test_') and callable(f) and set(inspect.signature(f).parameters)=={'crm_world'}]
 
 
+def test_poll_waits_for_writer_without_advancing_the_cursor(pg_world):
+    principal = pg_world['member']
+    cursor = assignments.changes(principal)['cursor']
+    with storage.connect() as writer:
+        storage.begin(writer, ['qa-writer'])
+        waiting = assignments.changes(principal, **cursor)
+        assert waiting['pending'] and waiting['cursor'] == cursor
+    assert assignments.changes(principal, **cursor)['cursor'] == cursor
+
+
 def test_active_workspace_and_assignment_in_postgres(pg_world):
     grant_cases.test_active_workspace_follows_rights_and_assignment(pg_world)
 

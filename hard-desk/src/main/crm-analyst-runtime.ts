@@ -8,7 +8,7 @@ import {fetchBuffered} from './transport';
 import {analystMailAllowed,filterScopedAdminResult,scopedAdminActionAllowed} from './crm-native-access';
 
 export type AnalystAuthority={owner:string;actor:number;url:string;token:string;fingerprint:string;context:any;existingProfile?:boolean;profileUrl?:string;current:()=>boolean};
-type Options={home:string;window:()=>BrowserWindow|null;authorize:(expected:string)=>Promise<AnalystAuthority>;
+type Options={home:string;window:()=>BrowserWindow|null;authorize:(expected:string,allowRecentCheck?:boolean)=>Promise<AnalystAuthority>;
   writeTable:(report:any,path:string)=>Promise<any>;synthetic:()=>boolean};
 const localRoutes=new Set(['/state','/busy','/fn','/job','/jobs','/admin','/admin_image','/mail/state','/mail/set','/mail/send','/mail/job']);
 const scalar=(v:unknown,max=500)=>{if(typeof v!=='string'||!v||v.length>max)throw Error('Недопустимое значение.');return v;};
@@ -107,7 +107,14 @@ export class AnalystRuntime{
   }
   async request(action:string,args:any[],expected:string):Promise<any>{
     if(!Array.isArray(args)||args.length>5)throw Error('Недопустимый запрос Аналитика.');
-    const subject=await this.options.authorize(expected);
+    const queueStatus=action==='local'&&args[0]==='/enr/operation';
+    let subject:AnalystAuthority;
+    try { subject=await this.options.authorize(expected,queueStatus); }
+    catch(error){
+      const status=(error as {status?:number}).status;
+      if(queueStatus&&status)return {ok:false,status,error:(error as Error).message};
+      throw error;
+    }
     if(!scopedAdminActionAllowed(subject.context,action,args)){
       const mail=action==='local'&&String(args[0]).startsWith('/mail/');
       return {ok:false,status:403,text:mail

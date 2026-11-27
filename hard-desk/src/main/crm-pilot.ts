@@ -112,6 +112,7 @@ function waitForRenderer(window:BrowserWindow) {
   },10_000).unref();
 }
 let screenLocked=false, sleeping=false;
+let linkAvailable=true, lastWorkInput=-Infinity;
 const activeTime=new ActiveTime(()=>{
   const current=currentWindow();
   return owner && clock?{
@@ -378,7 +379,7 @@ async function transport(
     return { ok: false, status: 400, text: "Неизвестный запрос." };
   if (!["synthetic", "remote"].includes(config()?.mode || ""))
     return {ok: false, status: 401, text: "Введите логин и пароль для подключения к CRM."};
-  if (offline)
+  if (offline || !linkAvailable)
     return {
       ok: false,
       status: 0,
@@ -521,11 +522,13 @@ async function send(
   return result;
 }
 
+let adminContextCheck:{generation:number;at:number}|undefined;
+
 const analystRuntime=new AnalystRuntime({home:data,window:()=>win,synthetic:demo,
   writeTable:(report,path)=>local('report-write',{report,path,kind:'table'}),
-  authorize:async expected=>{
+  authorize:async (expected,allowRecentCheck)=>{
     if(!expected||expected!==owner||!nativeCapability(currentContext,'admin'))
-      throw Error('Сервер не выдал полномочие администрирования в этом рабочем месте.');
+      throw Object.assign(Error('Сервер не выдал полномочие администрирования в этом рабочем месте.'),{status:403});
     const employee = currentContext.employee_uuid;
     const previousActor = currentContext.actor_uid;
     const model = currentContext.access_model ?? 1;
@@ -537,11 +540,15 @@ const analystRuntime=new AnalystRuntime({home:data,window:()=>win,synthetic:demo
       && currentContext.employee_uuid === employee && currentContext.actor_uid === previousActor
       && (currentContext.access_model ?? 1) === model && currentContext.grant_id === grant && currentContext.policy_revision === revision
       && (demo() || (entrySource() === source && entryFingerprint(source) === fingerprint));
-    const result = await send('GET','context');
+    // The unchanged scope of a successful /changes read already confirms the current grant.
+    // Only the local, read-only queue status may reuse that confirmation.
+    const recent=allowRecentCheck && adminContextCheck?.generation===authorityGeneration &&
+      performance.now()-adminContextCheck.at<10_000;
+    const result = recent ? {ok:true,status:200,data:currentContext} : await send('GET','context');
     if (!result.ok || !nativeCapability(result.data,'admin') || result.data.employee_uuid !== employee || !valid()
       || (result.data.access_model ?? 1) !== model || result.data.grant_id !== grant
       || (previousActor !== undefined && result.data.actor_uid !== previousActor))
-      throw Error('Сервер не подтвердил полномочия администрирования.');
+      throw Object.assign(Error('Сервер не подтвердил полномочия администрирования.'),{status:result.ok?403:result.status});
     const ownerAccess = result.data.owner === true;
     let actor = result.data.actor_uid;
     if(demo()){
@@ -577,13 +584,30 @@ const analystRuntime=new AnalystRuntime({home:data,window:()=>win,synthetic:demo
       existingProfile: STABLE_CRM && product.id === 'analyst' && source === 'analyst' && !isolatedProfile, profileUrl:login.profileUrl,current:valid};
   }});
 
-const live=new CrmLive(query=>send('GET','changes',undefined,query),()=>owner,
-  authority=>queue.draft(authority,'live-cursor'),
+const workIsActive=()=>performance.now()-lastWorkInput<8000;
+const live=new CrmLive(async query=>{
+  const authority=owner;
+  const result=await send('GET','changes',undefined,query);
+  if(result.ok&&authority===owner&&query.scope&&!result.data.pending){
+    if(result.data.cursor?.scope===query.scope){
+      adminContextCheck={generation:authorityGeneration,at:performance.now()};
+    }else{
+      adminContextCheck=undefined;
+      const updated=await identify(undefined,undefined,true);
+      if(!updated.ok)return updated;
+    }
+  }else if(!result.ok){adminContextCheck=undefined;}
+  return result;
+},()=>owner,authority=>queue.draft(authority,'live-cursor'),
   (authority,cursor)=>{queue.draft(authority,'live-cursor',cursor);},
-  event=>notifyChanged('live',event));
+  event=>notifyChanged('live',event),()=>{
+    const window=currentWindow();
+    if(!window?.isVisible()||window.isMinimized()||screenLocked||sleeping||offline||!linkAvailable)return 'paused';
+    return window.isFocused()&&workIsActive()?'active':'idle';
+  });
 app.once('will-quit',()=>live.stop());
 
-async function identify(previous = readSettings().crmLast as any, selectedGrant?: string) {
+async function identify(previous = readSettings().crmLast as any, selectedGrant?: string, fromChanges=false) {
   const generation = authorityGeneration;
   const previousOwner = owner;
   const preferOwner = checkingSavedWorkspace && !selectedGrant && shared();
@@ -591,6 +615,7 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
   if (generation !== authorityGeneration) return result.ok ? authorityChanged() : result;
   if (result.ok) {
     checkingSavedWorkspace = false;
+    const priorContext = currentContext;
     const next = result.data;
     const nextOwner = origin() + "\n" + next.employee_uuid +
       (next.actor_uid !== undefined ? "\n" + next.actor_uid : "") +
@@ -599,6 +624,7 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
       authorityGeneration++;
     currentContext = next;
     owner = nextOwner;
+    adminContextCheck={generation:authorityGeneration,at:performance.now()};
     const sameActor = previous?.context?.actor_uid !== undefined &&
       String(previous.context.actor_uid) === String(currentContext.actor_uid);
     const selected = currentContext.grants?.find((grant:any) => grant.grant_id === currentContext.grant_id);
@@ -618,7 +644,7 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
     }
     // Older deployed pilots have no invalidation protocol. A missing feature
     // must not turn their otherwise confirmed connection into an offline state.
-    if(currentContext.distribution)live.start();else live.stop();
+    if(!fromChanges||previousOwner!==owner){if(currentContext.distribution)live.start();else live.stop();}
     queue.cache(owner, "context", currentContext);
     writeSettings({
       crmLast: {
@@ -628,7 +654,10 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
         context: currentContext,
       },
     });
-    if (preferOwner && previousOwner && previousOwner !== owner) notifyChanged('identity');
+    if (previousOwner && (preferOwner && previousOwner !== owner || fromChanges &&
+        (previousOwner !== owner || JSON.stringify([priorContext?.policy_revision,priorContext?.staff,priorContext?.active_workspace]) !==
+         JSON.stringify([next.policy_revision,next.staff,next.active_workspace])))) notifyChanged('identity');
+    if(fromChanges&&previousOwner===owner)return result;
     const identifiedOwner = owner;
     clock = null;
     void send("POST", "anchor", {
@@ -832,6 +861,7 @@ app
       frame: false,
       thickFrame: false,
       backgroundColor: "#f8eee0",
+      icon: join(__dirname,'icons','icon.ico'),
       show: false,
       autoHideMenuBar: true,
       webPreferences: {
@@ -865,7 +895,7 @@ app
       ...(CRM_REHEARSAL ? {rehearsal: {origin:primaryOrigin()}} : {}),
       testingAllowed: isolatedProfile,
       connectionNotice,
-      offline,
+      offline:offline||!linkAvailable,
       owner,
       installation_id: queue.installation(),
       activity:{clock_quality:clock?'anchored':'unconfirmed',idle_threshold_seconds:120,last_confirmed_at:lastConfirmedAt},
@@ -1069,6 +1099,7 @@ app
       }
       if (input?.action === "offline") {
         offline = !!input.value;
+        live.wake();
         return { ok: true };
       }
       if (input?.action === "existing-manager" || input?.action === 'existing-login') {
@@ -1376,6 +1407,16 @@ app
         });
       },
     );
+    ipcMain.on('crm:presence',(event,online?:boolean)=>{
+      if(event.sender!==currentWindow()?.webContents)return;
+      if(typeof online==='boolean'){
+        if(linkAvailable!==online){linkAvailable=online;live.wake();}
+      }else{
+        const idle=!workIsActive();
+        lastWorkInput=performance.now();
+        if(idle)live.wake();
+      }
+    });
     ipcMain.on("crm:win", (event, action) => {
       const current = currentWindow();
       if (!current || event.sender !== current.webContents) return;
@@ -1435,13 +1476,18 @@ app
       });
       startupWindow.on('minimize', () => { if (!quitting) { showWhenReady=false; startupWindow.hide(); } });
     }
+    startupWindow.on('show',()=>live.wake());
+    startupWindow.on('hide',()=>live.wake());
+    startupWindow.on('minimize',()=>live.wake());
+    startupWindow.on('restore',()=>live.wake());
+    startupWindow.on('focus',()=>live.wake());
     windowPrepared = true;
     if (!tray || showWhenReady)showWindow();
     startupWindow.on('blur',()=>activeTime.stop());startupWindow.on('hide',()=>activeTime.stop());
     startupWindow.on('minimize',()=>activeTime.stop());startupWindow.on('close',()=>activeTime.stop());
-    powerMonitor.on('lock-screen',()=>{screenLocked=true;activeTime.stop();});
-    powerMonitor.on('unlock-screen',()=>{screenLocked=false;});
-    powerMonitor.on('suspend',()=>{sleeping=true;activeTime.stop();clock=null;});
+    powerMonitor.on('lock-screen',()=>{screenLocked=true;activeTime.stop();live.wake();});
+    powerMonitor.on('unlock-screen',()=>{screenLocked=false;live.wake();});
+    powerMonitor.on('suspend',()=>{sleeping=true;activeTime.stop();clock=null;live.wake();});
     powerMonitor.on('resume',()=>{sleeping=false;void identify().catch(()=>{});});
     const activeTimeError='Не удалось сохранить активный интервал. Проверьте защищённый профиль.';
     setInterval(()=>{

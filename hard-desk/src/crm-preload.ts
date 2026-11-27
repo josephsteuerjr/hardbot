@@ -3,6 +3,7 @@ import type {UpdateState} from './main/updates';
 contextBridge.exposeInMainWorld("crm", {
   ready: () => ipcRenderer.invoke('crm:ui-ready'),
   state: () => ipcRenderer.invoke("crm:state"),
+  presence: (online?:boolean) => ipcRenderer.send('crm:presence',online),
   update: (action: 'state' | 'check' | 'install') => ipcRenderer.invoke('crm:update',action),
   onUpdate: (callback: (update: UpdateState) => void) => {
     const listener = (_: unknown, update: UpdateState) => callback(update);
@@ -17,12 +18,12 @@ contextBridge.exposeInMainWorld("crm", {
   diagnosticsReport: () => ipcRenderer.invoke('crm:diagnostics-report'),
   queue: (action?: string, id?: string,expectedOwner?:string) =>
     ipcRenderer.invoke("crm:queue", action, id,expectedOwner),
-  onChange: (callback: (event: {type: 'queue' | 'identity' | 'live';dirty?:boolean;as_of?:string;connected?:boolean;pending?:boolean}) => void) => {
+  onChange: (callback: (event: {type: 'queue' | 'identity' | 'live';dirty?:boolean;as_of?:string;connected?:boolean;pending?:boolean;reason?:string}) => void) => {
     if (typeof callback !== 'function') throw new Error('Нужен обработчик изменения CRM.');
     const listener = (_: unknown, event: any) => {
       if (event?.type === 'queue' || event?.type === 'identity') callback({type: event.type});
       else if(event?.type==='live')callback({type:'live',dirty:event.dirty===true,connected:event.connected===true,
-        pending:event.pending===true,
+        pending:event.pending===true,reason:typeof event.reason==='string'?event.reason:undefined,
         as_of:typeof event.as_of==='string'?event.as_of:undefined});
     };
     ipcRenderer.on('crm:changed', listener);
