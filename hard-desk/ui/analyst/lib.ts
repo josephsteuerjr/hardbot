@@ -54,10 +54,10 @@ export async function runJob(path: string, body: unknown, log?: (s: string) => v
     await new Promise(r => setTimeout(r, 700));
     let j: any;
     try {
-      j = await local("/job", { id });
+      j = await local(path === "/mail/send" ? "/mail/job" : "/job", { id });
     } catch (error) {
       const message = String((error as Error).message || error);
-      if (/нет такой задачи|задача не найдена|ID задачи относится|другому контуру|другому.*запросу/i.test(message))
+      if (/нет такой задачи|задача не найдена|ID задачи относится|другому контуру|другому.*запросу|раздел закрыт|полномочи|вход изменился/i.test(message))
         throw new Fail(`Операция №${id}: ${message}. Сверьте журнал задач перед повторным запуском.`);
       log?.(`Восстанавливаю связь с операцией №${id}. Повторный запуск не выполняется.`);
       continue;

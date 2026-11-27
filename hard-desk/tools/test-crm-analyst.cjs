@@ -28,7 +28,7 @@ async function until(fn,label){fs.appendFileSync(path.join(qa,'stages.txt'),labe
   const shot=async name=>{await pause(150);fs.writeFileSync(path.join(qa,name+'.png'),(await win.webContents.capturePage()).toPNG());};
   await until(()=>exists('#demo-role'),'entry');await js('document.querySelector("#demo-role").value="analyst"');await click('#demo-connect');
   await until(()=>exists('[data-analyst-tab=table]'),'analyst register');
-  assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.innerText)'),['Подключение','Реестр','Обмен','Показатели','Команда']);
+  assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.innerText)'),['Реестр','Обмен','Показатели','Команда','Подключение']);
   await until(()=>js('document.querySelector("#view").textContent.includes("Клиент Альфа")'),'native rows');await shot('01-registry');
   await click('#registry-open');await until(()=>exists('#card-edit'),'analyst card editor');
   await click('#card-edit');await until(()=>exists('[data-card-field=debt_today]'),'business fields');
@@ -70,8 +70,8 @@ async function until(fn,label){fs.appendFileSync(path.join(qa,'stages.txt'),labe
   const denied=await js('window.crm.admin("local",["/profile",{action:"switch",name:"forged"}],'+JSON.stringify(owner)+').then(r=>r.ok===false,()=>true)');assert(denied);
   await click('[data-section=connection]');await until(()=>exists('#demo-role'),'connection');
   await js('document.querySelector("#demo-role").value="manager"');await click('#demo-connect');
-  await until(()=>exists('[data-person]'),'manager after analyst reload');
+  await until(()=>exists('[data-section=activity]'),'manager after analyst reload');
   const deniedRole=await js('window.crm.state().then(s=>window.crm.admin("local",["/admin",{method:"GET",path:"/admin/accounts.json"}],s.owner)).then(r=>r.ok===false,()=>true)');assert(deniedRole);
-  assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.innerText)'),['Портфель','Реестр','Показатели','Активное время','Команда','Скрипты и задачи','Обмен','Подключение']);
+  assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.innerText)'),['Активность','Портфель','Реестр','Обещания','Показатели','Активное время','Команда','Скрипты и задачи','Обмен','Подключение']);
   fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,actualMain:true,actualBackend:true,realPrimaryAdminApi:true,navigationFive:true,nativeRegistry:true,cardEdit:true,versionedWorkbookRoundtrip:true,lostImportAckExactReplay:true,report:true,nativeExcel:true,teamAccounts:true,passwordReset:true,accountDelete:true,forbiddenProfileSwitch:true,managerPreserved:true},null,2));app.quit();
 }catch(e){fs.writeFileSync(path.join(qa,'FAIL.txt'),e.stack||String(e));if(win){try{fs.writeFileSync(path.join(qa,'failure.txt'),await win.webContents.executeJavaScript('document.body.innerText'));fs.writeFileSync(path.join(qa,'failure.png'),(await win.webContents.capturePage()).toPNG());}catch{}}app.exit(1);}})();

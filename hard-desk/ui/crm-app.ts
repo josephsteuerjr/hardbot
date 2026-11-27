@@ -8,6 +8,7 @@ import {mountManagerTeam} from './crm-manager-team';
 import {bindPortfolioFilters,portfolioFiltersMarkup,restorePortfolioFilters,type PortfolioFilters} from './crm-portfolio-filters';
 import {mountTeamResults} from './crm-team-results';
 import {mountTeamActivity} from './crm-team-activity';
+import {mountPromises} from './crm-promises';
 import {mountAnalyst} from './crm-analyst';
 import {mountOperator} from './crm-operator';
 import {mountLogistics, mountLogisticsCall} from './crm-logistics';
@@ -382,7 +383,10 @@ export function createCrmWorkspaceRegistry():WorkspaceRegistry {
     workspaceModule('connection','Подключение','Подключение','shell'),
     workspaceModule('help','Справка','Справка','shell'),
   );
-  if (crm.platform !== 'mobile') registry.register(workspaceModule('activity','Активность','Активность','analytics'));
+  if (crm.platform !== 'mobile') registry.register(
+    workspaceModule('activity','Активность','Активность','analytics'),
+    workspaceModule('promises','Обещания','Обещания','analytics'),
+  );
   return registry;
 }
 function legacyWorkspaceManifest():WorkspaceManifest {
@@ -484,7 +488,7 @@ function saveWorkspaceScroll(moduleContext?:ModuleContext){
 }
 
 const workspaceIcons: Record<string, string> = {
-  activity:'activity', portfolio:'registry', registry:'registry', exchange:'download', 'manager-statistics':'report',
+  activity:'activity', promises:'promises', portfolio:'registry', registry:'registry', exchange:'download', 'manager-statistics':'report',
   statistics:'report', cabinet:'report', queue:'mail', field:'activity', tasks:'promises',
   'active-time':'today', team:'team', script:'phone', shift:'today', adoption:'activity',
   logistics:'links', operator:'service', connection:'device', help:'report',
@@ -564,6 +568,8 @@ async function mountWorkspaceModule(route:string,moduleContext:ModuleContext):Pr
   }
   const handlers:Record<string,()=>void|Promise<void>>={
     activity:()=>mountTeamActivity(moduleContext,crm,()=>moduleContext.valid()&&generation===renderGeneration,
+      (person,event)=>openCard(person,undefined,event)),
+    promises:()=>mountPromises(moduleContext,crm,()=>moduleContext.valid()&&generation===renderGeneration,
       (person,event)=>openCard(person,undefined,event)),
     portfolio:()=>portfolio(),
     field:()=>{
@@ -1000,7 +1006,7 @@ async function openCard(person: string, visitContract?:string, resultEvent?:stri
   portfolioGeneration++;
   taskGeneration++;const generation=++renderGeneration;
   activePerson=person;cardSyncGeneration++;lastCardAcknowledgements='';cardRefreshPending=false;
-  const linkedSection=['activity','registry','tasks','team','field','manager-statistics'].includes(section)?section:'portfolio';
+  const linkedSection=['activity','promises','registry','tasks','team','field','manager-statistics'].includes(section)?section:'portfolio';
   crm.navigated?.({section:linkedSection,person});
   card=null;cardScript=null;cardRefreshError='';
   const createTask=taskSelectClient;
@@ -1081,7 +1087,7 @@ async function renderCard() {
   surface.innerHTML =
     `<div class="toolbar">${button("back", cardOrigin==='tasks'?'← Задачи':"← Портфель")}${button('card-refresh','Обновить карточку')}${actions.map((k) => `<button data-action="${k}"${k === "call" ? ' class="primary"' : ""}>${labels[k]}</button>`).join("")}</div><section id="card-saves" aria-label="Отправка результатов"></section><div class="tabs">${tabs.map(([id, title]) => `<button data-tab="${id}" class="${tab === id ? "active" : ""}">${title}</button>`).join("")}</div><div class="card-workspace${showCardScript ? ' with-script' : ''}"><div id="card-content"></div>${showCardScript ? `<aside class="card-script-watermark" aria-label="Скрипт разговора"><h2>${esc(cardScript.script.title)}</h2>${cardScript.script.steps.map((step: any) => `<section><h3>${esc(step.title)}</h3><p>${esc(step.text)}</p></section>`).join('')}<small>Версия ${esc(cardScript.published_revision)}</small></aside>` : ''}</div>`;
   const originTitles: Record<string, string> = {
-    activity:'Активность', tasks:'Задачи', registry:'Реестр', team:'Команда',
+    activity:'Активность', promises:'Обещания', tasks:'Задачи', registry:'Реестр', team:'Команда',
     field:'Маршрут', 'manager-statistics':'Показатели',
   };
   $('back').textContent='← '+(originTitles[cardOrigin] || 'Портфель');

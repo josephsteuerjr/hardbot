@@ -91,6 +91,18 @@ async function run(){
     const card=await api('card',{person_uuid:person});
     assert(card.history.filter(h=>['call','visit'].includes(h.kind)).every(h=>h.employee_uuid===employee.employee_uuid));
     const call=card.history.find(h=>h.kind==='call');assert(call.payload.script_ref,'Call must retain the published script reference');
+    assert.equal(await exists('[data-section=promises]'), false);
+    await click('.card-more-actions summary');await click('[data-action=promise]');
+    await until(()=>exists('#action-form #due'),'promise form');
+    if(await exists('#action-form input[name=contracts]:not(:checked)')){
+      await js('document.querySelector("#action-form input[name=contracts]:not(:checked)").click()');
+    }
+    const dueDay=new Date(Date.now()-3*86_400_000).toLocaleDateString('sv-SE');
+    await fill('#due', dueDay + 'T10:00');
+    await fill('#money','89.25');
+    await js('document.querySelector("#action-form").requestSubmit()');
+    await until(allAccepted,'recorded promise');
+    await until(()=>js('!document.querySelector("#dialog").open'),'closed promise form');
     await js('document.querySelector("main").scrollTop=150');
     assert(await js('document.querySelector(".window-controls").getBoundingClientRect().top>=0'),'Window controls must remain visible while scrolling');
     await js('document.querySelector("main").scrollTop=0');
@@ -114,6 +126,18 @@ async function run(){
     await click('[data-activity-event]');
     await until(()=>exists('#card-panel [data-tab=history]'),'activity opens the card history');
     await click('#back');await until(()=>exists('[data-activity-event]'),'return to event feed');
+    await section('promises','[data-promise-row]');
+    await until(()=>js('document.querySelector("#promise-results").innerText.includes("89,25")'),'overdue promise in manager report');
+    assert.equal((await api('promises')).totals.overdue,1);
+    await screenshot('05-promises');
+    const promisedClient=await js('document.querySelector("[data-promise-card]").innerText');
+    await fill('#promise-filters input[name=search]',promisedClient);
+    await js('document.querySelector("#promise-filters").requestSubmit()');
+    await until(()=>exists('[data-promise-card]'),'search promised client');
+    await click('[data-promise-card]');
+    await until(()=>exists('#card-panel [data-tab=history].active'),'promise opens the card history');
+    await click('#back');await until(()=>exists('[data-promise-card]'),'return to promises');
+    assert.equal(await js('document.querySelector("#promise-filters input[name=search]").value'),promisedClient);
     await section('tasks','[data-task-filter=done]');await click('[data-task-filter=done]');
     await until(()=>exists('[data-task-row="'+task.entity_id+'"]'),'manager sees completion');
     const completed=(await api('tasks',{status:'done',employee_uuid:employee.employee_uuid})).tasks.find(t=>t.entity_id===task.entity_id);assert.equal(completed?.status,'done');
@@ -140,7 +164,7 @@ async function run(){
     assert.equal(own.role,'observer');
     fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,actualMain:true,actualBackend:true,
       managerScript:true,employeeTaskAndCompletion:true,taskReturn:true,shift:true,cabinetAndShiftApi:true,
-      courierOfflineDelivery:true,observerReadOnly:true,fieldRoute:true,teamActivity:true},null,2));
+      courierOfflineDelivery:true,observerReadOnly:true,fieldRoute:true,teamActivity:true,promises:true},null,2));
     app.quit();
   }catch(error){
     fs.writeFileSync(path.join(qa,'failure.txt'),error.stack||String(error));

@@ -3,7 +3,7 @@ const {buildSync}=require('esbuild');
 const desk=path.resolve(__dirname,'..'),filename=path.join(desk,'out','qa-crm-native-access.cjs');
 const code=buildSync({entryPoints:[path.join(desk,'src/main/crm-native-access.ts')],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text;
 const mod=new Module(filename,module);mod.filename=filename;mod.paths=Module._nodeModulePaths(path.dirname(filename));mod._compile(code,filename);
-const {filterScopedAdminResult,filterScopedManagerTeam,legacyAdministrationAllowed,nativeCapability,requireScopedManagerMutation,scopedAdminActionAllowed}=mod.exports;
+const {analystMailAllowed,filterScopedAdminResult,filterScopedManagerTeam,legacyAdministrationAllowed,nativeCapability,requireScopedManagerMutation,scopedAdminActionAllowed}=mod.exports;
 const features=['workbook-exchange','workbook-logistics','workbook-manager-report','workbook-table','admin','manager-access','manager-plan'];
 const context=(role,capabilities,modules,extra={})=>({role,capabilities,workspace:{schema_version:1,revision:4,tree:modules.map(id=>({id,children:[]}))},...extra});
 const legacy=(role,capabilities,extra={})=>({role,capabilities,...extra});
@@ -49,6 +49,19 @@ check('selected logistics grant permits a manager to open its workbook',nativeCa
 check('legacy administration remains available in model 1',legacyAdministrationAllowed(legacy('manager',[],{access_model:1})));
 check('scoped model 2 cannot use broad legacy administration',!legacyAdministrationAllowed(legacy('manager',[],{access_model:2})));
 check('global owner can use legacy administration',legacyAdministrationAllowed(legacy('owner',[],{access_model:2,owner:true})));
+const mailContext=context('analyst',['exchange'],['exchange'],{access_model:2,actor_uid:101,grant_id:'analyst-with-mail'});
+mailContext.active_workspace=mailContext.workspace;
+mailContext.grants=[{grant_id:mailContext.grant_id,role:'analyst',actor_uid:101,territory:'all',capabilities:['exchange']}];
+check('global analyst may read and configure Outlook mail',analystMailAllowed(mailContext) &&
+  ['/mail/state','/mail/set','/mail/send','/mail/job'].every(route=>scopedAdminActionAllowed(mailContext,'local',[route,{}])));
+check('mail does not enable broad admin or the internal scheduler',!scopedAdminActionAllowed(mailContext,'local',['/mail/tick',{}]) &&
+  !scopedAdminActionAllowed(mailContext,'local',['/mail/due',{}]) &&
+  !scopedAdminActionAllowed(mailContext,'local',['/enr/apply',{}]));
+check('territorial analyst cannot request the primary whole-team mailer',!scopedAdminActionAllowed(
+  {...mailContext,grants:[{...mailContext.grants[0],territory:'team'}]},'local',['/mail/send',{}]));
+check('another grant cannot supply mail scope',!analystMailAllowed(
+  {...mailContext,grants:[{...mailContext.grants[0],grant_id:'other'}]}));
+check('the mail form can read the static desktop state',scopedAdminActionAllowed(mailContext,'state',[]));
 const scoped=legacy('manager',['assign'],{access_model:2,grant_id:'narrow',staff:[{name:'Allowed person',actor_uids:[101]}]});
 const team={employees:[{employee:'Allowed person',account:{username:'allowed',actor_uid:101,devices:[{id:55}] }},{employee:'Outside person',account:{username:'outside',actor_uid:202,devices:[{id:66}]}}]};
 check('scoped team removes foreign employees',filterScopedManagerTeam(scoped,team).employees.length===1);

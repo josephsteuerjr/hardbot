@@ -5,12 +5,12 @@ import {createHash} from 'node:crypto';
 import {appendFileSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import {basename,dirname,extname,join,resolve} from 'node:path';
 import {fetchBuffered} from './transport';
-import {filterScopedAdminResult,scopedAdminActionAllowed} from './crm-native-access';
+import {analystMailAllowed,filterScopedAdminResult,scopedAdminActionAllowed} from './crm-native-access';
 
 export type AnalystAuthority={owner:string;actor:number;url:string;token:string;fingerprint:string;context:any;existingProfile?:boolean;profileUrl?:string;current:()=>boolean};
 type Options={home:string;window:()=>BrowserWindow|null;authorize:(expected:string)=>Promise<AnalystAuthority>;
   writeTable:(report:any,path:string)=>Promise<any>;synthetic:()=>boolean};
-const localRoutes=new Set(['/state','/busy','/fn','/job','/jobs','/admin','/admin_image','/mail/state','/mail/set','/mail/send']);
+const localRoutes=new Set(['/state','/busy','/fn','/job','/jobs','/admin','/admin_image','/mail/state','/mail/set','/mail/send','/mail/job']);
 const scalar=(v:unknown,max=500)=>{if(typeof v!=='string'||!v||v.length>max)throw Error('Недопустимое значение.');return v;};
 
 export class AnalystRuntime{
@@ -18,11 +18,37 @@ export class AnalystRuntime{
   private port=0;private secret='';private authority='';private starting:Promise<void>|null=null;
   private files=new Set<string>();
   private filesOwner='';
+  private mailTimer: ReturnType<typeof setInterval>|undefined;
+  private mailTickRunning=false;
   constructor(private options:Options){app.once('will-quit',()=>this.stop());}
-  stop(){this.child?.kill();this.child=null;this.port=0;this.secret='';this.authority='';this.starting=null;}
+  stop(){clearInterval(this.mailTimer);this.mailTimer=undefined;this.child?.kill();this.child=null;this.port=0;this.secret='';this.authority='';this.starting=null;}
   async resume(expected:string) {
     const subject=await this.options.authorize(expected);
-    if (subject.current()) await this.start(subject);
+    if (subject.current() && analystMailAllowed(subject.context)) {
+      await this.start(subject);
+      this.armMail(subject);
+    }
+  }
+  private armMail(subject:AnalystAuthority) {
+    if (this.mailTimer || this.options.synthetic() || !subject.current() || !analystMailAllowed(subject.context)) return;
+    this.mailTimer = setInterval(() => void this.tickMail(subject.owner), 30000);
+  }
+  private async tickMail(expected:string) {
+    if (this.mailTickRunning || this.options.synthetic() || !this.port) return;
+    this.mailTickRunning = true;
+    try {
+      const processChild = this.child;
+      const status = await this.rpc('/mail/due', {});
+      if (!status.ok || status.data?.due !== true || this.child !== processChild) return;
+      const subject = await this.options.authorize(expected);
+      if (subject.current() && analystMailAllowed(subject.context) && this.child === processChild && this.port)
+        await this.rpc('/mail/tick', {});
+    } catch {
+      // A disconnected/revoked profile cannot start a mail job. The next tick
+      // checks live authority again and the workday ledger avoids repeats.
+    } finally {
+      this.mailTickRunning = false;
+    }
   }
   async busy():Promise<boolean>{
     if(this.starting)return true;
@@ -82,8 +108,12 @@ export class AnalystRuntime{
   async request(action:string,args:any[],expected:string):Promise<any>{
     if(!Array.isArray(args)||args.length>5)throw Error('Недопустимый запрос Аналитика.');
     const subject=await this.options.authorize(expected);
-    if(!scopedAdminActionAllowed(subject.context,action,args))
-      return {ok:false,status:403,text:'В этом рабочем месте доступны состояние и список аккаунтов в разрешённой области.'};
+    if(!scopedAdminActionAllowed(subject.context,action,args)){
+      const mail=action==='local'&&String(args[0]).startsWith('/mail/');
+      return {ok:false,status:403,text:mail
+        ? 'Рассылка общего отчёта доступна Аналитику с полномочием на всю команду.'
+        : 'В этом рабочем месте доступны состояние и список аккаунтов в разрешённой области.'};
+    }
     if(this.filesOwner!==subject.owner){this.files.clear();this.filesOwner=subject.owner;}
     const confirm=()=>{if(!subject.current())throw Error('Вход Аналитика изменился.');};
     if(action==='local'){
@@ -94,6 +124,7 @@ export class AnalystRuntime{
           throw Error('Недопустимый административный запрос.');
       }
       await this.start(subject);confirm();
+      if (path.startsWith('/mail/')) this.armMail(subject);
       const result=await this.rpc(path,body);confirm();
       if(path==='/state'&&result.data)delete result.data.settings_path;
       return filterScopedAdminResult(subject.context,action,args,result);

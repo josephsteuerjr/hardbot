@@ -3,6 +3,16 @@ const stamp=(v:string)=>new Date(v).toLocaleString('ru-RU');
 const num=(v:any)=>v===null||v===undefined?'—':Number(v).toLocaleString('ru-RU',{maximumFractionDigits:2});
 const metrics=['Встречи','Звонки · клиенты','Обещания · КД','Обещания · сумма','В работе · КД','В работе · сумма','Третьи лица · КД','Третьи лица · сумма','Оплачено · КД','Оплачено · сумма'];
 
+function downloaded(status:HTMLElement,data:any,fallback:string,valid:()=>boolean){
+  status.textContent=data?.filename||fallback;
+  if(!data?.download_url)return;
+  const link=document.createElement('a');
+  link.href=data.download_url;link.download=data.filename;link.textContent='Скачать Excel';
+  link.onclick=event=>{if(!valid()||Date.now()>=data.download_expires)event.preventDefault();};
+  status.append(' · ',link);
+  setTimeout(()=>link.remove(),Math.max(0,data.download_expires-Date.now()));
+}
+
 export async function mountManagerReports(host:HTMLElement,crm:any,valid:()=>boolean,quick=true){
   let disposed=false,turn=0,payload:any,sms=false,mode='report',selected='',day='',busy=false,phoneTable=false;
   let country='', optionsLoaded=false;
@@ -21,7 +31,10 @@ export async function mountManagerReports(host:HTMLElement,crm:any,valid:()=>boo
       try{
         const result=await crm.workbook('report-preset',{preset:button.dataset.preset});
         if(!result.ok&&!result.cancelled)throw Error(result.text||'Отчёт не удалось скачать.');
-        if(current())notice.textContent=result.cancelled?'':result.data?.filename||'Отчёт сохранён.';
+        if(current()){
+          if(result.cancelled)notice.textContent='';
+          else downloaded(notice,result.data,'Отчёт сохранён.',current);
+        }
       }catch(error){if(current())notice.textContent=(error as Error).message;}
       finally{if(current())buttons.forEach(item=>item.disabled=false);}
     };
@@ -120,7 +133,7 @@ export async function mountManagerReports(host:HTMLElement,crm:any,valid:()=>boo
     try{
       const r=await crm.workbook('manager-report',{snapshot_id:selected||undefined,mode,day,month:day.slice(0,7),country});
       if(!r.ok&&!r.cancelled)throw Error(r.text||'Выгрузка не выполнена.');
-      if(r.ok&&revision===turn)status('Excel сохранён и проверен.');
+      if(r.ok&&revision===turn&&current())downloaded($('report-status'),r.data,'Excel сохранён и проверен.',current);
     }finally{
       busy=false;
       if(current()&&revision===turn)$<HTMLButtonElement>('report-export').disabled=false;

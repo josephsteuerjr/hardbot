@@ -1,13 +1,20 @@
 import {esc} from './kit/dom';
 import type {ModuleContext} from './workspace';
 
-const kinds = [
+const workKinds = [
   ['visit', 'Выезды'],
   ['call', 'Звонки'],
   ['promise', 'Обещания'],
   ['reported_payment', 'Заявленные оплаты'],
   ['delivery', 'Передачи'],
 ] as const;
+const auditKinds = [
+  ['login', 'Входы'],
+  ['view', 'Карточки'],
+  ['photo', 'Запросы фото'],
+  ['mark', 'Метки'],
+] as const;
+const kinds = [...workKinds, ...auditKinds];
 const periods = [
   ['today', 'Сегодня'], ['yesterday', 'Вчера'], ['week', '7 дней'], ['custom', 'Период'],
 ] as const;
@@ -25,6 +32,7 @@ type ActivityRow = {
   event_id: string; kind: string; at: string | null; day: string;
   employee: string; offices: string[]; title: string; status: string; detail: string;
   person_uuid: string | null; client: string | null; external_id: string | null;
+  history_event_id?: string | null;
 };
 type Activity = {
   timezone: string;
@@ -32,6 +40,7 @@ type Activity = {
   staff: { employee_uuid: string; name: string; call: number; visit: number }[];
   events: ActivityRow[];
   next_cursor: string | null;
+  legacy_audit_available?: boolean;
 };
 type ActivityApi = {
   api(method: string, action: string, body?: unknown, query?: Record<string, string>):
@@ -40,7 +49,7 @@ type ActivityApi = {
 
 export async function mountTeamActivity(
   context: ModuleContext, crm: ActivityApi, valid: () => boolean,
-  openCard: (person: string, event: string) => Promise<void>,
+  openCard: (person: string, event?: string) => Promise<void>,
 ) {
   const host = context.view;
   const state: Filters = context.getState<Filters>() || {
@@ -67,7 +76,8 @@ export async function mountTeamActivity(
       </form>
       <div class="activity-toolbar" id="activity-offices" role="group" aria-label="Офисы"></div>
       <div class="activity-toolbar" id="activity-kinds" role="group" aria-label="Типы событий">
-        ${kinds.map(([key, label]) => `<button type="button" data-activity-kind="${key}">${label}</button>`).join('')}
+        ${workKinds.map(([key, label]) => `<button type="button" data-activity-kind="${key}">${label}</button>`).join('')}
+        ${auditKinds.map(([key, label]) => `<button type="button" data-activity-kind="${key}" data-legacy-audit hidden>${label}</button>`).join('')}
       </div>
       <p id="activity-status" role="status"></p>
       <div class="activity-content">
@@ -110,7 +120,7 @@ export async function mountTeamActivity(
           ${row.client ? ` · <strong>${esc(row.client)}</strong>` : ''}
           ${row.status ? `<span class="activity-detail">${esc(row.status)}</span>` : ''}
           ${row.detail ? `<span class="activity-detail">${esc(row.detail)}</span>` : ''}
-        </span><small>${esc(row.offices.join(', '))}</small>`;
+        </span><small>${esc([...row.offices, ...(row.history_event_id === null ? ['Старый журнал'] : [])].join(' · '))}</small>`;
       return divider + (row.person_uuid
         ? `<button type="button" class="activity-event" data-activity-event="${esc(row.event_id)}">${content}</button>`
         : `<div class="activity-event">${content}</div>`);
@@ -120,6 +130,9 @@ export async function mountTeamActivity(
 
   function renderFilters() {
     if (!data) return;
+    host.querySelectorAll<HTMLButtonElement>('[data-legacy-audit]').forEach(button => {
+      button.hidden = !data?.legacy_audit_available;
+    });
     const offices = [{office:'', count:0}, ...data.offices];
     pick('#activity-offices').innerHTML = offices.map(({office, count}) =>
       `<button type="button" data-activity-office="${esc(office)}" aria-pressed="${state.office === office}">${esc(office === '!none' ? 'Без офиса' : office || 'Все офисы')}${count ? ` <span>${count}</span>` : ''}</button>`
@@ -191,7 +204,7 @@ export async function mountTeamActivity(
     const {activityPeriod, activityOffice, activityKind, activityEmployee, activityEvent} = button.dataset;
     if (activityEvent) {
       const row = rows.find(item => item.event_id === activityEvent);
-      if (row?.person_uuid) safely(openCard(row.person_uuid, row.event_id));
+      if (row?.person_uuid) safely(openCard(row.person_uuid, row.history_event_id === null ? undefined : row.event_id));
       return;
     }
     if (activityPeriod) state.period = activityPeriod;
@@ -201,7 +214,11 @@ export async function mountTeamActivity(
     } else if (activityEmployee) state.employee = state.employee === activityEmployee ? '' : activityEmployee;
     else if (activityKind) {
       if (!state.kinds.includes(activityKind)) state.kinds.push(activityKind);
-      else if (state.kinds.length > 1) state.kinds = state.kinds.filter(value => value !== activityKind);
+      else {
+        const available = data?.legacy_audit_available ? kinds : workKinds;
+        if (available.some(([key]) => key !== activityKind && state.kinds.includes(key)))
+          state.kinds = state.kinds.filter(value => value !== activityKind);
+      }
     } else if (button.id === 'activity-more' && data?.next_cursor) {
       safely(load(data.next_cursor));
       return;

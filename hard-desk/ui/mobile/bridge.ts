@@ -395,24 +395,18 @@ async function upload(file:File,expected:string){
   authority(expected);
   const value=await response.json();if(!response.ok)throw Error(value.text||'Файл не загружен.');return value.file;
 }
-async function download(response:Response,name?:string,expected=current?.owner){
+async function download(response:Response,name?:string,expected=current?.owner,offerLink=false){
   authority(expected);await revoke(response.status,expected);
   if(!response.ok){const value=await response.json();throw Error(value.text||'Файл не подготовлен.');}
-  const blob=await response.blob();authority(expected);const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name||decodeURIComponent(response.headers.get('X-CRM-Filename')||'Выгрузка.xlsx');a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
-  return {ok:true,status:200,data:{downloaded:true}};
+  const blob=await response.blob();authority(expected);
+  const filename=name||decodeURIComponent(response.headers.get('X-CRM-Filename')||'Выгрузка.xlsx');
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download=filename;a.hidden=true;document.body.append(a);a.click();a.remove();
+  const expires=Date.now()+60000;
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+  return {ok:true,status:200,data:{downloaded:true,filename,...(offerLink?{download_url:url,download_expires:expires}:{})}};
 }
 async function workbook(action:string,input:any={}){
-  if(action==='team-visits'){
-    const expected=authority(),requestedGrant=grantId();
-    const result=await request('api',{method:'GET',action:'manager-statistics',query:{...input,download:'visits'},...(requestedGrant!==null?{grant_id:requestedGrant}:{})});
-    if(!result.ok)return result;
-    authority(expected);if(requestedGrant!==grantId())throw Error('Полномочие изменилось. Повторите выгрузку.');
-    const {filename,content_base64,sha256}=result.data;
-    const bytes=Uint8Array.from(atob(content_base64),c=>c.charCodeAt(0));
-    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
-    if(hash!==sha256)throw Error('Проверка файла отчёта не прошла.');
-    return download(new Response(bytes),filename,expected);
-  }
   const owner=authority(),requestedGrant=grantId(),resumed=action==='resume'?(await vault.get(owner,'download-jobs')||[]).find((j:any)=>j.operation_id===input.operation_id):null;
   if(action==='resume'&&!resumed)throw Error('Сохранённая выгрузка не найдена у этого сотрудника.');
   if(resumed&&!entryMatchesGrant(resumed))throw Error('Выгрузка принадлежит другому полномочию.');
@@ -431,8 +425,16 @@ async function workbook(action:string,input:any={}){
   await revoke(response.status,owner);
   authority(owner);if(requestedGrant!==grantId())throw Error('Полномочие изменилось. Проверьте исходную выгрузку.');
   if(action==='read'){const value=await response.json();return {ok:response.ok,status:response.status,data:value,text:value.text};}
+  const report=['manager-report','analyst-report','report-preset','team-visits'].includes(action);
   if([400,409,422].includes(response.status))await vault.put(owner,intentKey,null);
-  const result=await download(response,undefined,owner);await vault.put(owner,intentKey,null);
+  if(report&&response.status===409){
+    const problem=await response.clone().json();
+    if(problem.error==='report_scope_changed'){
+      await vault.update(owner,'download-jobs',(jobs:any[])=>jobs.filter(job=>job.operation_id!==operation_id));
+      throw Error(problem.text);
+    }
+  }
+  const result=await download(response,undefined,owner,report);await vault.put(owner,intentKey,null);
   await vault.update(owner,'download-jobs',(jobs:any[])=>jobs.map(j=>j.operation_id===operation_id?{...j,completed:true,error:null}:j));
   if(payload.snapshot?.manifest?.export_id){const key=await vault.get(owner,'export-key:'+scope+payload.snapshot.manifest.export_id);if(key)await vault.put(owner,key,null);}
   return {...result,data:{...result.data,path:'Файл скачан',receipt_state:response.headers.get('X-CRM-Receipt-State')}};

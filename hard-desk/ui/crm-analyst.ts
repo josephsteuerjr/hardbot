@@ -81,6 +81,6 @@ export async function mountAnalyst(host:HTMLElement,group:string,crm:any,valid:(
   }
   host.querySelectorAll<HTMLButtonElement>('[data-analyst-tab]').forEach(b=>b.onclick=()=>void show(b.dataset.analystTab!));
   const saved=await crm.draft('analyst-tab-'+group,undefined,options.owner);
-  await show(typeof saved?.data==='string'?saved.data:groups[group][0][0]);
+  if(live()&&sequence===0)await show(typeof saved?.data==='string'?saved.data:groups[group][0][0]);
   return()=>{disposed=true;sequence++;leave?.();closePanel();restoreShell();restoreBridge();host.classList.remove('analyst-tools');};
 }

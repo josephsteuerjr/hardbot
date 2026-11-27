@@ -16,6 +16,7 @@ import test_crm_manager_reports as report_cases
 import test_crm_analyst as analyst_cases
 import test_crm_grant_work as grant_cases
 import test_crm_team_activity as activity_cases
+import test_crm_promises as promise_cases
 
 pytestmark=pytest.mark.skipif(not os.environ.get('HARD_CRM_TEST_DSN_FILE'),reason='Requires isolated PostgreSQL QA database')
 
@@ -28,6 +29,14 @@ def test_active_workspace_and_assignment_in_postgres(pg_world):
 
 def test_crm_team_activity_in_postgres(pg_world, monkeypatch):
     activity_cases.test_activity_uses_current_team_and_office_attribution(pg_world, monkeypatch)
+
+
+def test_crm_activity_legacy_audit_in_postgres(pg_world, monkeypatch, tmp_path):
+    activity_cases.test_legacy_audit_checks_binding_time_and_contract_scope(pg_world, monkeypatch, tmp_path)
+
+
+def test_crm_promises_in_postgres(pg_world, monkeypatch):
+    promise_cases.test_current_promises_follow_scope_and_confirmed_payments(pg_world, monkeypatch)
 
 
 def test_report_snapshots_and_independent_jobs_in_postgres(pg_world,monkeypatch):

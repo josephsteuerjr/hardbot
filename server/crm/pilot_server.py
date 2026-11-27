@@ -445,6 +445,9 @@ def serve():
                 elif action == 'activity' and method == 'GET':
                     from . import team_activity
                     result = team_activity.read(p, **query)
+                elif action == 'promises' and method == 'GET':
+                    from . import promise_report
+                    result = promise_report.read(p, **query)
                 elif action == "portfolio":
                     result = store.portfolio(
                         p, query.get("search", ""), query.get("limit", 200)

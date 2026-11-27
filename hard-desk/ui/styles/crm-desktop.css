@@ -295,6 +295,36 @@ body.crm-desktop.rail-collapsed {
   border-color: var(--line-ink);
 }
 
+.crm-promises #promise-filters label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.crm-promises table {
+  min-width: 740px;
+}
+
+.crm-promises th,
+.crm-promises td {
+  padding: 7px 9px;
+}
+
+.crm-promises td small {
+  display: block;
+  color: var(--ink-3);
+}
+
+.crm-promises td.amount,
+.crm-promises th.amount {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.crm-promises #promise-pages {
+  margin-top: 10px;
+}
+
 .crm-activity .activity-content {
   display: grid;
   grid-template-columns: minmax(145px, 230px) minmax(0, 1fr);

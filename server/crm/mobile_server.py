@@ -9,7 +9,7 @@ from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from .contract import CRMError
 from .mobile_backend import (SyntheticBackend, SharedBackend, WindowsExecutor, ServerExecutor,
-                             require_grant_workspace, require_grant_role)
+                             require_grant_workspace, require_grant_role, selected_grant)
 
 PREFIX='/mobile/'
 COOKIE='crm_mobile_v1'
@@ -17,6 +17,7 @@ ASSETS=Path(__file__).resolve().parents[1]/'miniapp/crm'
 LOGIN_COOKIE_SECONDS=365*24*3600
 PENDING_SECONDS=48*3600
 ANONYMOUS_SECONDS=8*3600
+REPORT_ACTIONS = frozenset({'manager-report', 'analyst-report', 'report-preset', 'team-visits'})
 
 class Sessions:
     def __init__(self,home,key,source_roots=()):
@@ -172,6 +173,32 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
             return job.get('access_model')==2 and job.get('grant_id')==current['grant_id'] and str(job.get('actor_uid'))==str(current['actor_uid'])
         return (job.get('access_model',1)!=2 and
                 (job.get('actor_uid') is None or str(job.get('actor_uid'))==str(current['actor_uid'])))
+    def report_scope(session, action):
+        analyst = action == 'analyst-report'
+        context = session['context']
+        require_grant_workspace(session, 'statistics' if analyst else 'manager-statistics',
+                                {'analyst'} if analyst else {'manager', 'owner'},
+                                None if context.get('owner') else 'analytics')
+        grant = selected_grant(session)
+        value = (operation_binding(session), context.get('role'), context.get('timezone'),
+                 context.get('policy_revision', 0), grant.get('revision') if grant else None,
+                 context.get('read_all_contracts'), sorted(context.get('capabilities') or ()),
+                 sorted(row['employee_uuid'] for row in context.get('staff', ()) if row.get('employee_uuid')))
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+    def report_scope_changed():
+        return CRMError('Область отчёта изменилась. Сформируйте отчёт заново.', 'report_scope_changed', 409)
+
+    async def recheck_report(request, owner, action, expected_scope):
+        sid = request['mobile_sid']
+        session = sessions.read(sid)
+        if not session or session.get('owner') != owner:
+            raise report_scope_changed()
+        context = await backend.request(session, 'GET', 'context')
+        session['context'] = context
+        current = sessions.read(sid)
+        if not current or current.get('owner') != owner or report_scope(session, action) != expected_scope:
+            raise report_scope_changed()
     async def authorize(request, refresh=True):
         session=request['mobile_session']
         if not session or not session.get('owner'):raise CRMError('Войдите в рабочее место.','session',401)
@@ -412,6 +439,7 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         except PermissionError:return True
     async def workbook(request):
         session=await authorize(request);value=await request.json();action=value['action'];data=value.get('input') or {}
+        scope = report_scope(session, action) if action in REPORT_ACTIONS else None
         if value.get('grant_id') is not None and value['grant_id']!=session['context'].get('grant_id'):
             raise CRMError('Полномочие изменилось. Исходная выгрузка сохранена.','grant_changed',409)
         if action in {'read','write','table'}:
@@ -422,15 +450,15 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
             require_grant_workspace(session,'logistics',{'employee','courier','manager','analyst','observer','logistic','owner'})
         elif action=='logistics-read':
             require_grant_workspace(session,'logistics',{'employee','courier','manager','analyst','observer','logistic','owner'})
-        else:
+        elif scope is None:
             require_grant_workspace(session,('manager-statistics','statistics'),{'manager','analyst','owner'})
         if action=='logistics-read':
             path,name=sessions.file(session['owner'],data['file']);result=await backend.file_action(session,'logistics-read',dict(path=str(path)));result['filename']=name;return web.json_response(result)
         if action=='read':
             path,name=sessions.file(session['owner'],data['file']);result=await backend.file_action(session,'workbook-read',dict(path=str(path)));result['filename']=name;return web.json_response(result)
         identifier=str(uuid.UUID(value['operation_id']));owner=session['owner']
-        if action in {'report-preset','logistics-export-download'}:
-            result=await backend.request(session,'GET','manager-report-download' if action=='report-preset' else 'logistics-export-download',query=data)
+        if action=='logistics-export-download':
+            result=await backend.request(session,'GET','logistics-export-download',query=data)
             await authorize(request)
             content=base64.b64decode(result['content_base64'],validate=True)
             if hashlib.sha256(content).hexdigest()!=result['sha256']:
@@ -444,11 +472,35 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
             job=sessions.job(owner,identifier)
             if job and job['request_hash']!=expected:raise CRMError('Номер выгрузки связан с другим запросом.','operation_conflict',409)
             if job and not operation_matches(session,job):raise CRMError('Выгрузка принадлежит другому полномочию.','grant_changed',409)
+            if job and scope is not None and job.get('report_scope') != scope:
+                raise report_scope_changed()
+            if not job and action in {'report-preset', 'team-visits'}:
+                route = 'manager-report-download' if action == 'report-preset' else 'manager-statistics'
+                query = {**data, 'download':'visits'} if action == 'team-visits' else data
+                result = await backend.request(session, 'GET', route, query=query)
+                content = base64.b64decode(result['content_base64'], validate=True)
+                if hashlib.sha256(content).hexdigest() != result['sha256']:
+                    raise CRMError('Проверка файла отчёта не прошла.', 'file_changed', 502)
+                fid, target, _ = sessions.reserve(owner, result['filename'])
+                await asyncio.to_thread(target.write_bytes, content)
+                job = dict(request_hash=expected, file=fid, phase='complete', action=action,
+                           report_scope=scope, sha256=result['sha256'], **operation_binding(session))
+                sessions.job(owner, identifier, job)
             if not job:
                 template=sessions.file(owner,data['template'])[0] if data.get('template') else None
                 suffix=template.suffix.lower() if template else '.xlsx'
-                fid,path,name=sessions.reserve(owner,str(data.get('name','Отчёт CRM'))+suffix)
+                title = data.get('name') or 'Отчёт CRM'
+                if scope is not None:
+                    mode = data.get('mode', 'report')
+                    if mode not in {'report', 'dynamics', 'month'}:
+                        raise CRMError('Неизвестный вид отчёта.')
+                    title = {'report':'Трёхчасовой отчёт', 'dynamics':'Динамика', 'month':'Итоги месяца'}[mode]
+                    period = data.get('month') if mode == 'month' else data.get('day')
+                    if isinstance(period, str) and re.fullmatch(r'\d{4}-\d{2}(?:-\d{2})?', period):
+                        title += ' ' + period
+                fid,path,name=sessions.reserve(owner,str(title)+suffix)
                 job=dict(request_hash=expected,file=fid,phase='planned',input=data,action=action,queued_at=datetime.now(timezone.utc).isoformat(),**operation_binding(session))
+                if scope is not None:job['report_scope'] = scope
                 if action=='write':
                     if not isinstance(data.get('snapshot'),dict):raise CRMError('Нет подтверждённой выгрузки.')
                     job.update(runtime_action='workbook-write',body=dict(snapshot=data['snapshot'],path=str(path),template=str(template) if template else None))
@@ -492,6 +544,7 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
             await settle_receipt(session,identifier,job)
             with path.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
             if checksum!=job['sha256']:raise CRMError('Содержимое выгрузки изменилось. Исходный файл сохранён.','file_changed',409)
+            if scope is not None:await recheck_report(request, owner, action, scope)
             return web.FileResponse(path,headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(name),'X-CRM-Filename':quote(name),'X-CRM-Download-Id':identifier,'X-CRM-Receipt-State':job.get('receipt_state','none')})
     async def assets(request):
         name=request.match_info.get('asset','') or 'index.html';path=(ASSETS/name).resolve()

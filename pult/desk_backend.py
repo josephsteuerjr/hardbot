@@ -32,7 +32,7 @@ import time
 import traceback
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -582,13 +582,12 @@ def route(path: str, body: dict):
     if path == '/account/root_bootstrap':
         with account_operation():
             from pult.core.account_session import root_bootstrap
-            import datetime
             operation=str(body.get('operation_id') or '')
             if not operation: raise ValueError('Нужен номер операции.')
             log_path=Path(_settings.path).with_name('account-operations.jsonl')
             def record(stage,details):
                 with log_path.open('a',encoding='utf-8') as f:
-                    f.write(json.dumps({'at_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    f.write(json.dumps({'at_utc':datetime.now(timezone.utc).isoformat(),
                         'operation_id':operation,'stage':stage,**details},ensure_ascii=False)+'\n')
             record('intent',{'action':'root owner bootstrap','server':_profile().get('url'),
                 'host_key':body.get('host_key'),'backup':'online SQLite backup before account creation'})
@@ -670,6 +669,18 @@ def route(path: str, body: dict):
         return mail_state()
     if path == "/mail/set":
         return mail_set(body)
+    if path == "/mail/job":
+        job = job_state(str(body.get("id") or ""))
+        if job.get("kind") != "mail":
+            raise ValueError("Нет такой задачи рассылки.")
+        return job
+    if path in ("/mail/due", "/mail/tick") and "--crm-analyst" in sys.argv:
+        now = datetime.now()
+        if path == "/mail/due":
+            from pult.core import mailer
+            return {"due": bool(mailer.due(_mail_cfg(), now))}
+        _schedule_due_mail(now)
+        return {"checked": True}
     if path == "/mail/send":
         book = str(body.get("book") or "")
         display = bool(body.get("display"))
@@ -713,7 +724,8 @@ def main() -> None:
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     if runtime_lease is not None:_runtime_stop=srv.shutdown
     print(f"HARD-BACKEND {srv.server_address[1]} {SECRET}", flush=True)
-    threading.Thread(target=_mail_loop, daemon=True, name="mail").start()
+    if '--crm-analyst' not in sys.argv:
+        threading.Thread(target=_mail_loop, daemon=True, name="mail").start()
     threading.Thread(target=enrichment_loop,daemon=True,name='enrichment').start()
     srv.serve_forever()
 

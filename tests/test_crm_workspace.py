@@ -42,7 +42,7 @@ def flatten(nodes):
         ),
         (
             "manager",
-            ["activity", "portfolio", "registry", "manager-statistics", "active-time", "team", "script", "exchange", "connection"],
+            ["activity", "portfolio", "registry", "promises", "manager-statistics", "active-time", "team", "script", "exchange", "connection"],
             "portfolio",
         ),
         (
@@ -148,7 +148,7 @@ def test_active_workspace_uses_effective_rights_and_keeps_supported_child_routes
         capabilities={"assign", "analytics"},
     )]
     active = workspace.manifest(value, active_grant=True)
-    assert {"activity", "manager-statistics"}.isdisjoint(ids(active))
+    assert {"activity", "promises", "manager-statistics"}.isdisjoint(ids(active))
     assert workspace.require(active, "shift")['id'] == "shift"
     assert workspace.require(active, "queue")['id'] == "queue"
     value.grant_id = "unavailable"

@@ -22,6 +22,7 @@ from . import (
     active_time,
     assignments,
     team_activity,
+    promise_report,
     manager_reports,
     operator,
     workspace,
@@ -180,6 +181,8 @@ def install(app, host=None, *, authenticate=None):
                     result = await asyncio.to_thread(active_time.summary, p, **dict(request.query))
                 elif action == 'activity':
                     result = await asyncio.to_thread(team_activity.read, p, **dict(request.query))
+                elif action == 'promises':
+                    result = await asyncio.to_thread(promise_report.read, p, **dict(request.query))
                 elif action == "portfolio":
                     result = await asyncio.to_thread(
                         store.portfolio,

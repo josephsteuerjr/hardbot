@@ -107,6 +107,33 @@ const ownerContext=context=>({...context,role:'owner',owner:true,capabilities:[]
   assert.deepEqual(allowedAccounts.data.accounts.map(account=>account.actor_uid),[91005]);
   transform=selected('analyst',['exchange'],['exchange'],{...analystGrant,staff:[{actor_uids:[90999]}]});
   assert.deepEqual((await admin()).data.accounts,[],'The real helper reply uses freshly confirmed territory');
+  const mailPath=(route,input={})=>js('window.crm.state().then(s=>window.crm.admin("local",'+JSON.stringify([route,input])+',s.owner))');
+  assert.equal((await mailPath('/mail/state')).status,403);
+  const mailContext=context=>selected('analyst',['exchange','analytics'],['exchange','statistics','connection'],{
+    access_model:2,grant_id:'mail-analyst',
+    grants:[{grant_id:'mail-analyst',role:'analyst',actor_uid:context.actor_uid,territory:'all',capabilities:['exchange','analytics'],revision:2}],
+  })(context);
+  await connect('analyst',mailContext);
+  const config=await mailPath('/mail/state');assert(config.ok,JSON.stringify(config));
+  assert.equal(config.data.config.enabled,false);
+  const saved=await mailPath('/mail/set',{...config.data.config,enabled:false,recipients:[{name:'Тест',email:'mail-qa@example.invalid'}]});
+  assert(saved.ok,JSON.stringify(saved));
+  assert.equal((await mailPath('/mail/state')).data.config.recipients[0].email,'mail-qa@example.invalid');
+  win.webContents.reload();
+  await until(()=>js('!!document.querySelector("[data-section=exchange]")').catch(()=>false),'Analyst exchange after reloading the shell');
+  await js('document.querySelector("[data-section=exchange]").click()');
+  await until(()=>js('!!document.querySelector("[data-analyst-tab=mail]")'),'Mail in the existing Exchange workspace');
+  await js('document.querySelector("[data-analyst-tab=mail]").click()');
+  await until(()=>js('document.querySelector("[data-pe]")?.value==="mail-qa@example.invalid"'),'Restored recipient in the mail form');
+  assert.equal(await js('document.querySelector("#m-on").checked'),false);
+  fs.writeFileSync(path.join(qa,'mail.png'),(await win.webContents.capturePage()).toPNG());
+  assert.equal((await mailPath('/mail/tick')).ok,false,'Renderer cannot initiate a scheduled send');
+  transform=context=>{
+    const value=mailContext(context);
+    value.grants[0].territory='employees';value.grants[0].revision=3;
+    return value;
+  };
+  assert.equal((await mailPath('/mail/state')).status,403,'A fresh narrowing closes the mail routes');
   await connect('analyst',context=>ownerContext({...context,access_model:2,grant_id:'global-owner'}));
   assert((await admin()).ok,'Global owner retains legacy administration');
   const grantCatalog=await js('window.crm.api("GET","grant-catalog")');
@@ -115,6 +142,6 @@ const ownerContext=context=>({...context,role:'owner',owner:true,capabilities:[]
 
   fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,actualMain:true,actualPreload:true,actualRenderer:true,actualSyntheticBackend:true,
     ownerAdmin:true,ownerWorkbook:true,ownerManagerAccess:true,analystManagerAccess:true,managerPlanCapability:true,
-    roleCapabilityWorkspaceRequired:true,legacyDefaultGrants:true,freshAdminRecheck:true,freshManagerAccessRecheck:true,externalRequests:0},null,2));
+    roleCapabilityWorkspaceRequired:true,legacyDefaultGrants:true,freshAdminRecheck:true,freshManagerAccessRecheck:true,analystMail:true,externalRequests:0},null,2));
   app.quit();
 }catch(error){fs.writeFileSync(path.join(qa,'FAIL.txt'),error.stack||String(error));console.error(error);app.exit(1);}})();

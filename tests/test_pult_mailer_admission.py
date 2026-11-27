@@ -130,3 +130,39 @@ def test_uncertain_admitted_send_keeps_durable_id_without_retry(monkeypatch):
     assert cfg["last"] == {} and mailer.due(cfg, NOW) == ["day"]
     assert next(iter(journal.jobs.values()))[0]["state"] == "uncertain"
     assert attempted[0] == next(iter(journal.jobs))
+
+
+def test_crm_mail_preview_and_scheduler_share_the_durable_worker(monkeypatch, tmp_path):
+    import pytest
+
+    cfg, journal = _setup(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["desk_backend", "--crm-analyst"])
+
+    class Clock:
+        @staticmethod
+        def now():
+            return NOW
+
+    monkeypatch.setattr(backend, "datetime", Clock)
+    monkeypatch.setattr(backend.api_client, "download", lambda *a, **kw: b"isolated workbook")
+    monkeypatch.setattr(backend, "_profile", lambda: {"url": "https://invalid.example", "device_token": "synthetic"})
+    monkeypatch.setattr(mailer, "summary_from_book", lambda _: [])
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    outlook = []
+    monkeypatch.setattr(mailer, "send_outlook", lambda to, *args, **kw: outlook.append((to, kw)))
+    request_id = "synthetic-mail-preview"
+    assert backend.route("/mail/due", {}) == {"due": True}
+    assert outlook == []
+    assert backend.route("/mail/send", {"book": "day", "display": True, "request_id": request_id}) == {"job": request_id}
+    assert backend.route("/mail/job", {"id": request_id})["result"]["shown"]
+    assert cfg["history"] == []
+    assert outlook[0][0] == ["synthetic@example.invalid"]
+    assert outlook[0][1]["display"] is True
+    backend.start_job("other", lambda _: {}, request_id="synthetic-other-job", fingerprint="other")
+    with pytest.raises(ValueError, match="задачи рассылки"):
+        backend.route("/mail/job", {"id": "synthetic-other-job"})
+    backend.route("/mail/tick", {})
+    backend.route("/mail/tick", {})
+    assert len(outlook) == 2 and outlook[1][1]["display"] is False
+    assert len(cfg["history"]) == 1 and cfg["history"][0]["ok"]
+    assert backend.route("/mail/due", {}) == {"due": False}

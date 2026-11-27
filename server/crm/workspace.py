@@ -9,6 +9,7 @@ REVISION = 1
 
 _CATALOG = (
     ("activity", "Активность", "activity"),
+    ("promises", "Обещания", "promises"),
     ("portfolio", "Портфель", "briefcase"),
     ("registry", "Реестр", "table"),
     ("exchange", "Обмен", "exchange"),
@@ -31,6 +32,7 @@ _CATALOG = (
 _MODULES = {key: dict(title=title, icon=icon) for key, title, icon in _CATALOG}
 _SCOPES = {
     "activity": ["analytics"],
+    "promises": ["analytics"],
     "exchange": ["exchange"],
     "field": ["visit"],
     "adoption": ["analytics"],
@@ -42,7 +44,7 @@ _ROLE_MODULES = {
         "active-time", "script", "connection", "help",
     ),
     "manager": (
-        "activity", "portfolio", "registry", "manager-statistics", "logistics",
+        "activity", "portfolio", "registry", "promises", "manager-statistics", "logistics",
         "active-time", "team", "script", "exchange", "operator", "connection",
     ),
     "analyst": ("registry", "exchange", "statistics", "team", "connection"),

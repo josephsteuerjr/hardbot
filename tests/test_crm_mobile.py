@@ -195,3 +195,85 @@ def test_busy_native_executor_does_not_hold_canonical_reads(tmp_path):
                 except asyncio.CancelledError:pass
                 backend.native_lock.release()
     asyncio.run(run())
+
+
+def test_report_download_rechecks_the_current_scope_before_serving(tmp_path):
+    from io import BytesIO
+    from uuid import uuid4
+    from crm.mobile_backend import ServerExecutor
+    from python_calamine import CalamineWorkbook
+
+    class ReportsBackend(SyntheticBackend):
+        revision = 1
+        narrow_after_write = False
+        preset_calls = 0
+
+        async def start(self):
+            await super().start()
+            self.executor = ServerExecutor(tmp_path / 'xlsx', 'https://hard.rimborso.ru', None)
+
+        async def login(self, body):
+            session = await super().login(body)
+            session['context'] = await self.request(session, 'GET', 'context')
+            return session
+
+        async def request(self, session, method, action, body=None, query=None):
+            if action == 'manager-report-download':
+                self.preset_calls += 1
+            result = await super().request(session, method, action, body, query)
+            if action == 'context':
+                caps = result['capabilities']
+                grant_id = session['role'] + '-report-grant'
+                result.update(access_model=2, policy_revision=self.revision, grant_id=grant_id,
+                    grants=[dict(grant_id=grant_id, role=session['role'], actor_uid=result['actor_uid'],
+                                 capabilities=caps, revision=self.revision,
+                                 territory='team' if self.revision == 1 else 'employees')],
+                    active_workspace=result['workspace'])
+            return result
+
+        async def file_action(self, session, action, body):
+            result = await self.executor.file_action(session, action, body)
+            if self.narrow_after_write:
+                self.revision += 1
+            return result
+
+    async def run():
+        backend = ReportsBackend(tmp_path / 'synthetic')
+        async with TestClient(TestServer(create_app(backend, tmp_path / 'mobile'))) as client:
+            async def login(role):
+                boot = await (await client.get('/mobile/boot')).json()
+                response = await client.post('/mobile/login', headers={'X-CRM-CSRF':boot['csrf']},
+                                             json=dict(action='synthetic',role=role))
+                assert response.status == 200, await response.text()
+                boot = await (await client.get('/mobile/boot')).json()
+                return {'X-CRM-CSRF':boot['csrf']}
+
+            for role in ('manager', 'analyst'):
+                headers = await login(role)
+                body = dict(action=role+'-report', operation_id=str(uuid4()), grant_id=role+'-report-grant',
+                            input=dict(mode='report'))
+                response = await client.post('/mobile/workbook', headers=headers, json=body)
+                assert response.status == 200, await response.text() if response.status != 200 else ''
+                original = await response.read()
+                with CalamineWorkbook.from_filelike(BytesIO(original)) as book:
+                    assert [sheet for sheet in book.sheet_names if sheet != '_CRM_REPORT'] == [
+                        'Статистика звонки', 'Статистика sms',
+                    ]
+                if role == 'manager':
+                    preset = dict(action='report-preset', operation_id=str(uuid4()),
+                                  grant_id=body['grant_id'], input=dict(preset='daily'))
+                    first = await client.post('/mobile/workbook', headers=headers, json=preset)
+                    assert first.status == 200
+                    second = await client.post('/mobile/workbook', headers=headers, json=preset)
+                    assert second.status == 200 and await first.read() == await second.read()
+                    assert backend.preset_calls == 1
+                backend.revision += 1
+                async with client.post('/mobile/workbook', headers=headers, json=body) as response:
+                    assert response.status == 409 and (await response.json())['error'] == 'report_scope_changed'
+
+            backend.narrow_after_write = True
+            body['operation_id'] = str(uuid4())
+            async with client.post('/mobile/workbook', headers=headers, json=body) as response:
+                assert response.status == 409 and (await response.json())['error'] == 'report_scope_changed'
+
+    asyncio.run(run())

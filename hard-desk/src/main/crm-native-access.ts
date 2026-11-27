@@ -118,9 +118,22 @@ export function requireScopedManagerMutation(context:any,resource:string,payload
 }
 export function scopedAdminActionAllowed(context:any,action:string,args:any[]):boolean {
   if(legacyAdministrationAllowed(context))return true;
+  if(action==='state')return true;
+  if (analystMailAllowed(context) && (action === 'autostart' || action === 'local' &&
+      ['/mail/state', '/mail/set', '/mail/send', '/mail/job'].includes(args[0]))) return true;
   if(action!=='local')return false;
   const path=args[0],body=args[1]||{};
   return path==='/state'||path==='/busy'||path==='/admin'&&body.method==='GET'&&body.path==='/admin/accounts.json';
+}
+
+export function analystMailAllowed(context: any): boolean {
+  if (!nativeCapability(context, 'admin')) return false;
+  if (context.access_model !== 2 || context.owner === true) return true;
+  // Outlook uses the primary report for the whole team. An employee/team
+  // grant cannot delegate access to that report.
+  return context.role === 'analyst' && Array.isArray(context.grants) && context.grants.some((grant: any) =>
+    grant.grant_id === context.grant_id && grant.actor_uid === context.actor_uid &&
+    grant.role === 'analyst' && grant.territory === 'all' && grant.capabilities?.includes('exchange'));
 }
 export function filterScopedAdminResult(context:any,action:string,args:any[],result:any):any {
   const body=args[1];

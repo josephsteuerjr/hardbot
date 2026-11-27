@@ -24,7 +24,7 @@ import {CRM_REHEARSAL,FIXED_PRODUCT,PRODUCTS,STABLE_CRM} from './product';
 import {primaryOrigin,pilotBase,setRehearsalOrigin} from './crm-endpoint';
 import {accountAction,accountState,adoptSoftAccount,markAccountLoginRequired,savedAccountFingerprint} from './crm-account';
 import {checkUpdates,installUpdate,startUpdates,updateState} from './updates';
-import {filterScopedManagerPlan,filterScopedManagerTeam,legacyAdministrationAllowed,nativeCapability,requireScopedManagerMutation} from './crm-native-access';
+import {analystMailAllowed,filterScopedManagerPlan,filterScopedManagerTeam,legacyAdministrationAllowed,nativeCapability,requireScopedManagerMutation} from './crm-native-access';
 
 const isolatedProfile = !!process.env.HARD_USER_DATA;
 const product = STABLE_CRM ? FIXED_PRODUCT! : PRODUCTS.crm;
@@ -346,7 +346,7 @@ const actions = new Set([
   'logistics','logistics-export','logistics-export-download','logistics-preview','logistics-apply','logistics-update','logistics-call',
   'manager-access','grant-catalog','grant-admin',
   'active-time',
-  'activity',
+  'activity','promises',
   "shifts",
   'shift-report',
   'cabinet',
@@ -607,8 +607,7 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
       try{queue.importSoftQueue(owner);}
       catch(error){connectionNotice=(error as Error).message;}
     }
-    if (STABLE_CRM && !isolatedProfile && (product.id === 'analyst' || currentContext.owner === true) &&
-        nativeCapability(currentContext,'admin') && legacyAdministrationAllowed(currentContext)) {
+    if (!isolatedProfile && !demo() && analystMailAllowed(currentContext)) {
       void analystRuntime.resume(owner).catch(() => diagnostic('helper','analyst_start_failed',false));
     }
     // Older deployed pilots have no invalidation protocol. A missing feature
@@ -909,7 +908,7 @@ app
         if (authority !== owner && result.ok)
           return { ok: false, status: 409, text: "Учётная запись изменилась." };
         const key = action + JSON.stringify(query || {});
-        const freshOnly=action==='operator-status'||action==='changes'||action==='activity'||action.startsWith('assignment-')||action.startsWith('logistics')||action==='managed-portfolio'||action==='manager-statistics'||action==='manager-report'||action==='analyst-report'||action==='analyst-statistics';
+        const freshOnly=action==='operator-status'||action==='changes'||action==='activity'||action==='promises'||action.startsWith('assignment-')||action.startsWith('logistics')||action==='managed-portfolio'||action==='manager-statistics'||action==='manager-report'||action==='analyst-report'||action==='analyst-statistics';
         if (result.ok && method === "GET" && owner && !freshOnly)
           queue.cache(owner, key, result.data);
         else if (method === "GET" && result.status === 0 && owner && !freshOnly) {

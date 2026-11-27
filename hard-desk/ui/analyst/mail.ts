@@ -115,17 +115,29 @@ export const mail: Section = {
       toast(on ? "Пульт будет запускаться вместе с Windows" : "Автозапуск выключен");
     }));
     const log = (t: string) => { root.querySelector("#m-log")!.textContent = t; };
+    const preview = root.querySelector<HTMLButtonElement>("[data-show]")!;
+    const send = root.querySelector<HTMLButtonElement>("[data-send]")!;
     const run = (display: boolean) => guard(async () => {
-      await save();
-      const book = root.querySelector<HTMLSelectElement>("#m-book")!.value;
-      if (!display && !(await ask("Отправить сейчас?", `Письмо с книгой «${s.books[book]}» уйдёт: ${people.map((p) => p.email).join(", ")}.`, "Отправить"))) return;
-      log("…");
-      const r = await job({ book, display }, log);
-      log(display ? "Черновик открыт в Outlook — проверьте и закройте без отправки." : `Отправлено: ${r.to.join(", ")}`);
-      if (!display) await refresh();
+      if (preview.disabled || send.disabled) return;
+      preview.disabled = send.disabled = true;
+      try {
+        const book = root.querySelector<HTMLSelectElement>("#m-book")!.value;
+        const recipients = people.map(person => person.email).filter(Boolean);
+        if (!recipients.length) throw Error("Укажите получателей письма.");
+        if (!display && !(await ask("Отправить сейчас?", `Получатели книги «${s.books[book]}» — ${recipients.join(", ")}.`, "Отправить"))) return;
+        if (!root.isConnected) return;
+        await save();
+        if (!root.isConnected) return;
+        log("Готовим письмо…");
+        const r = await job({ book, display }, log);
+        log(display ? "Черновик открыт в Outlook." : `Отправлено по адресам ${r.to.join(", ")}`);
+        if (!display && root.isConnected) await refresh();
+      } finally {
+        preview.disabled = send.disabled = false;
+      }
     });
-    root.querySelector("[data-show]")!.addEventListener("click", run(true));
-    root.querySelector("[data-send]")!.addEventListener("click", run(false));
+    preview.addEventListener("click", run(true));
+    send.addEventListener("click", run(false));
 
     new DataTable<any>(root.querySelector("#m-hist")!, {
       id: "analyst-mail-history", exportName: "Рассылка — отправки", key: (h) => h.at + h.book,
