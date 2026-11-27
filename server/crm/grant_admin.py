@@ -296,6 +296,32 @@ def _validate_normalized(conn, principal, actor, normalized, ceiling=None):
         )
         grant["capabilities"] = sorted(capabilities)
         grant["employees"] = sorted(employees)
+        for employee in grant["employees"]:
+            known = conn.execute("SELECT active FROM crm_employees WHERE employee_uuid=?", (employee,)).fetchone()
+            if known is None or not known[0]:
+                raise _error(
+                    "В территории полномочия указан неизвестный или неактивный сотрудник.",
+                    "grant_invalid",
+                    400,
+                )
+
+
+def _keep_last_owner(conn, actor_uid, current, normalized):
+    """Without an owner grant nobody can administer grants through the editor."""
+    if not any(item.role == "owner" for item in current):
+        return
+    if any(item["role"] == "owner" for item in normalized):
+        return
+    others = conn.execute(
+        "SELECT COUNT(*) FROM crm_grants WHERE role='owner' AND revoked_at IS NULL AND actor_uid<>?",
+        (actor_uid,),
+    ).fetchone()[0]
+    if not others:
+        raise _error(
+            "Нельзя отозвать последнее полномочие владельца. Сначала выдайте его другому входу.",
+            "last_owner",
+            409,
+        )
 
 
 def _description(grant):
@@ -422,6 +448,7 @@ def _build(conn, principal, body):
             _authorize_grant(conn, principal, actor, grant.to_dict(), ceiling)
     normalized = _normalize(body["grants"], current, actor["actor_uid"], body["operation_id"])
     _validate_normalized(conn, principal, actor, normalized, ceiling)
+    _keep_last_owner(conn, actor["actor_uid"], current, normalized)
     changes = _diff(current, normalized, access_model)
     warnings = _warnings(normalized, access_model)
     payload = _preview_payload(

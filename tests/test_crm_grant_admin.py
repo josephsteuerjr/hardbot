@@ -468,3 +468,80 @@ def test_apply_takes_actor_lock_before_reading_revision(admin_world, monkeypatch
     monkeypatch.setattr(grants, 'load', load)
     apply_preview(admin_world, checked)
     assert events[:2] == ['begin', 'load']
+
+
+def _owner_login(world, uid):
+    """A model-2 owner: the owner grant is the default, a plain manager grant stays beside it."""
+    with storage.connect() as conn:
+        conn.execute("INSERT INTO crm_actor_links VALUES(?,?,?,?)",
+                     (uid, world["employee"], "fixture-owner", 1))
+        grants.upsert(conn, uid, role="manager", territory="self", capabilities={"note"})
+        grants.upsert(conn, uid, role="owner", territory="all", capabilities=GRANT_ROLE_CAPABILITIES["owner"],
+                      all_contracts=True, is_default=True)
+        grants.set_model(conn, uid, 2)
+    return shared_auth.principal(dict(uid=uid, device_id=uid + 1000, name="Synthetic owner", role="full"))
+
+
+def _step_down_body(world, owner, uid, number):
+    target = next(item for item in grant_admin.list_state(owner)["actors"] if item["actor_uid"] == uid)
+    keep = [editable(item) for item in target["grants"] if item["role"] != "owner"]
+    keep[0]["is_default"] = True
+    return preview(world, target["base_revision"], keep, number, uid, owner)
+
+
+def test_last_owner_grant_cannot_be_revoked_until_another_owner_exists(admin_world):
+    from test_crm_grants import prepare_shared_person
+
+    prepare_shared_person(admin_world)
+    owner = _owner_login(admin_world, 999)
+    assert owner.role == "owner"
+    with pytest.raises(CRMError) as denied:
+        _step_down_body(admin_world, owner, 999, 41)
+    assert denied.value.code == "last_owner" and denied.value.status == 409
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM crm_grants WHERE role='owner' AND revoked_at IS NULL").fetchone()[0] == 1
+        assert grants.model(conn, 999) == 2
+    # Another owner exists: stepping down is allowed and leaves this login a plain manager.
+    _owner_login(admin_world, 998)
+    result = apply_preview(admin_world, _step_down_body(admin_world, owner, 999, 42), owner)
+    assert result["status"] == "applied"
+    assert {item["role"] for item in result["result_grants"]} == {"manager"}
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM crm_grants WHERE role='owner' AND revoked_at IS NULL").fetchone()[0] == 1
+
+
+def test_switching_the_default_grant_audits_the_grant_that_lost_it(admin_world):
+    first = apply_preview(admin_world, preview(admin_world, 0, [
+        grant(role="manager", capabilities=("note",), is_default=True),
+        grant(role="analyst", capabilities=("note",)),
+    ]))
+    current = [editable(item) for item in first["result_grants"]]
+    for item in current:
+        item["is_default"] = item["role"] == "analyst"
+    second = apply_preview(admin_world, preview(admin_world, first["policy_revision"], current, 2))
+    assert sorted(item["is_default"] for item in second["result_grants"]) == [False, True]
+    before = next(item for item in first["result_grants"] if item["role"] == "manager")
+    after = next(item for item in second["result_grants"] if item["grant_id"] == before["grant_id"])
+    assert after["revision"] > before["revision"]
+    with storage.connect(readonly=True) as conn:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT action,before_json,after_json FROM crm_grant_changes WHERE grant_id=?", (before["grant_id"],))]
+    switch = [row for row in rows if row["before_json"] != "{}"
+              and json.loads(row["before_json"])["is_default"]
+              and not json.loads(row["after_json"])["is_default"]]
+    assert switch and all(row["action"] == "grant_updated" for row in switch)
+
+
+def test_unknown_or_inactive_employee_in_explicit_territory_is_rejected_at_preview(admin_world):
+    from uuid import uuid4
+
+    inactive = str(uuid4())
+    with storage.connect() as conn:
+        conn.execute("INSERT INTO crm_employees VALUES(?,?,?,?,0)",
+                     (inactive, inactive, "Former employee", "fixture"))
+    for employee in (str(uuid4()), inactive):
+        with pytest.raises(CRMError) as denied:
+            preview(admin_world, 0, [grant(territory="employees", employees=[employee], is_default=True)])
+        assert denied.value.code == "grant_invalid" and denied.value.status == 400
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM crm_commands").fetchone()[0] == 0

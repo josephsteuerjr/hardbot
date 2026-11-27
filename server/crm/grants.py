@@ -355,10 +355,15 @@ def _upsert(conn, actor_uid, *, role, territory, capabilities, employees=(), gra
         return before
     revision = _revision(conn, actor_uid, expected_revision)
     if is_default:
-        conn.execute(
-            "UPDATE crm_grants SET is_default=0 WHERE actor_uid=? AND revoked_at IS NULL",
-            (actor_uid,),
-        )
+        # The grant that loses the default flag changes as well: it gets the revision and its own audit row.
+        for other in load(conn, actor_uid):
+            if other.grant_id != grant_id and other.is_default:
+                conn.execute(
+                    "UPDATE crm_grants SET is_default=0,revision=?,updated_at=? WHERE grant_id=?",
+                    (revision, at, other.grant_id),
+                )
+                _audit(conn, actor_uid, other.grant_id, revision, "grant_updated", _grant_state(other),
+                       _grant_state(replace(other, is_default=False, revision=revision)), changed_by_uid, at)
     values = (
         grant_id,
         actor_uid,
