@@ -61,7 +61,7 @@ def authorize(conn, principal, *, write=False):
     return principal
 
 
-def _territory_sql(principal, *, managed='mc', manager='dm'):
+def _territory_sql(principal, *, managed='mc'):
     from .store import selected_grant
     grant = selected_grant(principal)
     primary_bounded = principal.role == 'manager' and principal.primary_manager_scope is not None
@@ -69,7 +69,9 @@ def _territory_sql(principal, *, managed='mc', manager='dm'):
         if grant is None or grant.territory == 'all':
             return '', []
         if grant.territory == 'team':
-            return ' AND ' + manager + '.team_id=?', [principal.team_id]
+            # Every caller joins the manager row on the team of the managed contract, so the
+            # condition is stated at the level of the managed alias, which is always in scope.
+            return ' AND ' + managed + '.team_id=?', [principal.team_id]
     if not principal.employee_scope:
         return ' AND 1=0', []
     at = now()
@@ -255,7 +257,7 @@ def _filters(principal, *, search='', employee_uuid='', work='all', unassigned='
         clauses.append(unassigned_clause)
         args.extend(unassigned_args)
     elif str(unassigned)=='1':
-        territory, territory_args = _territory_sql(principal, managed='free', manager='dm')
+        territory, territory_args = _territory_sql(principal, managed='free')
         clauses.append('EXISTS(SELECT 1 FROM crm_managed_contracts free WHERE free.contract_uuid=c.contract_uuid '
             'AND EXISTS(SELECT 1 FROM crm_distribution_managers dm WHERE dm.employee_uuid=? AND dm.team_id=free.team_id AND dm.capability=free.capability) '
             + ('AND free.capability=? ' if work!='all' else '') + territory +

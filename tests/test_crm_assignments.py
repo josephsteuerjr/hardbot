@@ -283,3 +283,25 @@ def test_permission_cursor_changes_and_history_cannot_be_rewritten(crm_world):
             with storage.connect() as c:
                 c.execute('DELETE FROM '+table)
     assert assignments.receipt(m,operation_id=result['operation_id'])==result
+
+
+def test_team_grant_without_primary_area_filters_unassigned_work(crm_world):
+    from crm import grants
+    from crm.roles import GRANT_ROLE_CAPABILITIES
+    from test_crm_grants import namespace
+
+    # A team grant without a primary area used to reference the manager alias outside its subquery.
+    w=allocation_world(crm_world);namespace();base=w['managers'][0]
+    with storage.connect() as conn:
+        grants.upsert(conn,base.actor_uid,role='manager',territory='team',
+                      capabilities=set(GRANT_ROLE_CAPABILITIES['manager']),is_default=True)
+        grants.set_model(conn,base.actor_uid,grants.GRANTS_MODEL)
+        manager=access.from_uid(conn,base.actor_uid,manager_names=[],manager_write=True,common_read=True)
+    assert manager.access_model==2 and manager.primary_manager_scope is None
+    w['managers'][0]=manager
+    assert assignments.portfolio(manager,unassigned='1')['total']==0
+    assert registry.read(manager,view='all',unassigned='1')['total']==0
+    assert assignments.portfolio(manager)['total']==1
+    apply(w,preview(w,'remove',['call','visit'],None))
+    assert assignments.portfolio(manager,unassigned='1')['total']==1
+    assert assignments.portfolio(manager)['total']==1
