@@ -185,7 +185,13 @@ def _legacy_principal(conn, identity):
     all_contracts=legacy_manager
     policy=conn.execute('SELECT * FROM crm_authority_scopes WHERE actor_uid=?',(identity['uid'],)).fetchone()
     if policy and role in {'manager','analyst','observer'}:
-        employees=frozenset(json.loads(policy['employees_json'])) | {result.employee_uuid}
+        if role == 'analyst' and policy['all_contracts']:
+            employees = frozenset(r[0] for r in conn.execute(
+                'SELECT e.employee_uuid FROM crm_employees e JOIN crm_memberships m USING(employee_uuid) '
+                'WHERE e.active=1 AND m.starts_at<=? AND (m.ends_at IS NULL OR m.ends_at>?)',
+                (now(), now())))
+        else:
+            employees=frozenset(json.loads(policy['employees_json'])) | {result.employee_uuid}
         all_contracts=bool(policy['all_contracts']) and role in {'manager','analyst'}
     logistics_caps = set(json.loads(membership['capabilities_json'])) & {'logistics'} if membership and membership['role'] in {'manager', 'owner'} else set()
     access_caps = {'access_manage'} if membership and membership['role'] == 'analyst' and 'access_manage' in json.loads(membership['capabilities_json']) else set()

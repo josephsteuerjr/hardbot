@@ -93,6 +93,21 @@ def test_analyst_global_contract_scope_requires_an_explicit_authority_record(crm
     with storage.connect() as conn:assert len(access.contracts(conn,after,crm_world['contracts'],capability='accounting'))==2
 
 
+def test_registered_analyst_global_employee_scope_is_not_a_frozen_snapshot(crm_world):
+    from crm import access
+    identity = prepare(crm_world, 'analyst')
+    with storage.connect() as conn:
+        conn.execute('INSERT INTO crm_authority_scopes VALUES(?,?,?,?)',
+                     (identity['uid'], canonical([crm_world['stranger'].employee_uuid]), 1, 'a'*64))
+    result = shared_auth.principal(identity)
+    assert crm_world['member'].employee_uuid in result.employee_scope
+    with storage.connect() as conn:
+        assert access.employee(conn, result, crm_world['member'].employee_uuid)['employee_uuid'] == crm_world['member'].employee_uuid
+        conn.execute("UPDATE crm_authority_scopes SET all_contracts=0 WHERE actor_uid=?", (identity['uid'],))
+    narrowed = shared_auth.principal(identity)
+    assert narrowed.employee_scope == frozenset({crm_world['stranger'].employee_uuid})
+
+
 @pytest.mark.parametrize('kind,role,uid', [('employee','employee',101), ('employee','courier',101),
                                           ('analyst','analyst',202), ('analyst-device','analyst',-7)])
 def test_identity_shape_uses_verified_subject_and_device(kind, role, uid):
