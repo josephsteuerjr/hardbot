@@ -3439,6 +3439,9 @@ def set_manager(telegram_id: int, name: str, cities: list[str],
         if role is not None:
             conn.execute("UPDATE managers SET role = ? WHERE telegram_id = ?",
                          (manager_role(role), telegram_id))
+        import accounts
+        accounts.sync_manager_accounts(conn, telegram_id, (name or "").strip(),
+                                       role=manager_role(role) if role is not None else None)
         conn.commit()
     if pushes:
         set_manager_pushes(telegram_id, pushes)
@@ -3462,7 +3465,10 @@ def list_managers() -> list[dict]:
 
 def delete_manager(telegram_id: int) -> None:
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         _reserve_local_uid(conn, telegram_id)
+        import accounts
+        accounts.sync_manager_accounts(conn, telegram_id, "", deleted=True)
         conn.execute("DELETE FROM managers WHERE telegram_id = ?", (telegram_id,))
         # Пульты на компьютерах уходят вместе с ролью: без неё они всё равно
         # получили бы 403, а висящий токен — лишний вход в базе.

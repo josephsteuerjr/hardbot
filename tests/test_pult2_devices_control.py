@@ -267,6 +267,34 @@ def test_role_survives_save_without_role_field():
     assert db.get_manager(SEC)["role"] == "security"
 
 
+def test_manager_edit_and_delete_keep_the_linked_account_consistent():
+    import accounts
+    _seed()
+    username = "sync-manager"
+    with db.connect() as conn:
+        old = conn.execute("SELECT id FROM accounts WHERE username=?", (username,)).fetchone()
+    if old:
+        accounts.delete_account(username, "fixture-cleanup", expected_id=old[0])
+    created = accounts.create_account("Руководитель", username, "chosen123", role="manager", telegram_id=MGR)
+    assert created["ok"]
+    with db.connect() as conn:
+        conn.execute("UPDATE accounts SET status='active' WHERE username=?", (username,))
+        account_id = conn.execute("SELECT id FROM accounts WHERE username=?", (username,)).fetchone()[0]
+    device = {"kind": "phone", "fp": "sync-manager-phone", "label": "Synthetic phone"}
+    assert accounts.login(username, "chosen123", device=device, entrance="public", audience="manager")["action"] == "ok"
+    db.set_manager(MGR, "Исправленный Руководитель", [], [EMP_A], role="full")
+    with db.connect() as conn:
+        row = conn.execute("SELECT employee,role,status FROM accounts WHERE id=?", (account_id,)).fetchone()
+        assert tuple(row) == ("Исправленный Руководитель", "full", "active")
+    assert accounts.login(username, "chosen123", device=device, entrance="public", audience="manager")["action"] == "ok"
+    db.delete_manager(MGR)
+    with db.connect() as conn:
+        assert conn.execute("SELECT status FROM accounts WHERE id=?", (account_id,)).fetchone()[0] == "disabled"
+        assert conn.execute("SELECT status FROM account_devices WHERE account_id=?", (account_id,)).fetchone()[0] == "revoked"
+    assert accounts.login(username, "chosen123", device=device, entrance="public", audience="manager")["action"] == "blocked"
+    accounts.delete_account(username, "fixture-cleanup", expected_id=account_id)
+
+
 # --- активность и контроль -------------------------------------------------------------
 def test_activity_marks_cash_words_and_far():
     _seed()

@@ -1023,6 +1023,23 @@ def separate_staff_account(conn, account, keys):
         return False
 
 
+def sync_manager_accounts(conn, uid, name, *, role=None, deleted=False, by='manager-admin'):
+    for account in conn.execute("SELECT * FROM accounts WHERE telegram_id=? AND role IN ('manager','security','full','analyst')", (uid,)).fetchall():
+        if not deleted:
+            next_role = role if account['role'] in {'manager', 'security', 'full'} else None
+            conn.execute("UPDATE accounts SET employee=?,role=COALESCE(?,role),updated_at=? WHERE id=?",
+                         (name, next_role, _now(), account['id']))
+            continue
+        _revoke_account_tokens(conn, account['id'], f"account:manager-delete:{by}")
+        conn.execute("DELETE FROM account_reset_device_grants WHERE account_id=?", (account['id'],))
+        conn.execute("UPDATE accounts SET status='disabled',approvals='[]',activated_by=NULL,"
+                     "activated_at=NULL,updated_at=? WHERE id=?", (_now(), account['id']))
+        conn.execute("UPDATE account_devices SET status='revoked',revoked_at=? "
+                     "WHERE account_id=? AND status<>'revoked'", (_now(), account['id']))
+        _approval_event(conn, account['id'], None, 0, by, 'account', 'disabled',
+                        detail='Manager record deleted')
+
+
 def _reviewable(conn, acc, uid, manager, team, *, declared=None, privileged=None):
     keys = {db._name_key(acc['employee'])} if acc else set()
     if acc:
