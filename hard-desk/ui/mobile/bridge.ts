@@ -520,19 +520,20 @@ async function workbook(action:string,input:any={}){
   if(resumed&&!entryMatchesGrant(resumed))throw Error('Выгрузка принадлежит другому полномочию.');
   if(resumed)action=resumed.action;
   const scope=current.context?.access_model===2?operationScope()+':':'',intentKey=resumed?.intentKey||'download-intent:'+scope+action+':'+JSON.stringify(input);
-  const prior=action==='read'?null:await vault.get(owner,intentKey);let payload=prior?.input||{...input};
+  const reading=action==='read'||action==='logistics-read';
+  const prior=reading?null:await vault.get(owner,intentKey);let payload=prior?.input||{...input};
   if(resumed&&!prior)throw Error('Исходная выгрузка уже завершена.');
   if(!prior&&action==='table'&&typeof payload.name==='string')payload.name=payload.name.replace(/\.xlsx$/i,'');
-  if(action==='read'){const [file]=await chooseFile('.xlsx,.xlsm,.xlsb,.xls');if(!file)return {ok:false,cancelled:true};payload.file=await upload(file,owner);}
+  if(reading){const [file]=await chooseFile('.xlsx,.xlsm,.xlsb,.xls');if(!file)return {ok:false,cancelled:true};payload.file=await upload(file,owner);}
   if(!prior&&action==='write'&&input.use_template){const [file]=await chooseFile('.xlsx,.xlsm,.xlsb,.xls');if(!file)return {ok:false,cancelled:true};payload.template=await upload(file,owner);}
-  const operation_id=prior?.operation_id||crypto.randomUUID();if(action!=='read'&&!prior)await vault.put(owner,intentKey,{operation_id,input:payload});
-  if(action!=='read')await vault.update(owner,'download-jobs',(jobs:any[]|null)=>{jobs||=[];return jobs.some(j=>j.operation_id===operation_id)?jobs:[...jobs,{operation_id,action,intentKey,completed:false,path:input.snapshot?'Реестр CRM · '+input.snapshot.manifest.period:input.name||'Отчёт CRM',grant_id:requestedGrant,actor_uid:current?.context?.actor_uid,access_model:current?.context?.access_model===2?2:1}];});
+  const operation_id=prior?.operation_id||crypto.randomUUID();if(!reading&&!prior)await vault.put(owner,intentKey,{operation_id,input:payload});
+  if(!reading)await vault.update(owner,'download-jobs',(jobs:any[]|null)=>{jobs||=[];return jobs.some(j=>j.operation_id===operation_id)?jobs:[...jobs,{operation_id,action,intentKey,completed:false,path:input.snapshot?'Реестр CRM · '+input.snapshot.manifest.period:input.name||'Отчёт CRM',grant_id:requestedGrant,actor_uid:current?.context?.actor_uid,access_model:current?.context?.access_model===2?2:1}];});
   try{
   authority(owner);
   const response=await fetch('./workbook',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CRM-CSRF':csrf},body:JSON.stringify({action,input:payload,operation_id,...(requestedGrant!==null?{grant_id:requestedGrant}:{})}),signal:AbortSignal.timeout(180000)});
   await revoke(response.status,owner);
   authority(owner);if(requestedGrant!==grantId())throw Error('Полномочие изменилось. Проверьте исходную выгрузку.');
-  if(action==='read'){const value=await response.json();return {ok:response.ok,status:response.status,data:value,text:value.text};}
+  if(reading){const value=await response.json();return {ok:response.ok,status:response.status,data:value,text:value.text};}
   const report=['manager-report','analyst-report','report-preset','team-visits'].includes(action);
   if([400,409,422].includes(response.status))await vault.put(owner,intentKey,null);
   if(report&&response.status===409){
@@ -547,7 +548,7 @@ async function workbook(action:string,input:any={}){
   if(response.headers.get('X-CRM-Receipt-State')==='pending'){receiptsRequired=true;changesPoll.wake();}
   if(payload.snapshot?.manifest?.export_id){const key=await vault.get(owner,'export-key:'+scope+payload.snapshot.manifest.export_id);if(key)await vault.put(owner,key,null);}
   return {...result,data:{...result.data,path:'Файл скачан',receipt_state:response.headers.get('X-CRM-Receipt-State')}};
-  }catch(error){if(action!=='read')await vault.update(owner,'download-jobs',(jobs:any[])=>jobs.map(j=>j.operation_id===operation_id?{...j,error:'Скачивание не подтверждено. Повторите исходную выгрузку.'}:j));
+  }catch(error){if(!reading)await vault.update(owner,'download-jobs',(jobs:any[])=>jobs.map(j=>j.operation_id===operation_id?{...j,error:'Скачивание не подтверждено. Повторите исходную выгрузку.'}:j));
     if(action==='write'&&current?.owner===owner){receiptsRequired=true;changesPoll.wake();}throw error;}
 }
 async function phoneDocument(input:File){
