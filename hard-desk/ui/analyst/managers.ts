@@ -42,10 +42,17 @@ function edit(root: HTMLElement, m: any, tid: string, devices: any[], link: any 
         ${form.direction ? `<p class="muted" style="font-size:13px">Состав направления сервер считает сам — отмечать людей не нужно.</p>` : `
         <p class="muted" style="font-size:13px;margin:12px 0 6px">Офисы (штат живой):</p>${chipList(officeList, form.offices, "office", (x) => (staff[x] || []).length)}
         <p class="muted" style="font-size:13px;margin:12px 0 6px">И поимённо:</p>${chipList(empList, form.employees, "emp", empCount)}`}</div>
-      <p class="muted">Личный профиль и устройства доступны в разделе «Профили и устройства».</p>
+      <p class="muted">Личный профиль и устройства доступны в разделе «Профили и устройства». Изменение имени или роли синхронно меняет связанный вход; удаление записи отключает его.</p>
       <div class="toolbar" style="margin-top:22px"><button class="btn primary" data-save>Сохранить</button>
         ${m ? '<span class="spacer"></span><button class="btn danger" data-del>Удалить</button>' : ""}</div>`);
     body.querySelector<HTMLInputElement>("#mg-name")!.addEventListener("input", (e) => { form.name = (e.target as HTMLInputElement).value; });
+    body.querySelectorAll<HTMLInputElement>('input[name="mg-role"]').forEach((input) => input.addEventListener("change", () => {
+      if (input.checked) form.role = input.value;
+    }));
+    body.querySelector<HTMLSelectElement>("#mg-dir")!.addEventListener("change", (e) => {
+      form.direction = (e.target as HTMLSelectElement).value;
+      draw();
+    });
     body.querySelectorAll<HTMLButtonElement>("[data-office]").forEach((b) => b.addEventListener("click", () => {
       const x = b.dataset.office!; if (form.offices.has(x)) form.offices.delete(x); else form.offices.add(x); b.setAttribute("aria-pressed", String(form.offices.has(x)));
     }));
