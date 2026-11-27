@@ -36,6 +36,9 @@ def report_work_id(p):
 def remember_authority(conn, principal, work_id, kind):
     value=asdict(principal)
     for key in ('capabilities','employee_scope'):value[key]=sorted(value[key])
+    # A manager identity always carries manager_team, so the primary scope is a frozenset.
+    value['primary_manager_scope']=(None if principal.primary_manager_scope is None
+                                    else sorted(principal.primary_manager_scope))
     if principal.access_model == 1:
         for key in ('grants','access_model','policy_revision','grant_id'):value.pop(key)
     else:
@@ -48,6 +51,8 @@ def remember_authority(conn, principal, work_id, kind):
 def current_authority(conn, raw):
     value=json.loads(raw)
     for key in ('capabilities','employee_scope'):value[key]=frozenset(value[key])
+    if value.get('primary_manager_scope') is not None:
+        value['primary_manager_scope']=frozenset(value['primary_manager_scope'])
     value['grants']=()
     p=access.Principal(**value)
     # Persisting an old authenticated role must never keep a removed manager alive.

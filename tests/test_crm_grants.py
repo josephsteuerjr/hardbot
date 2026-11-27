@@ -565,3 +565,32 @@ def test_primary_manager_scope_caps_migrated_pilot_writes(crm_world, territory):
     alternate = shared_auth.principal(actor, grant_id=other.grant_id)
     assert alternate.role == 'employee'
     assert alternate.capabilities == {'call'}
+
+
+def test_manager_identity_with_primary_team_stores_report_authority_in_both_models(crm_world):
+    import json
+    from crm import manager_reports
+
+    namespace()
+    member = crm_world['member']
+    # A working primary sends manager_team=None when it has no team for this manager.
+    actor = dict(identity(crm_world, 'manager'), account_bound=True, manager_team=None)
+    with storage.connect() as conn:
+        conn.execute("UPDATE crm_memberships SET role='manager',capabilities_json=? WHERE employee_uuid=?",
+                     (canonical(sorted(ROLE_CAPABILITIES['manager'])), member.employee_uuid))
+    legacy = shared_auth.principal(actor)
+    assert legacy.access_model == 1 and legacy.primary_manager_scope == {member.employee_uuid}
+    manager_reports.capture(legacy)
+    with storage.connect() as conn:
+        grant = grants.upsert(conn, member.actor_uid, role='manager', territory='team',
+                              capabilities={'analytics', 'note'}, is_default=True)
+        grants.set_model(conn, member.actor_uid, 2)
+    current = shared_auth.principal(actor)
+    assert current.access_model == 2 and current.grant_id == grant.grant_id
+    manager_reports.capture(current)
+    with storage.connect(readonly=True) as conn:
+        rows = conn.execute("SELECT authority_json FROM crm_background_authorities WHERE actor_uid=?",
+                            (member.actor_uid,)).fetchall()
+    assert len(rows) == 2
+    for row in rows:
+        assert json.loads(row[0])['primary_manager_scope'] == [member.employee_uuid]

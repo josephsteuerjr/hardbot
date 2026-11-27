@@ -36,8 +36,11 @@ def rollback_schema_9(expected=None):
             grant_activations=conn.execute("SELECT COUNT(*) FROM crm_grant_changes WHERE action IN "
                 "('access_model_activated','access_model_changed')").fetchone()[0],
             new_credentials=conn.execute("SELECT COUNT(*) FROM crm_background_credentials WHERE left(sealed,1)='{'").fetchone()[0],
+            # The schema-9 API builds its Principal from this JSON and rejects the newer keys.
             new_authorities=conn.execute("SELECT COUNT(*) FROM crm_background_authorities WHERE "
-                "jsonb_exists_any(authority_json::jsonb,ARRAY['grants','access_model','grant_id','policy_revision'])").fetchone()[0],
+                "jsonb_exists_any(authority_json::jsonb,ARRAY['grants','access_model','grant_id','policy_revision',"
+                "'account_bound','registered_manager','primary_manager_scope','primary_team_verified',"
+                "'recover_legacy_receipt'])").fetchone()[0],
         )
         proof = digest([meta, blockers])
         if expected is not None:

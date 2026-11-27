@@ -252,3 +252,28 @@ def test_baseline_status_visible_only_when_current_value_has_legacy_sync_provena
     assert not previous_statuses(baseline, fields, provenance, {'sync': sync}, 'other')
     assert not previous_statuses(baseline, fields, provenance, {'sync': {**sync, 'kind': 'call'}}, 'cid')
     assert not previous_statuses(baseline, {key:'Оплачено'}, provenance, {'sync': sync}, 'cid')
+
+
+def test_manager_bound_by_primary_team_captures_reports_and_starts_bulk_jobs(crm_world,monkeypatch):
+    # Since d078d0e every manager identity carries manager_team, so the principal has a frozenset
+    # primary_manager_scope. Storing it as background authority used to raise TypeError (HTTP 400).
+    w=allocation_world(crm_world)
+    primary_team=frozenset({w['employee'],w['target']})
+    p=replace(w['managers'][0],employee_scope=primary_team,primary_manager_scope=primary_team,
+              primary_team_verified=True)
+    w['managers'][0]=p
+    monkeypatch.setattr(assignments,'MAX_SLOTS',1)
+    assert len(manager_reports.read(p)['snapshots'])==1
+    result,_=apply(w,preview(w))
+    assert result['status']=='job_started'
+    with storage.connect(readonly=True) as conn:
+        for work_id in (manager_reports.report_work_id(p),'assignment:'+result['job_id']):
+            raw=conn.execute('SELECT authority_json FROM crm_background_authorities WHERE work_id=?',(work_id,)).fetchone()[0]
+            assert json.loads(raw)['primary_manager_scope']==sorted(primary_team)
+            restored=manager_reports.current_authority(conn,raw)
+            assert restored.primary_manager_scope==p.primary_manager_scope and restored.primary_team_verified
+    # One pack is applied per pass from the restored authority.
+    for _ in range(3):
+        assert manager_reports.tick({(p.actor_uid,p.grant_id):p})['blocked']==0
+        if assignments.job(p,job_id=result['job_id'])['state']!='running':break
+    assert assignments.job(p,job_id=result['job_id'])['state']=='completed'
