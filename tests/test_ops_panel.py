@@ -244,3 +244,19 @@ def test_panel_refuses_work_when_the_agent_is_silent(monkeypatch):
     status, body = _call("POST", "/ops/run.json", headers=engineer,
                          json_body={"action": "doctor", "params": {"unit": "core"}})
     assert status == 409 and "помощник" in body["error"]
+
+
+def test_operation_id_replays_the_same_request_without_a_duplicate(monkeypatch,tmp_path):
+    import ops_requests as ops
+    _fresh(monkeypatch)
+    monkeypatch.setattr(ops,'ops_dir',lambda:tmp_path)
+    monkeypatch.setattr(ops,'agent_alive',lambda:{'alive':True,'reason':''})
+    headers=_device('operator','fp-pult')
+    body={'action':'doctor','params':{'unit':'core'},'operation_id':'synthetic-operation-1'}
+    status,first=_call('POST','/ops/run.json',headers=headers,json_body=body)
+    assert status==200 and first['id']=='synthetic-operation-1'
+    status,second=_call('POST','/ops/run.json',headers=headers,json_body=body)
+    assert status==200 and second['id']==first['id']
+    assert len(list((tmp_path/'requests').glob('*.json')))==1
+    status,conflict=_call('POST','/ops/run.json',headers=headers,json_body={**body,'action':'restart'})
+    assert status==400 and len(list((tmp_path/'requests').glob('*.json')))==1

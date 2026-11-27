@@ -83,7 +83,7 @@ async def run(request: web.Request, device: dict) -> web.Response:
             {"error": f"помощник на хосте не отвечает: {alive['reason']}"}, status=409)
     try:
         request_id = ops.submit(str(body.get("action") or ""),
-                                body.get("params") or {}, who=_who(device))
+                                body.get("params") or {}, who=_who(device),operation_id=body.get('operation_id'))
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
     db.audit_access(0, "ops_request", request_id,

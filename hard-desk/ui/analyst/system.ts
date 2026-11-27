@@ -130,7 +130,12 @@ export const maint: Section = {
         }
         const c = CONFIRM[action];
         if (c && !(await ask(c[0], `«${unit}»: ${c[1]}`, "Выполнить", true))) return;
-        const r = await adm("POST", "/ops/run.json", { action, params });
+        const operationKey=`ops:${action}:${unit}:${params.backup||''}`;
+        let pending:Record<string,string>={};
+        try{pending=JSON.parse(localStorage.getItem('crm:ops-pending')||'{}');}catch{pending={};}
+        const operation_id=pending[operationKey]||crypto.randomUUID();
+        pending[operationKey]=operation_id;localStorage.setItem('crm:ops-pending',JSON.stringify(pending));
+        const r = await adm("POST", "/ops/run.json", { action, params, operation_id });
         const log = root.querySelector("#o-log")!;
         const title = `${OPS_TITLE[action] || action} · ${unit}`;
         log.textContent = title + ": отправлена…";
@@ -139,7 +144,10 @@ export const maint: Section = {
           await new Promise((res) => setTimeout(res, 2000));
           if (!root.isConnected) return;
           const x = await adm("GET", `/ops/result.json?id=${encodeURIComponent(id)}`);
-          if (x.done) { log.textContent = `${title} — ${x.exit === 0 ? "готово" : "код возврата " + x.exit}\n\n${x.output || "(без вывода)"}`; break; }
+          if (x.done) {
+            delete pending[operationKey];localStorage.setItem('crm:ops-pending',JSON.stringify(pending));
+            log.textContent = `${title} — ${x.exit === 0 ? "готово" : "код возврата " + x.exit}\n\n${x.output || "(без вывода)"}`; break;
+          }
         }
       })));
       void (async () => {

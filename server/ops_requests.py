@@ -94,10 +94,19 @@ def validate(action: str, params: dict | None) -> dict:
     return clean
 
 
-def submit(action: str, params: dict | None = None, *, who: str = "") -> str:
+def submit(action: str, params: dict | None = None, *, who: str = "", operation_id: str | None = None) -> str:
     """Положить заявку и вернуть её идентификатор."""
     clean = validate(action, params)
-    request_id = secrets.token_urlsafe(12)
+    if operation_id is not None and not re.fullmatch(r'[A-Za-z0-9_-]{8,64}',operation_id):
+        raise ValueError('некорректный operation_id')
+    request_id = operation_id or secrets.token_urlsafe(12)
+    requests = ops_dir() / "requests"
+    previous = requests / f"{request_id}.json"
+    if previous.is_file():
+        old=json.loads(previous.read_text(encoding='utf-8'))
+        if old.get('action')!=action or old.get('params')!=clean:
+            raise ValueError('operation_id уже использован с другими параметрами')
+        return request_id
     payload = {
         "schema": "hard.ops.request.v1",
         "id": request_id,
@@ -106,7 +115,6 @@ def submit(action: str, params: dict | None = None, *, who: str = "") -> str:
         "who": str(who or "")[:80],
         "created_at": _now(),
     }
-    requests = ops_dir() / "requests"
     requests.mkdir(parents=True, exist_ok=True)
     tmp = requests / f".{request_id}.part"
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
