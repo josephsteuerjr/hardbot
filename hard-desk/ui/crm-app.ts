@@ -626,7 +626,8 @@ async function boot(openWork=false) {
   const mobileTarget=crm.initialSection?.();if(mobileTarget)section=mobileTarget;
   const initialWindowsEntry = crm.platform !== 'mobile' && !workspaceHost && section === 'portfolio' &&
     state.connection.mode === 'remote';
-  if (context && (openWork || initialWindowsEntry))
+  if (context && openWork) section = workSection(context.role);
+  else if (context && initialWindowsEntry)
     section = context.role === 'manager' && workspaceHasModule('activity') ? 'activity' : workSection(context.role);
   document.body.classList.toggle('crm-analyst',context?.role==='analyst');
   if(context?.role==='analyst')analystIdentity=state.owner;
@@ -1803,45 +1804,53 @@ async function script(host:HTMLElement=document.getElementById('view')!) {
   });
   bind("script-edit", () => scriptEditor(data,()=>script(host)));
 }
-function scriptEditor(data: any,refresh:()=>Promise<void>=()=>script()) {
+async function scriptEditor(data: any,refresh:()=>Promise<void>=()=>script()) {
   const dialog = $<HTMLDialogElement>("dialog");
-  const content = data.draft ||
+  const draftKey=`script-editor:${data.revision}`;
+  const local=await crm.draft(draftKey);
+  const content = local?.data || data.draft ||
     data.script || { title: "", steps: [{ title: "", text: "" }] };
   dialog.innerHTML = `<form id="script-form"><h2>Черновик скрипта</h2><div class="field"><label>Название</label><input id="script-title" maxlength="100" value="${esc(content.title)}"></div><div id="script-steps">${content.steps.map((s: any) => stepEditor(s)).join("")}</div>${button("script-add", "Добавить шаг")}<div class="error" id="script-error"></div><div class="actions">${button("script-close", "Закрыть")}<button class="primary" type="submit">Сохранить черновик</button></div></form>`;
+  let saving=false;
+  const currentContent=()=>({
+    title: $<HTMLInputElement>("script-title").value,
+    steps: Array.from(dialog.querySelectorAll("[data-script-step]")).map(el=>({
+      title:(el.querySelector("input") as HTMLInputElement).value,
+      text:(el.querySelector("textarea") as HTMLTextAreaElement).value,
+    })),
+  });
+  const close=async()=>{
+    if(saving)return;
+    await crm.draft(draftKey,currentContent());
+    dialog.close();
+  };
   $("script-add").onclick = (e) => {
     e.preventDefault();
     if (dialog.querySelectorAll("[data-script-step]").length < 12)
-      $("script-steps").insertAdjacentHTML(
-        "beforeend",
-        stepEditor({ title: "", text: "" }),
-      );
+      $("script-steps").insertAdjacentHTML("beforeend",stepEditor({ title: "", text: "" }));
   };
-  $("script-close").onclick = (e) => {
-    e.preventDefault();
-    dialog.close();
-  };
+  $("script-close").onclick = (e) => {e.preventDefault();void close();};
+  dialog.oncancel = (e) => {e.preventDefault();void close();};
   $("script-form").onsubmit = async (e) => {
     e.preventDefault();
+    if(saving)return;
+    saving=true;
+    const submit=dialog.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    submit.disabled=true;
     try {
-      const content = {
-        title: $<HTMLInputElement>("script-title").value,
-        steps: Array.from(dialog.querySelectorAll("[data-script-step]")).map(
-          (el) => ({
-            title: (el.querySelector("input") as HTMLInputElement).value,
-            text: (el.querySelector("textarea") as HTMLTextAreaElement).value,
-          }),
-        ),
-      };
       await request("POST", "script", {
         operation_id: crypto.randomUUID(),
         action: "save",
         base_revision: data.revision,
-        content,
+        content: currentContent(),
       });
+      await crm.draft(draftKey,null);
       dialog.close();
       await refresh();
     } catch (error) {
       $("script-error").textContent = (error as Error).message;
+      saving=false;
+      submit.disabled=false;
     }
   };
   dialog.showModal();
@@ -2105,6 +2114,7 @@ async function connection(host:HTMLElement=document.getElementById('view')!) {
     telemetry("login_ok", "shell");
     section = "portfolio";
     await boot();
+    await go('portfolio');
   });
   bind("remote-connect", async () => {
     const r = await crm.connect({
@@ -2119,6 +2129,7 @@ async function connection(host:HTMLElement=document.getElementById('view')!) {
     telemetry("login_ok", "shell");
     section = "portfolio";
     await boot();
+    await go('portfolio');
   });
   if(!state.testingAllowed)$('view').querySelector('.connection-testing')?.remove();
 }
@@ -2148,7 +2159,7 @@ crm.onChange?.(event=>{
     closeCardPanel();
     renderGeneration++;activePerson='';cardSyncGeneration++;card=null;context=null;
     $<HTMLDialogElement>('dialog').close();
-    void boot().catch(reportError);
+    void boot(true).catch(reportError);
   }else if(event.type==='live'){
     const environment=context?.distribution?.environment==='isolated'?'Изолированный стенд · ':state?.connection?.mode==='synthetic'?'Синтетические данные · ':'';
     const text=environment+(event.connected

@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld("crm", {
   },
   api: (method: string, action: string, body?: unknown, query?: unknown) =>
     ipcRenderer.invoke("crm:api", method, action, body, query),
-  command: (body: unknown) => ipcRenderer.invoke("crm:command", body),
+  command: (body: unknown, expectedOwner?: string) => ipcRenderer.invoke("crm:command", body, expectedOwner),
   registryEdit: (body: unknown,expectedOwner?:string) => ipcRenderer.invoke("crm:registry-edit", body, expectedOwner),
   diagnostics: (repair=false) => ipcRenderer.invoke('crm:diagnostics', repair),
   diagnosticsReport: () => ipcRenderer.invoke('crm:diagnostics-report'),
@@ -35,8 +35,8 @@ contextBridge.exposeInMainWorld("crm", {
   connect: (input: unknown) => ipcRenderer.invoke("crm:connect", input),
   workbook: (action: string, input?: unknown) =>
     ipcRenderer.invoke("crm:workbook", action, input),
-  document: (contract: string, id?: string) =>
-    ipcRenderer.invoke("crm:document", contract, id),
+  document: (contract: string, id?: string, expectedOwner?: string) =>
+    ipcRenderer.invoke("crm:document", contract, id, expectedOwner),
   admin:(action:string,args:unknown[],expectedOwner:string)=>ipcRenderer.invoke('crm:admin',action,args,expectedOwner),
   win: (action: string) => ipcRenderer.send("crm:win", action),
 });

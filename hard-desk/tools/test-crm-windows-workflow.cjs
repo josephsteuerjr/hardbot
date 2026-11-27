@@ -39,7 +39,7 @@ async function run(){
     const role=async name=>{
       await click('[data-section=connection]');await until(()=>exists('.connection-testing'),'connection');
       await click('.connection-testing summary');await fill('#demo-role',name);await click('#demo-connect');
-      await until(async()=> (await js('window.crm.state()')).context?.role===name && await exists('[data-person]'),'role '+name);
+      await until(async()=> (await js('window.crm.state()')).context?.role===name && await exists('[data-person]'),'role '+name).catch(async()=>{throw Error('Role '+name+' did not render\nSTATE '+JSON.stringify(await js('window.crm.state()'))+'\nBODY '+await js('document.body.innerText'));});
       return (await js('window.crm.state()')).context;
     };
     const section=async(name,selector)=>{
@@ -59,10 +59,20 @@ async function run(){
     await screenshot('01-entry');
     const manager=await role('manager');
     const employee=manager.staff.find(person=>person.name==='Тестовый сотрудник');assert(employee);
+    const ownerMismatch=await js('window.crm.command({operation_id:"qa-owner-mismatch",kind:"note",contract_ids:[],payload:{text:"forged"}},"forged-owner")');
+    assert.equal(ownerMismatch.ok,false,'A stale form owner must stop command submission');
+    const documentMismatch=await js('window.crm.document("contract",undefined,"forged-owner")');
+    assert.equal(documentMismatch.ok,false,'A stale form owner must stop document submission');
+    assert.equal(await js('window.crm.queue().then(q=>q.data.entries.some(e=>e.body.operation_id==="qa-owner-mismatch"))'),false);
     await section('script','#script-edit');await click('#script-edit');await until(()=>exists('#script-form'),'script editor');
     await fill('#script-title','Порядок разговора');
     await fill('[data-script-step] input','Проверить собеседника');
     await fill('[data-script-step] textarea','QA script published by manager');
+    await js('document.querySelector("#dialog").dispatchEvent(new Event("cancel",{cancelable:true}))');
+    await until(()=>js('!document.querySelector("#dialog").open'),'script draft closed');
+    await click('#script-edit');await until(()=>exists('#script-form'),'script draft restored');
+    assert.equal(await js('document.querySelector("#script-title").value'),'Порядок разговора');
+    assert.equal(await js('document.querySelector("[data-script-step] textarea").value'),'QA script published by manager');
     await js('document.querySelector("#script-form").requestSubmit()');
     await until(()=>js('!document.querySelector("#dialog").open'),'saved script');
     await click('#script-publish');await until(async()=> (await api('script')).script?.title==='Порядок разговора','published script');

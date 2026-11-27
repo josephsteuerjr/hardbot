@@ -654,9 +654,8 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
         context: currentContext,
       },
     });
-    if (previousOwner && (preferOwner && previousOwner !== owner || fromChanges &&
-        (previousOwner !== owner || JSON.stringify([priorContext?.policy_revision,priorContext?.staff,priorContext?.active_workspace]) !==
-         JSON.stringify([next.policy_revision,next.staff,next.active_workspace])))) notifyChanged('identity');
+    if (previousOwner !== owner || !priorContext || JSON.stringify([priorContext?.policy_revision,priorContext?.staff,priorContext?.active_workspace]) !==
+         JSON.stringify([next.policy_revision,next.staff,next.active_workspace])) notifyChanged('identity');
     if(fromChanges&&previousOwner===owner)return result;
     const identifiedOwner = owner;
     clock = null;
@@ -815,44 +814,6 @@ app
       return new Response(readFileSync(path), { headers: { "content-type": mime[extname(path).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache" } });
     });
     diagnostic('launcher','launcher_ready',true);
-    try{await backendStart();diagnostic('helper','helper_ready',true);}catch{backend?.kill();diagnostic('helper','helper_unavailable',false);}
-    if(quitting)return;
-    if(STABLE_CRM&&product.id==='hard'&&!isolatedProfile&&!config()&&!readSettings().crmExplicitEntry){
-      try{adoptSoftAccount();}
-      catch(error){connectionNotice=(error as Error).message;}
-    }
-    const savedAccount=accountState();
-    if(STABLE_CRM&&!isolatedProfile&&!config()&&savedAccount.available&&!savedAccount.pending){
-      const fingerprint=savedAccountFingerprint();
-      try {
-        await pilotCredential(undefined,true,'crm',undefined,undefined,true);
-        checkingSavedWorkspace = false;
-        writeSettings({crmConnection:{mode:'remote',server:pilotBase(),source:'crm',auth:'existing-login'}});
-      } catch(error) {
-        if(!requireFreshAccountLogin(fingerprint,Number((error as any)?.status)))
-          connectionNotice='Сервер CRM недоступен. Повторите подключение, когда появится сеть.';
-      }
-    }
-    if(quitting)return;
-    // A stable in-place upgrade uses only this product's previously approved
-    // sign-in. Separate CRM installations and explicit logouts keep the entry form.
-    if (STABLE_CRM && !isolatedProfile && !config() && !readSettings().crmExplicitEntry &&
-        !existsSync(join(data,'crm-shared-session.bin')) && !existsSync(join(data,'crm-account.bin'))) {
-      const logins=existingLogins();
-      const candidates:EntrySource[]=product.id==='hard'?['hard','soft']:[product.id as EntrySource];
-      const source=candidates.find(id=>logins.some(login=>login.source===id&&login.available));
-      if (source) {
-        try {
-          await pilotCredential(undefined,true,source,undefined,undefined,true);
-          checkingSavedWorkspace = false;
-          writeSettings({crmConnection:{mode:'remote',server:pilotBase(),source,auth:'existing-login',
-            role:source==='analyst'||source==='manager'?source:'employee'}});
-        } catch { connectionNotice='Сохранённый вход не подтверждён. Проверьте подключение или войдите в CRM.'; }
-      }
-    }
-    if(quitting)return;
-    await identify();
-    if(quitting)return;
     win = new BrowserWindow({
       width: 1320,
       height: 880,
@@ -971,9 +932,10 @@ app
       void queue.flush(authority, send, () => owner, () => currentContext);
       return {ok:true, queued:true, operation_id:body.operation_id};
     });
-    safeHandler("crm:command", async (body: any) => {
+    safeHandler("crm:command", async (body: any, expectedOwner?: string) => {
       if (!owner || !currentContext)
         throw new Error("Сначала подтвердите вход в CRM.");
+      if(expectedOwner!==undefined && owner!==expectedOwner)throw new Error('Личность операции изменилась. Исходный ввод сохранён.');
       const authority = owner;
       const previous = queue
         .queueState(owner)
@@ -1327,7 +1289,8 @@ app
     });
     safeHandler(
       "crm:document",
-      async (contract: string, documentId?: string) => {
+      async (contract: string, documentId?: string, expectedOwner?: string) => {
+        if(expectedOwner!==undefined && owner!==expectedOwner)throw new Error('Личность документа изменилась. Исходный файл сохранён.');
         if (documentId) {
           let bytes: Buffer, filename: string;
           if (demo()) {
@@ -1483,6 +1446,44 @@ app
     startupWindow.on('focus',()=>live.wake());
     windowPrepared = true;
     if (!tray || showWhenReady)showWindow();
+    try{await backendStart();diagnostic('helper','helper_ready',true);}catch{backend?.kill();diagnostic('helper','helper_unavailable',false);}
+    if(quitting)return;
+    if(STABLE_CRM&&product.id==='hard'&&!isolatedProfile&&!config()&&!readSettings().crmExplicitEntry){
+      try{adoptSoftAccount();}
+      catch(error){connectionNotice=(error as Error).message;}
+    }
+    const savedAccount=accountState();
+    if(STABLE_CRM&&!isolatedProfile&&!config()&&savedAccount.available&&!savedAccount.pending){
+      const fingerprint=savedAccountFingerprint();
+      try {
+        await pilotCredential(undefined,true,'crm',undefined,undefined,true);
+        checkingSavedWorkspace = false;
+        writeSettings({crmConnection:{mode:'remote',server:pilotBase(),source:'crm',auth:'existing-login'}});
+      } catch(error) {
+        if(!requireFreshAccountLogin(fingerprint,Number((error as any)?.status)))
+          connectionNotice='Сервер CRM недоступен. Повторите подключение, когда появится сеть.';
+      }
+    }
+    if(quitting)return;
+    // A stable in-place upgrade uses only this product's previously approved
+    // sign-in. Separate CRM installations and explicit logouts keep the entry form.
+    if (STABLE_CRM && !isolatedProfile && !config() && !readSettings().crmExplicitEntry &&
+        !existsSync(join(data,'crm-shared-session.bin')) && !existsSync(join(data,'crm-account.bin'))) {
+      const logins=existingLogins();
+      const candidates:EntrySource[]=product.id==='hard'?['hard','soft']:[product.id as EntrySource];
+      const source=candidates.find(id=>logins.some(login=>login.source===id&&login.available));
+      if (source) {
+        try {
+          await pilotCredential(undefined,true,source,undefined,undefined,true);
+          checkingSavedWorkspace = false;
+          writeSettings({crmConnection:{mode:'remote',server:pilotBase(),source,auth:'existing-login',
+            role:source==='analyst'||source==='manager'?source:'employee'}});
+        } catch { connectionNotice='Сохранённый вход не подтверждён. Проверьте подключение или войдите в CRM.'; }
+      }
+    }
+    if(quitting)return;
+    await identify();
+    if(quitting)return;
     startupWindow.on('blur',()=>activeTime.stop());startupWindow.on('hide',()=>activeTime.stop());
     startupWindow.on('minimize',()=>activeTime.stop());startupWindow.on('close',()=>activeTime.stop());
     powerMonitor.on('lock-screen',()=>{screenLocked=true;activeTime.stop();live.wake();});
