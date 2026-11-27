@@ -23,6 +23,16 @@ def replace_functions(before,after,names,anchor=None):
     result=''.join(lines);compile(result,'prepared-primary','exec');return result
 
 
+def route_handlers(text):
+    result={}
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node,ast.Call) or not isinstance(node.func,ast.Attribute) or not node.func.attr.startswith('add_'):
+            continue
+        if len(node.args)<2 or not isinstance(node.args[0],ast.Constant):continue
+        result[(node.func.attr[4:],node.args[0].value)]=ast.unparse(node.args[1])
+    return result
+
+
 def build(baseline,output):
     baseline=Path(baseline).resolve();output=Path(output).resolve()
     if output.exists():raise ValueError('Use a new output directory; no existing package is overwritten')
@@ -43,12 +53,16 @@ def build(baseline,output):
             if result.count(marker)!=1:raise ValueError('Primary route anchor changed; review the new baseline')
             routes=[("get",'/api/manager/team','_manager_team'),('post','/api/manager/team/device-revoke','_manager_team'),
                     ('get','/api/manager/call-script','_manager_call_script'),('post','/api/manager/call-script','_manager_call_script'),('get','/api/call-script','_call_script')]
+            existing=route_handlers(result);missing=[]
             for method,route,handler in routes:
-                if route in before:raise ValueError('Primary already has a target route; reconcile instead of adding a duplicate')
-            result=result.replace(marker,marker+''.join(f'    app.router.add_{method}({route!r},{handler})\n' for method,route,handler in routes))
+                current=existing.get((method,route))
+                if current is not None and current!=handler:raise ValueError(f'Primary route {method} {route} uses {current}; reconcile it explicitly')
+                if current is None:missing.append((method,route,handler))
+            result=result.replace(marker,marker+''.join(f'    app.router.add_{method}({route!r},{handler})\n' for method,route,handler in missing))
             app_marker='    app.on_response_prepare.append(_security_headers)\n'
             if result.count(app_marker)!=1:raise ValueError('Primary middleware anchor changed')
-            result=result.replace(app_marker,app_marker+'    from crm.release_gate import install as install_release_gate\n    install_release_gate(app)\n')
+            if 'install_release_gate(app)' not in result:
+                result=result.replace(app_marker,app_marker+'    from crm.release_gate import install as install_release_gate\n    install_release_gate(app)\n')
         # Every other top-level function remains structurally identical.
         old=functions(before);new=functions(result)
         for key in old.keys()-set(names)-({'build_app'} if name=='web.py' else set()):
@@ -100,23 +114,30 @@ def build_registration(baseline,output):
         if name=='web.py':
             marker='    app.router.add_post("/api/account/register", _account_register)\n'
             route='/api/account/crm-registration'
-            if result.count(marker)!=1 or route in before:
+            if result.count(marker)!=1:
                 raise ValueError('Primary registration routes changed; reconcile the new baseline')
+            existing=route_handlers(result)
+            missing=[]
+            for method in ('get','post'):
+                current=existing.get((method,route))
+                if current is not None and current!='_crm_account_registration':
+                    raise ValueError(f'Primary route {method} {route} uses {current}; reconcile it explicitly')
+                if current is None:missing.append(method)
             result=result.replace(marker,marker+''.join(
-                f'    app.router.add_{method}({route!r},_crm_account_registration)\n' for method in ('get','post')))
+                f'    app.router.add_{method}({route!r},_crm_account_registration)\n' for method in missing))
         if name=='db.py':
             marker='        accounts.init_schema(conn)\n'
-            if result.count(marker)!=1 or 'crm_registration.init_schema' in result:
+            if result.count(marker)!=1:
                 raise ValueError('Primary account schema anchor changed; reconcile the new baseline')
-            result=result.replace(marker,marker+'        import crm_registration\n        crm_registration.init_schema(conn)\n')
+            if 'crm_registration.init_schema' not in result:
+                result=result.replace(marker,marker+'        import crm_registration\n        crm_registration.init_schema(conn)\n')
         compile(result,name,'exec')
         built[name]=result.encode()
         manifest[name]={'before_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'functions':names}
     name='crm_registration.py'
-    if (baseline/name).exists():
-        raise ValueError('Primary registration module already exists; reconcile the new baseline')
+    previous=baseline/name
     built[name]=(SOURCE/name).read_bytes()
-    manifest[name]={'before_sha256':None,'module':True}
+    manifest[name]={'before_sha256':hashlib.sha256(previous.read_bytes()).hexdigest() if previous.exists() else None,'module':True}
     return write_package(output,built,manifest)
 
 

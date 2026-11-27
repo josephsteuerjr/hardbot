@@ -1,11 +1,35 @@
 import asyncio
 import json
+from pathlib import Path
+import shutil
 import pytest
 from crm import runtime,shared_auth,storage,assignments,primary_fence
 from crm.contract import CRMError
 from test_crm_core import crm_world
 from test_crm_primary_fence import setup
 from test_crm_assignments import apply,preview
+
+
+def test_primary_package_reconciles_existing_crm_routes_and_modules(tmp_path):
+    from tools import crm_primary_package
+    baseline=tmp_path/'baseline'
+    for name in ('db.py','accounts.py','team_work.py','web.py','call_scripts.py','crm_registration.py',
+                 'staff_roster.py','crm_identity.py','account_access.py'):
+        target=baseline/name;target.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(Path(crm_primary_package.SOURCE)/name,target)
+    result=crm_primary_package.build(baseline,tmp_path/'ordinary')
+    prepared=(tmp_path/'ordinary/web.py').read_text(encoding='utf-8')
+    routes=crm_primary_package.route_handlers(prepared)
+    for method,route in (('get','/api/manager/team'),('post','/api/manager/team/device-revoke'),
+                         ('get','/api/manager/call-script'),('post','/api/manager/call-script'),('get','/api/call-script')):
+        assert (method,route) in routes
+    assert prepared.count('install_release_gate(app)')==1
+    assert result['web.py']['before_sha256']
+    registration=crm_primary_package.build_registration(baseline,tmp_path/'registration')
+    prepared=(tmp_path/'registration/web.py').read_text(encoding='utf-8')
+    assert prepared.count("add_get('/api/account/crm-registration'")==1
+    assert prepared.count("add_post('/api/account/crm-registration'")==1
+    assert registration['crm_registration.py']['before_sha256']==registration['crm_registration.py']['after_sha256']
 
 
 def test_restart_finishes_job_but_live_revocation_stops_each_pack(crm_world,monkeypatch):
