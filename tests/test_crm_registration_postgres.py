@@ -6,8 +6,10 @@ from uuid import uuid4
 
 import pytest
 
+import accounts
 import crm_registration
 import db
+import staff_roster
 from crm import assignments as distribution, grant_admin, grants, postgres_schema, shared_auth, storage, work_portfolio
 from crm.access import Principal
 from crm.contract import identifier, now, CRMError
@@ -134,3 +136,40 @@ def test_approved_registration_opens_its_canonical_identity_and_requested_city(w
     assert work_portfolio.read(worker,work='visit')['total_contracts']==1
     with storage.Postgres(exchange) as conn:
         assert not conn.execute("SELECT has_table_privilege(current_user,'public.crm_actor_links','UPDATE')").fetchone()[0]
+
+    with db.connect() as primary:
+        primary.execute("UPDATE clients SET responsible_soft='Own Employee' WHERE contract_id='CRM-REG-001'")
+    worker=shared_auth.principal(dict(uid=employee['uid'],role='employee'))
+    assert {'call','visit'} <= worker.capabilities
+
+    with db.connect() as primary:
+        primary.execute("UPDATE managers SET direction='uz',cities=?,office_cities=? WHERE telegram_id=?",
+                        (json.dumps(['Узбекистан']),json.dumps(['Самарканд']),manager['uid']))
+        primary.execute("UPDATE staff_roster SET manager_uid=? WHERE employee_id=?",(manager['uid'],ids['Foreign Employee']))
+    supervisor=shared_auth.principal(dict(uid=manager['uid'],role='manager'))
+    assert outside in supervisor.employee_scope
+
+    items=[dict(employee='Foreign Employee',office='Самарканд',offices=['Самарканд'],products=['hard'],
+                product_names={},direction='uz',manager_uid=manager['uid'],active=True)]
+    checked=staff_roster.preview(items)
+    assert staff_roster.apply(items,checked['sha256'],by='synthetic-registration')['ok']
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute("SELECT manager_uid FROM crm_registry.staff_roster WHERE employee_id=?",(ids['Foreign Employee'],)).fetchone()[0]==manager['uid']
+
+    with db.connect() as primary:
+        account_id=primary.execute("SELECT id FROM accounts WHERE username='crm-assigned'").fetchone()[0]
+    assert accounts.delete_account('crm-assigned','synthetic-admin',expected_id=account_id)['ok']
+    with storage.connect(readonly=True) as conn:
+        assert not conn.execute('SELECT active FROM crm_actor_links WHERE actor_uid=?',(employee['uid'],)).fetchone()[0]
+        assert conn.execute('SELECT ends_at FROM crm_memberships WHERE employee_uuid=?',(worker.employee_uuid,)).fetchone()[0]
+    invite=crm_registration.issue_employee_code('Own Employee')
+    status,registered=http('POST',REGISTRATION,dict(role='employee',employee='Own Employee',username='crm-reassigned',
+        password=PASSWORD,audience='crm-mobile',device=phone('reassigned'),code=invite))
+    assert status==201 and not registered['pending']
+    status,reentered=http('POST','/api/account/login',dict(username='crm-reassigned',password=PASSWORD,
+        audience='crm-mobile',device=phone('reassigned')))
+    assert status==200 and reentered['action']=='ok'
+    current=shared_auth.principal(dict(uid=reentered['uid'],role='employee'))
+    assert current.employee_uuid==worker.employee_uuid and {'call','visit'} <= current.capabilities
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute('SELECT active FROM crm_actor_links WHERE actor_uid=?',(reentered['uid'],)).fetchone()[0]

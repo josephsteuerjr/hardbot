@@ -1030,6 +1030,8 @@ def sync_manager_accounts(conn, uid, name, *, role=None, deleted=False, by='mana
             conn.execute("UPDATE accounts SET employee=?,role=COALESCE(?,role),updated_at=? WHERE id=?",
                          (name, next_role, _now(), account['id']))
             continue
+        import crm_registration
+        crm_registration.deactivate_verified_account(uid)
         _revoke_account_tokens(conn, account['id'], f"account:manager-delete:{by}")
         conn.execute("DELETE FROM account_reset_device_grants WHERE account_id=?", (account['id'],))
         conn.execute("UPDATE accounts SET status='disabled',approvals='[]',activated_by=NULL,"
@@ -1215,6 +1217,8 @@ def delete_account_in_transaction(conn, username: str, by: str, *, expected_id: 
         uid = _assert_uid_owned(conn, row)
     except UIDConflict as exc:
         return {"ok": False, "error": str(exc)}
+    import crm_registration
+    crm_registration.deactivate_verified_account(uid)
     _revoke_account_tokens(conn, row['id'], f"account:delete:{by}")
     conn.execute("INSERT INTO account_deletions VALUES(?,?,?,?)", (row['id'], uid, _now(), by))
     conn.execute("DELETE FROM account_phone_requests WHERE account_id=?", (row['id'],))
@@ -1223,6 +1227,8 @@ def delete_account_in_transaction(conn, username: str, by: str, *, expected_id: 
                  "(SELECT id FROM account_devices WHERE account_id=?)", (row['id'],))
     conn.execute("DELETE FROM account_devices WHERE account_id=?", (row['id'],))
     conn.execute("DELETE FROM account_admin_grants WHERE account_id=?", (row['id'],))
+    conn.execute("DELETE FROM crm_registration_requests WHERE account_id=?", (row['id'],))
+    conn.execute("DELETE FROM crm_registration_invites WHERE employee_key=?", (db._name_key(row['employee']),))
     _approval_event(conn, row['id'], None, 0, by, 'account_delete', 'deleted')
     conn.execute("DELETE FROM accounts WHERE id=?", (row['id'],))
     return {"ok": True, "deleted": True, "account_id": expected_id}
@@ -1250,6 +1256,8 @@ def set_status(username: str, status: str, by: str) -> dict:
                      "activated_at=NULL, updated_at=? WHERE id=?",
                      (status, _now(), row["id"]))
         if status == "disabled":   # сразу погасить все токены аккаунта
+            import crm_registration
+            crm_registration.deactivate_verified_account(row['telegram_id'])
             _revoke_account_tokens(conn, row["id"], f"account:disable:{by}")
             conn.execute("UPDATE account_devices SET status='revoked', revoked_at=? "
                          "WHERE account_id=? AND status<>'revoked'", (_now(), row["id"]))

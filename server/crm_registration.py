@@ -252,32 +252,60 @@ def approve(username, approver, ip=''):
     return result
 
 
+def _current_products(primary,row):
+    names={row['employee']}
+    names.update(r[0] for r in primary.execute('SELECT name FROM employee_aliases WHERE employee_id=?',(row['staff_id'],)))
+    products=set()
+    with _registry(primary) as registry:
+        for name in names:
+            if registry.execute('SELECT 1 FROM clients WHERE responsible=? LIMIT 1',(name,)).fetchone():products.add('hard')
+            if registry.execute('SELECT 1 FROM clients WHERE responsible_soft=? LIMIT 1',(name,)).fetchone():products.add('soft')
+    return sorted(products)
+
+
+def _manager_area(primary,row):
+    manager=primary.execute('SELECT direction,cities,office_cities FROM managers WHERE telegram_id=?',(row['telegram_id'],)).fetchone()
+    if manager is None:return row['country'],row['city']
+    if manager['direction'] in {'tj','uz'}:return manager['direction'],''
+    offices=json.loads(manager['office_cities'] or '[]')
+    labels=json.loads(manager['cities'] or '[]')
+    city=offices[0] if offices else ''
+    label=city or (labels[0] if labels else '')
+    return country_scope.scope_country([label]) or row['country'],city
+
+
 def project_verified_account(actor):
-    """Project an approved primary profile once. Retries reuse the stable identity."""
+    """Project the current approved profile; stable identities make retries idempotent."""
     if not os.environ.get('HARD_REGISTRY_DATABASE_URL_FILE'):
         return
     from crm.contract import canonical, identifier, now
     from crm.roles import ROLE_CAPABILITIES
 
     with db.connect() as primary:
-        row=primary.execute('SELECT a.id,a.employee,a.role,r.staff_id,r.country,r.city,r.products '
+        row=primary.execute('SELECT a.id,a.employee,a.role,a.telegram_id,r.staff_id,r.country,r.city,r.products '
             'FROM accounts a JOIN crm_registration_requests r ON r.account_id=a.id '
-            "WHERE a.telegram_id=? AND a.status='active' AND r.projected_at IS NULL",(actor,)).fetchone()
-    if row is None:
-        return
-    role='employee' if row['role']=='agent' else row['role']
-    capabilities=set(ROLE_CAPABILITIES[role])
-    if role=='employee':
-        products=json.loads(row['products'])
-        if 'soft' not in products:capabilities.discard('call')
-        if 'hard' not in products:capabilities.discard('visit')
+            "WHERE a.telegram_id=? AND a.status='active'",(actor,)).fetchone()
+        if row is None:return
+        role='employee' if row['role']=='agent' else row['role']
+        capabilities=set(ROLE_CAPABILITIES[role])
+        if role=='employee':
+            products=_current_products(primary,row)
+            if 'soft' not in products:capabilities.discard('call')
+            if 'hard' not in products:capabilities.discard('visit')
+        country,city=_manager_area(primary,row) if role=='manager' else (row['country'],row['city'])
     stable=f"crm-registration:{row['id']}"
     at=now()
     with db.registry_connect() as registry:
         registry.execute('SELECT crm_registry.project_registration(?,?,?,?,?,?,?,?,?,?,?,?)',
             (actor,row['id'],identifier('employee',stable),identifier('membership',stable),role,row['employee'],
-             row['staff_id'],row['country'],row['city'],canonical(sorted(capabilities)),
-             'Asia/Dushanbe' if row['country']=='tj' else 'Asia/Tashkent',at))
+             row['staff_id'],country,city,canonical(sorted(capabilities)),
+             'Asia/Dushanbe' if country=='tj' else 'Asia/Tashkent',at))
     with db.connect() as primary:
-        primary.execute('UPDATE crm_registration_requests SET projected_at=? WHERE account_id=? AND projected_at IS NULL',
+        primary.execute('UPDATE crm_registration_requests SET projected_at=? WHERE account_id=?',
                         (at,row['id']))
+
+
+def deactivate_verified_account(actor):
+    if not os.environ.get('HARD_REGISTRY_DATABASE_URL_FILE'):return
+    with db.registry_connect() as registry:
+        registry.execute('SELECT crm_registry.deactivate_registration(?)',(actor,))

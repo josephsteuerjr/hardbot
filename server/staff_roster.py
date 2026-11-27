@@ -1,6 +1,7 @@
 """Staff without portfolios remain selectable. This roster never invents contracts."""
 import hashlib
 import json
+import os
 import db
 import employee_identity
 
@@ -231,5 +232,16 @@ def apply(items, expected_sha256, *, by):
                 (identity,item['office'],item['direction'],json.dumps(item['products']),item['manager_uid'],
                  int(item['active']),expected_sha256,json.dumps(item['offices'],ensure_ascii=False),json.dumps(item['product_names'],ensure_ascii=False)))
         c.commit()
+    if os.environ.get('HARD_REGISTRY_DATABASE_URL_FILE'):
+        payload=[]
+        for item in checked['items']:
+            with db.connect() as c:
+                identity=c.execute('SELECT employee_id FROM employee_aliases WHERE name=?',(item['employee'],)).fetchone()[0]
+            payload.append(dict(employee_id=identity,office=item['office'],direction=item['direction'],
+                products=json.dumps(item['products']),manager_uid=item['manager_uid'],active=int(item['active']),
+                source_sha256=expected_sha256,offices=json.dumps(item['offices'],ensure_ascii=False),
+                product_names=json.dumps(item['product_names'],ensure_ascii=False)))
+        with db.registry_connect() as registry:
+            registry.execute('SELECT crm_registry.sync_staff_roster(?)',(json.dumps(payload,ensure_ascii=False),))
     db.audit_access(0,'staff_roster_apply',str(checked['rows']),f'by={by} sha256={expected_sha256}')
     return {'ok':True,'rows':checked['rows'],'sha256':expected_sha256}

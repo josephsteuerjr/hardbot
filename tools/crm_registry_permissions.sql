@@ -81,7 +81,8 @@ BEGIN
     ELSE
         staff_key := 'crm-registration:' || profile::text;
         INSERT INTO public.crm_employees(employee_uuid,staff_id,name,source,active)
-        VALUES(candidate,staff_key,label,'crm-registration',1) ON CONFLICT(staff_id) DO NOTHING;
+        VALUES(candidate,staff_key,label,'crm-registration',1)
+        ON CONFLICT(staff_id) DO UPDATE SET name=excluded.name,active=1;
         SELECT e.employee_uuid INTO person FROM public.crm_employees e WHERE e.staff_id=staff_key AND e.name=label;
     END IF;
     IF person IS NULL THEN RAISE EXCEPTION 'Registration identity mismatch'; END IF;
@@ -97,24 +98,65 @@ BEGIN
     END IF;
     UPDATE public.crm_employees SET active=1 WHERE employee_uuid=person;
     INSERT INTO public.crm_actor_links(actor_uid,employee_uuid,evidence,active)
-    VALUES(actor,person,'crm-registration',1) ON CONFLICT(actor_uid) DO NOTHING;
+    VALUES(actor,person,'crm-registration',1)
+    ON CONFLICT(actor_uid) DO UPDATE SET employee_uuid=excluded.employee_uuid,evidence=excluded.evidence,active=1;
     IF NOT EXISTS(SELECT 1 FROM public.crm_actor_links l WHERE actor_uid=actor AND employee_uuid=person AND l.active=1) THEN
         RAISE EXCEPTION 'Registration actor is unavailable';
     END IF;
     IF existing_role IS NULL THEN
         INSERT INTO public.crm_memberships(membership_id,employee_uuid,team_id,role,capabilities_json,timezone,starts_at)
-        VALUES(member,person,'crm-cis',account_role,capabilities,zone,activated);
+        VALUES(member,person,'crm-cis',account_role,capabilities,zone,activated)
+        ON CONFLICT(membership_id) DO UPDATE SET role=excluded.role,capabilities_json=excluded.capabilities_json,
+            timezone=excluded.timezone,starts_at=excluded.starts_at,ends_at=NULL;
     END IF;
     IF account_role = 'manager' THEN
         INSERT INTO crm_registry.registered_manager_areas(actor_uid,country,city)
-        VALUES(actor,region,selected_office) ON CONFLICT(actor_uid) DO NOTHING;
+        VALUES(actor,region,selected_office)
+        ON CONFLICT(actor_uid) DO UPDATE SET country=excluded.country,city=excluded.city;
     ELSIF account_role = 'analyst' THEN
         SELECT COALESCE(json_agg(e.employee_uuid ORDER BY e.employee_uuid)::text,'[]') INTO permitted
         FROM public.crm_employees e WHERE e.active=1;
         INSERT INTO public.crm_authority_scopes(actor_uid,employees_json,all_contracts,source_sha256)
-        VALUES(actor,permitted,1,repeat('0',64)) ON CONFLICT(actor_uid) DO NOTHING;
+        VALUES(actor,permitted,1,repeat('0',64))
+        ON CONFLICT(actor_uid) DO UPDATE SET employees_json=excluded.employees_json,all_contracts=1;
     END IF;
 END;
 $$;
 REVOKE ALL ON FUNCTION crm_registry.project_registration(bigint,bigint,text,text,text,text,text,text,text,text,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION crm_registry.project_registration(bigint,bigint,text,text,text,text,text,text,text,text,text,text) TO crm_exchange;
+
+
+CREATE OR REPLACE FUNCTION crm_registry.deactivate_registration(actor bigint)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    person text;
+BEGIN
+    IF actor <= 0 THEN RAISE EXCEPTION 'Invalid registration identity'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('crm-registration'), hashtext(actor::text));
+    SELECT l.employee_uuid INTO person FROM public.crm_actor_links l WHERE l.actor_uid=actor;
+    UPDATE public.crm_actor_links SET active=0 WHERE actor_uid=actor;
+    UPDATE public.crm_memberships SET ends_at=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+    WHERE employee_uuid=person AND ends_at IS NULL;
+    UPDATE public.crm_employees SET active=0 WHERE employee_uuid=person
+      AND NOT EXISTS(SELECT 1 FROM public.crm_actor_links l WHERE l.employee_uuid=person AND l.actor_uid<>actor AND l.active=1);
+    DELETE FROM crm_registry.registered_manager_areas WHERE actor_uid=actor;
+END;
+$$;
+REVOKE ALL ON FUNCTION crm_registry.deactivate_registration(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION crm_registry.deactivate_registration(bigint) TO crm_exchange;
+
+CREATE OR REPLACE FUNCTION crm_registry.sync_staff_roster(items jsonb)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+    INSERT INTO crm_registry.staff_roster(employee_id,office,direction,products,manager_uid,active,source_sha256,updated_at,offices,product_names)
+    SELECT x.employee_id,x.office,x.direction,x.products,x.manager_uid,x.active,x.source_sha256,
+           COALESCE(x.updated_at,to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')),x.offices,x.product_names
+    FROM jsonb_to_recordset(items) AS x(
+        employee_id text,office text,direction text,products text,manager_uid bigint,
+        active integer,source_sha256 text,updated_at text,offices text,product_names text)
+    ON CONFLICT(employee_id) DO UPDATE SET office=excluded.office,direction=excluded.direction,
+        products=excluded.products,manager_uid=excluded.manager_uid,active=excluded.active,
+        source_sha256=excluded.source_sha256,updated_at=excluded.updated_at,
+        offices=excluded.offices,product_names=excluded.product_names
+$$;
+REVOKE ALL ON FUNCTION crm_registry.sync_staff_roster(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION crm_registry.sync_staff_roster(jsonb) TO crm_exchange;
