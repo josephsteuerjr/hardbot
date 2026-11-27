@@ -5581,7 +5581,12 @@ async def _staff_tasks(request):
 
 async def _account_staff(request):
     import staff_roster
+    import pc_registration
     with db.connect() as conn:
+        try:proof=json.loads(request.headers.get('X-PC-Proof') or '{}')
+        except ValueError:proof={}
+        if not pc_registration.consume(conn,proof,'','',''):
+            raise _json_error(web.HTTPForbidden,'pc_proof_required')
         rows=staff_roster.candidates(conn)
         privileged=accounts._privileged_names(conn)
     return web.json_response({'ok':True,'employees':[

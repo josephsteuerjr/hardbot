@@ -180,6 +180,13 @@ def test_phone_approval_survives_missing_stale_gps_and_expired_old_exception(wor
     assert again['action']=='ok'
 
 
+def test_legacy_staff_list_requires_a_signed_installation_challenge(world):
+    assert http('GET','/api/account/staff')[0]==403
+    headers={'X-PC-Proof':json.dumps(proof(world,'','',''))}
+    status,body=http('GET','/api/account/staff',headers=headers)
+    assert status==200 and body['employees']
+
+
 def test_old_client_protocol_cannot_reach_api_after_cutover(world):
     status,data=http('GET','/api/bootstrap',headers={'X-Client-Version':'3.1.8'})
     assert status==426 and data['minimum_version']=='3.2.0'

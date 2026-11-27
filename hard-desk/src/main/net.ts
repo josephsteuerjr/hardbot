@@ -387,7 +387,15 @@ export async function accountStaff(server: string): Promise<ApiResult> {
   const base = serverOrigin(server || readSettings().fieldServer || "");
   if (!base) return { ok: false, status: 400, text: "Проверьте адрес сервера." };
   try {
-    const res = await request(base + "/api/account/staff", { method: "GET" });
+    const identity = pcIdentity();
+    const challenge = await request(base + "/api/account/pc_challenge", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ public_key: identity.publicKey, fingerprint: identity.fingerprint, label: deviceName() }) });
+    const c = await challenge.json() as any;
+    if (!challenge.ok || !c.ok) return { ok: false, status: challenge.status, text: c.error || "Не удалось подтвердить компьютер." };
+    const message = [c.challenge_id, c.nonce, "", "", createHash("sha256").update("").digest("hex")].join("\n");
+    const signature = sign(null, Buffer.from(message), identity.privateKey).toString("base64");
+    const proof = JSON.stringify({ challenge_id: c.challenge_id, signature });
+    const res = await request(base + "/api/account/staff", { method: "GET", headers: { "X-PC-Proof": proof } });
     return { ok: res.ok, status: res.status, data: await res.json() };
   } catch (error) { return troubleOf(error); }
 }
