@@ -134,6 +134,10 @@ def test_mirror_does_not_overwrite_unobserved_primary_work(crm_world):
         assert conn.execute('SELECT COUNT(*) FROM calls').fetchone()[0]==0
         assert conn.execute("SELECT soft_comment FROM clients WHERE contract_id='R0'").fetchone()[0]=='Concurrent phone'
     assert mirror.deliver(path,{crm_world['employee']})==[]
+    with sqlite3.connect(path) as conn:conn.execute("UPDATE clients SET soft_comment='CRM phone' WHERE contract_id='R0'")
+    retried=mirror.retry(path,receipts[0]['event_id'],{crm_world['employee']})
+    assert retried[0]['state']=='delivered'
+    with sqlite3.connect(path) as conn:assert conn.execute('SELECT COUNT(*) FROM calls').fetchone()[0]==1
 
 
 def test_call_and_visit_exact_scope_and_original_authors(crm_world):

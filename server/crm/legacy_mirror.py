@@ -89,6 +89,16 @@ def deliver(path, employees, *, limit=100, after_sqlite_commit=None):
     return results
 
 
+def retry(path,event_id,employees):
+    with storage.connect() as conn:
+        prior=conn.execute("SELECT state FROM crm_legacy_exports WHERE event_id=?",(event_id,)).fetchone()
+        if not prior:raise CRMError('Событие не найдено в журнале обмена.','not_found',404)
+        if prior['state']!='needs_review':raise CRMError('Событие уже доставлено или не требует повтора.','mirror_conflict',409)
+        conn.execute('DELETE FROM crm_legacy_exports WHERE event_id=?',(event_id,))
+        conn.commit()
+    return deliver(path,employees)
+
+
 def _sqlite(path, event, payload, rows, expected, employee, timezone_name):
     primary=sqlite3.connect(Path(path),timeout=3)
     primary.row_factory=sqlite3.Row

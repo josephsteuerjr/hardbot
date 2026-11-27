@@ -242,6 +242,25 @@ def test_correction_is_new_fact_preserving_author(crm_world):
     assert history[1]["payload"]["values"]["soft_comment"] == "Fresh"
 
 
+def test_correction_can_itself_be_corrected(crm_world):
+    w = crm_world
+    first = store.command(w['member'], call_body(w))
+    correction = store.command(w['member'], dict(
+        schema_version=1, operation_id=str(uuid.uuid4()), kind='correction', contract_ids=w['contracts'],
+        correction_of=first['event_id'], reason='First correction',
+        payload={'target_kind':'call','values':{'soft_comment':'First corrected'}},
+        base_revisions={cid:{'call':1} for cid in w['contracts']}))
+    store.command(w['member'], dict(
+        schema_version=1, operation_id=str(uuid.uuid4()), kind='correction', contract_ids=w['contracts'],
+        correction_of=correction['event_id'], reason='Second correction',
+        payload={'target_kind':'call','values':{'soft_comment':'Second corrected'}},
+        base_revisions={cid:{'call':2} for cid in w['contracts']}))
+    with db.connect() as conn:
+        latest = conn.execute('SELECT payload_json,correction_of FROM crm_events ORDER BY rowid DESC LIMIT 1').fetchone()
+    assert latest['correction_of'] == correction['event_id']
+    assert json.loads(latest['payload_json'])['values']['soft_comment'] == 'Second corrected'
+
+
 def test_zero_money_is_known_and_float_rejected(crm_world):
     w = crm_world
     body = dict(

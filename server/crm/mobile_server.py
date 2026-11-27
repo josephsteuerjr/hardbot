@@ -130,7 +130,7 @@ class Sessions:
     def public_files(self,owner,value):
         if isinstance(value,dict):return {k:self.public_files(owner,v) for k,v in value.items()}
         if isinstance(value,list):return [self.public_files(owner,v) for v in value]
-        if isinstance(value,str) and (re.match(r'^[a-zA-Z]:[\\/]',value) or value.startswith('\\\\')):
+        if isinstance(value,str) and (re.match(r'^[a-zA-Z]:[\\/]',value) or value.startswith('\\\\') or value.startswith('/')):
             path=Path(value).resolve()
             if self.allowed(owner,path):return self.grant(owner,path)
         return value

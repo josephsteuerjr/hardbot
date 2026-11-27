@@ -15,6 +15,14 @@ from crm.mobile_server import create_app
 from crm.mobile_server import Sessions
 from crm.contract import CRMError
 
+def test_server_posix_export_is_returned_as_a_owned_download_handle(tmp_path):
+    store=Sessions(tmp_path,os.urandom(32));owner='mobile:analyst'
+    fid,path,name=store.reserve(owner,'snapshot.xlsx');path.write_bytes(b'PK synthetic')
+    value=store.public_files(owner,{'path':str(path),'nested':[str(path)]})
+    assert value['path'].startswith('mobile-file:') and value['nested'][0]==value['path']
+    assert store.file(owner,value['path'])[0]==path
+
+
 def test_session_transaction_releases_its_database_handle(tmp_path):
     store=Sessions(tmp_path,os.urandom(32))
     with store.connect() as conn:
