@@ -63,6 +63,19 @@ app.whenReady().then(async()=>{
       control('password').value='Personal123';form.requestSubmit();`);
    assert.equal(await js('calls.at(-1).role'),'analyst');assert.equal(await js('calls.at(-1).country'),undefined);
   }
-  console.log('PASS: Windows and mobile registration forms, login retry, password and device flow, logout');win.destroy();app.exit(0);
+  await js(buildSync({entryPoints:[path.join(__dirname,'../ui/kit/dom.ts')],bundle:true,format:'iife',globalName:'Dom',write:false}).outputFiles[0].text);
+  await js(`window.opener=document.activeElement;window.confirmAnswer=Dom.ask('Удалить?','Синтетическая проверка','Удалить',true);
+    document.querySelector('#ask [data-no]').focus();`);
+  assert.equal(await js('document.querySelector("#host").inert'),true);
+  await js(`document.querySelector('#ask [data-yes]').focus();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}));`);
+  assert.equal(await js('document.activeElement.dataset.no !== undefined'),true);
+  await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));`);
+  assert.equal(await js('confirmAnswer'),false);
+  assert.equal(await js('document.querySelector("#host").inert'),false);
+  assert.equal(await js('document.activeElement===opener'),true);
+  await js(`window.confirmAnswer=Dom.ask('Подтвердить','Синтетическая проверка','Да');document.querySelector('#ask [data-yes]').focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));`);
+  assert.equal(await js('confirmAnswer'),true);
+  console.log('PASS: Windows and mobile registration forms, login retry, password and device flow, safe confirmation keyboard');win.destroy();app.exit(0);
  }catch(e){console.error(e);win.destroy();app.exit(1);}
 });

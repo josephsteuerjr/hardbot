@@ -115,18 +115,44 @@ export function toast(text: string): void {
 /** Вопрос «да/нет» своим листом: системный confirm() выбивается из окна. */
 export function ask(title: string, text: string, ok = "Да", danger = false): Promise<boolean> {
   return new Promise((resolve) => {
+    const previousFocus = document.activeElement as HTMLElement | null;
     const box = document.createElement("div");
     box.id = "ask";
     box.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h3>${esc(title)}</h3><p>${esc(text)}</p>
       <div class="row"><button class="btn" data-no>Отмена</button><button class="btn ${danger ? "danger" : "primary"}" data-yes>${esc(ok)}</button></div></div>`;
-    const done = (v: boolean) => { box.remove(); document.removeEventListener("keydown", key); resolve(v); };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") done(false); if (e.key === "Enter") done(true); };
+    const no = box.querySelector("[data-no]") as HTMLButtonElement;
+    const yes = box.querySelector("[data-yes]") as HTMLButtonElement;
+    const background = [...document.body.children].map(element => ({ element, inert: (element as HTMLElement).inert }));
+    let settled = false;
+    const done = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      for (const { element, inert } of background) (element as HTMLElement).inert = inert;
+      box.remove();
+      document.removeEventListener("keydown", key);
+      if (previousFocus?.isConnected) previousFocus.focus();
+      resolve(value);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); done(false); return; }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const target = e.shiftKey || document.activeElement === no ? yes : no;
+        target.focus();
+        return;
+      }
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (e.target === yes) done(true);
+      else if (e.target === no) done(false);
+    };
     box.addEventListener("click", (e) => { if (e.target === box) done(false); });
-    box.querySelector("[data-no]")!.addEventListener("click", () => done(false));
-    box.querySelector("[data-yes]")!.addEventListener("click", () => done(true));
+    no.addEventListener("click", () => done(false));
+    yes.addEventListener("click", () => done(true));
     document.addEventListener("keydown", key);
     document.body.appendChild(box);
-    (box.querySelector("[data-yes]") as HTMLButtonElement).focus();
+    for (const { element } of background) (element as HTMLElement).inert = true;
+    yes.focus();
   });
 }
 
