@@ -1680,7 +1680,7 @@ async function tasksPage() {
     work:taskWork,search:taskSearch,offset:taskOffset,limit:100}),crm.queue()]);
   if(generation!==taskGeneration || section!=='tasks')return;
   const entries=queue.ok?(queue.data?.entries || []):[];
-  const pending=entries.filter((e:any)=>['task','task_complete'].includes(e.body?.kind) && e.state!=='accepted');
+  const pending=entries.filter((e:any)=>['task','task_complete','task_cancel'].includes(e.body?.kind) && e.state!=='accepted');
   const team=['manager','owner','analyst','observer'].includes(context.role);
   const filters=[['open','Открытые'],['today','На сегодня'],['overdue','Просроченные'],['done','Завершённые'],['all','Все']];
   const due=(value:string)=>value?new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:data.timezone}).format(new Date(value)):'Срок не указан';
@@ -1688,8 +1688,8 @@ async function tasksPage() {
   $('view').innerHTML=`<div class="toolbar"><input id="task-search" type="search" placeholder="Клиент, договор или задача" aria-label="Поиск задач" value="${esc(taskSearch)}">${team?`<label>Исполнитель <select id="task-employee"><option value="all">Вся команда</option>${(context.staff || []).map((p:any)=>`<option value="${esc(p.employee_uuid)}"${p.employee_uuid===taskEmployee?' selected':''}>${esc(p.name)}</option>`).join('')}</select></label>`:''}<label>Работа <select id="task-work">${[['all','Любая'],['call','Звонок'],['visit','Выезд'],['delivery','Передать конверт']].map(([id,label])=>`<option value="${id}"${id===taskWork?' selected':''}>${label}</option>`).join('')}</select></label>${button('task-refresh','Обновить')}${can('task') && context.role!=='courier'?button('task-create',team?'Назначить задачу':'Напомнить',true):''}</div><div class="work-filters">${filters.map(([id,label])=>`<button data-task-filter="${id}" class="${id===taskStatus?'active':''}">${label} <span>${data.counts[id] || 0}</span></button>`).join('')}</div><div id="task-send-state">${!queue.ok?'<p role="alert">Не удалось прочитать очередь. Завершение задач временно недоступно.</p>':pending.length?`<div class="task-pending"><strong>Ожидают подтверждения: ${pending.length}</strong>${pending.map((e:any)=>`<div>${esc(e.body.kind==='task'?e.body.payload?.title:'Завершение задачи')} · ${e.state==='attention'?'Требует сверки':'Ожидает отправки'}</div>`).join('')}<button id="tasks-queue" class="link">Открыть очередь</button></div>`:''}</div><p class="muted">${data.total} задач · сроки по ${esc(data.timezone)}</p>${data.tasks.length?table(['Клиент / договор','Задача','Исполнитель','Срок','Состояние'],data.tasks.map((row:any)=>{
     const queued=entries.slice().reverse().find((e:any)=>e.body?.kind==='task_complete' && e.body.payload?.entity_id===row.entity_id);
     const sending=row.status==='open' && queued;
-    const status=row.status==='done'?'Завершена':sending?(queued.state==='attention'?'Требует сверки':'Ожидает подтверждения'):row.overdue?'Просрочена':row.due_today?'На сегодня':'Открыта';
-    return `<tr data-task-row="${esc(row.entity_id)}"><td><button class="link" data-task-person="${esc(row.person_uuid)}">${esc(row.client)}</button><br>${esc(row.external_id)}<br><span class="muted">${esc(row.creditor)}</span></td><td>${esc(row.title)}<br><span class="muted">${esc(labels[row.work_kind] || row.work_kind)}</span></td><td>${esc(row.assignee)}</td><td>${esc(due(row.due_at))}</td><td>${status}${row.can_complete && !sending && queue.ok?`<br><button class="link" data-task-complete="${esc(row.entity_id)}">Выполнено</button>`:''}</td></tr>`;
+    const status=row.status==='done'?'Завершена':row.status==='cancelled'?'Отменена':sending?(queued.state==='attention'?'Требует сверки':'Ожидает подтверждения'):row.overdue?'Просрочена':row.due_today?'На сегодня':'Открыта';
+    return `<tr data-task-row="${esc(row.entity_id)}"><td><button class="link" data-task-person="${esc(row.person_uuid)}">${esc(row.client)}</button><br>${esc(row.external_id)}<br><span class="muted">${esc(row.creditor)}</span></td><td>${esc(row.title)}<br><span class="muted">${esc(labels[row.work_kind] || row.work_kind)}</span></td><td>${esc(row.assignee)}</td><td>${esc(due(row.due_at))}</td><td>${status}${row.can_complete && !sending && queue.ok?`<br><button class="link" data-task-complete="${esc(row.entity_id)}">Выполнено</button>`:''}${row.can_cancel && !sending && queue.ok?`<br><button class="link" data-task-cancel="${esc(row.entity_id)}">Отменить</button>`:''}</td></tr>`;
   })):'<div class="empty">Задач по выбранным условиям нет</div>'}<div class="toolbar portfolio-pages">${button('task-prev','Назад')}${button('task-next','Далее')}</div>`;
   const persist=()=>crm.draft('task-view',{status:taskStatus,employee:taskEmployee,work:taskWork});
   const refresh=async()=>{taskSearch=$<HTMLInputElement>('task-search').value;taskOffset=0;await persist();await tasksPage();};
@@ -1703,6 +1703,13 @@ async function tasksPage() {
   document.querySelectorAll<HTMLButtonElement>('[data-task-complete]').forEach(b=>b.onclick=async()=>{
     b.disabled=true;const row=data.tasks.find((r:any)=>r.entity_id===b.dataset.taskComplete);
     try{await submitCommand({kind:'task_complete',contract_ids:[row.contract_uuid],payload:{entity_id:row.entity_id,entity_revision:row.revision}});await tasksPage();notice('Завершение сохранено. Ожидается подтверждение сервера.','status');}
+    catch(error){notice((error as Error).message);b.disabled=false;}
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-task-cancel]').forEach(b=>b.onclick=async()=>{
+    const row=data.tasks.find((r:any)=>r.entity_id===b.dataset.taskCancel),reason=window.prompt('Причина отмены задачи','');
+    if(!reason?.trim())return;
+    b.disabled=true;
+    try{await submitCommand({kind:'task_cancel',contract_ids:[row.contract_uuid],payload:{entity_id:row.entity_id,entity_revision:row.revision,reason:reason.trim()}});await tasksPage();notice('Отмена сохранена. Ожидается подтверждение сервера.','status');}
     catch(error){notice((error as Error).message);b.disabled=false;}
   });
   bind('tasks-queue',()=>go('queue'));

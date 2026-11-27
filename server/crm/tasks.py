@@ -102,6 +102,7 @@ def describe(conn, principal, entity, scope):
     entity['can_complete'] = bool(entity['status'] == 'open' and entity['contract_uuid'] in scope
         and (principal.owner or 'task' in principal.capabilities)
         and (principal.role in {'manager','owner'} or assigned == principal.employee_uuid))
+    entity['can_cancel'] = entity['can_complete']
 
 
 def overview(principal, *, status='open', employee=None, work='all', search='', offset=0, limit=100):
@@ -155,7 +156,7 @@ def overview(principal, *, status='open', employee=None, work='all', search='', 
                 creditor=fields.get('partner') or row['creditor_id'],title=data.get('title') or 'Задача',
                 assignee_uuid=assigned,assignee=assignee_name,work_kind=kind,status=row['status'],
                 due_at=data.get('due_at') if due else None,due_today=due_today,overdue=overdue,
-                updated_at=row['updated_at'],can_complete=entity['can_complete']))
+                updated_at=row['updated_at'],can_complete=entity['can_complete'],can_cancel=entity['can_cancel']))
     rows.sort(key=lambda r:(r['status']!='open',instant(r['due_at']).timestamp() if r['due_at'] else float('inf'),r['client'].casefold(),r['entity_id']))
     return dict(as_of=at,timezone=principal.timezone,today=today.isoformat(),counts=dict(counts),status=status,
         employee_uuid=target,work=work,search=search,total=len(rows),offset=offset,limit=limit,

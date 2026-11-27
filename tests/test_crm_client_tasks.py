@@ -62,6 +62,20 @@ def test_other_employee_cannot_complete_task_and_completion_ends_delegation(crm_
     with storage.connect() as conn:assert not access.scoped_contracts(conn,w['stranger'])
 
 
+def test_assignee_can_cancel_open_task_with_reason(crm_world):
+    w=crm_world;task(w)
+    entity=next(row for row in store.card(w['owner'],w['person'])['entities'] if row['kind']=='task')
+    body=dict(schema_version=1,operation_id=str(uuid.uuid4()),kind='task_cancel',contract_ids=[w['contracts'][0]],
+              base_revisions={},payload=dict(entity_id=entity['entity_id'],entity_revision=entity['revision']))
+    with pytest.raises(CRMError):store.command(w['stranger'],body)
+    result=store.command(w['stranger'],{**body,'payload':{**body['payload'],'reason':'No longer needed'}})
+    assert result['status']=='accepted'
+    store.rebuild(w['owner'])
+    entity=next(row for row in store.card(w['owner'],w['person'])['entities'] if row['kind']=='task')
+    assert entity['status']=='cancelled' and not entity['can_complete'] and not entity['can_cancel']
+    with storage.connect() as conn:assert not access.scoped_contracts(conn,w['stranger'])
+
+
 def test_personal_reminder_cannot_assign_another_employee_or_forge_manager_grant(crm_world):
     w=crm_world
     with pytest.raises(CRMError):task(w,actor=w['member'])

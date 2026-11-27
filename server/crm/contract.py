@@ -23,6 +23,7 @@ KINDS = {
     "document",
     "correction",
     "task_complete",
+    "task_cancel",
     "delivery",
 }
 USEFUL = KINDS - {"correction"}

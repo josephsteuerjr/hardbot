@@ -212,6 +212,7 @@ def _payload(kind, raw):
         "delivery_phone",
         "delivery_comment",
         "field_visit",
+        "reason",
     }
     if set(raw) - allowed:
         raise CRMError("Неизвестные поля действия.")
@@ -340,7 +341,7 @@ def command(principal, body, *, origin="app", client_version=None):
         else (
             "accounting"
             if kind == "payment_confirmed"
-            else "task" if kind == "task_complete" else kind
+            else "task" if kind in {"task_complete","task_cancel"} else kind
         )
     )
     with storage.connect() as conn:
@@ -363,7 +364,7 @@ def command(principal, body, *, origin="app", client_version=None):
         if kind == "correction":
             # Permission to correct history cannot replace the current right
             # to perform the underlying action (including per-contract scope).
-            target_capability = "accounting" if target == "payment_confirmed" else "task" if target == "task_complete" else target
+            target_capability = "accounting" if target == "payment_confirmed" else "task" if target in {"task_complete","task_cancel"} else target
             access.contracts(conn, principal, body["contract_ids"], capability=target_capability)
         if "script_ref" in payload:
             from .scripts import validate_reference
@@ -437,6 +438,14 @@ def command(principal, body, *, origin="app", client_version=None):
                 or not 1 <= len(reason.strip()) <= 1000
             ):
                 raise CRMError("Исправление требует исходного события и причины.")
+            seen = set()
+            while old and old['kind'] == 'correction':
+                if old['event_id'] in seen or not old['correction_of']:
+                    raise CRMError('Цепочка исправлений повреждена.')
+                seen.add(old['event_id'])
+                old = conn.execute('SELECT * FROM crm_events WHERE event_id=?', (old['correction_of'],)).fetchone()
+            if not old:
+                raise CRMError('Исходное событие исправления не найдено.', 'not_found', 404)
             if old[
                 "employee_uuid"
             ] != principal.employee_uuid and principal.role not in {"manager", "owner"}:
@@ -582,7 +591,7 @@ def command(principal, body, *, origin="app", client_version=None):
                             received,
                         ),
                     )
-            if target == "task_complete":
+            if target in {"task_complete","task_cancel"}:
                 entity = conn.execute(
                     "SELECT * FROM crm_entities WHERE entity_id=? AND kind='task' AND contract_uuid=?",
                     (payload.get("entity_id"), rows[0]["contract_uuid"]),
@@ -598,9 +607,11 @@ def command(principal, body, *, origin="app", client_version=None):
                     raise CRMError(
                         "Задача уже изменена или завершена.", "revision_conflict", 409
                     )
+                if target == 'task_cancel' and len(str(payload.get('reason') or '').strip()) < 1:
+                    raise CRMError('Укажите причину отмены задачи.')
                 conn.execute(
-                    "UPDATE crm_entities SET status='done',revision=revision+1,updated_at=? WHERE entity_id=?",
-                    (received, entity["entity_id"]),
+                    "UPDATE crm_entities SET status=?,revision=revision+1,updated_at=? WHERE entity_id=?",
+                    ('done' if target == 'task_complete' else 'cancelled', received, entity["entity_id"]),
                 )
         for policy in conn.execute(
             "SELECT * FROM crm_route_policies WHERE active=1 AND team_id=? AND kind=?",
@@ -725,10 +736,10 @@ def rebuild(principal):
                             event["received_at"],
                         ),
                     )
-            if target == "task_complete":
+            if target in {"task_complete","task_cancel"}:
                 conn.execute(
-                    "UPDATE crm_entities SET status='done',revision=revision+1,updated_at=? WHERE entity_id=?",
-                    (event["received_at"], payload["entity_id"]),
+                    "UPDATE crm_entities SET status=?,revision=revision+1,updated_at=? WHERE entity_id=?",
+                    ('done' if target == 'task_complete' else 'cancelled', event["received_at"], payload["entity_id"]),
                 )
             count += 1
         audit(conn, principal, "projection_rebuild", "crm", {"events": count})
