@@ -142,7 +142,7 @@ export function filterScopedAdminResult(context:any,action:string,args:any[],res
   const data=result.data;
   if(!Array.isArray(data?.accounts))return {ok:false,error:'Служба входа вернула неполный список аккаунтов.'};
   const actors=new Set<number>((context.staff||[]).flatMap((person:any)=>person.actor_uids||[]));
-  return {...result,data:{...data,approver:'',password_review_owner:false,
+  return {...result,data:{...data,approver:'',password_review_owner:false,account_read_only:true,
     accounts:data.accounts.filter((account:any)=>actors.has(account?.actor_uid))}};
 }
 

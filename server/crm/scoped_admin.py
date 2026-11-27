@@ -91,4 +91,4 @@ def filter_safe_admin_result(session,path,body,result):
         return dict(ok=False,error='Служба входа вернула неполный список аккаунтов.')
     accounts=[account for account in data['accounts'] if isinstance(account,dict)
               and type(account.get('actor_uid')) is int and account['actor_uid'] in scope.uids]
-    return dict(result,data=dict(data,accounts=accounts,approver='',password_review_owner=False))
+    return dict(result,data=dict(data,accounts=accounts,approver='',password_review_owner=False,account_read_only=True))

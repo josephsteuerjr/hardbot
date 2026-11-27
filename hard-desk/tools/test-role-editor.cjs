@@ -142,8 +142,8 @@ async function browser() {
       window.mountEditor=async(asOwner=true)=>{
         editor=await RoleEditor.mountRoleEditor(document.querySelector('#host'),crm,{actorUid:7,employeeName:'Синтетический сотрудник',owner:asOwner,employees:[{employee_uuid:'e1',name:'Синтетический сотрудник'}]});
       };
-      window.mountTeam=async()=>{
-        teamHandle=await ManagerTeam.mountManagerTeam(document.querySelector('#host'),crm,{distribution:{enabled:false},staff:[]},()=>true,()=>{});
+      window.mountTeam=async(manage=true)=>{
+        teamHandle=await ManagerTeam.mountManagerTeam(document.querySelector('#host'),crm,{distribution:{enabled:false},staff:[],role:manage?'owner':'manager',capabilities:manage?['access_manage']:[]},()=>true,()=>{});
       };
       window.editNewCard=()=>{
         document.querySelector('[data-access-add]').click();
@@ -281,6 +281,12 @@ async function browser() {
     assert.deepEqual(await js(`[...document.querySelector('[data-access-role="2"]').options].map(option=>option.value)`), ['employee']);
     await js('delete catalog.editable_roles');
     console.log('Role editor Chromium: server catalog limits analyst roles and leaves other grants read-only PASS');
+
+    await js('(async()=>{resetFixture();await mountTeam(false);return true})()');
+    assert.equal(await js('document.querySelector("[data-access-card]")'), null);
+    assert.match(await js('document.querySelector("#team-role-editor").textContent'), /владелец или администратор/);
+    assert.equal(await js('calls.some(call=>call.action==="grant-admin")'), false);
+    console.log('Manager Team Chromium: plain manager never mounts the grant editor PASS');
 
     await js('(async()=>{resetFixture();await mountTeam();return true})()');
     await until(`!!document.querySelector('[data-access-card="0"]')`, 'team role editor');

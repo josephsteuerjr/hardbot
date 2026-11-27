@@ -59,10 +59,18 @@ export async function mountAnalyst(host:HTMLElement,group:string,crm:any,valid:(
     }});
   useAnalystCardTransport();
   if(!document.getElementById('toast')){const toast=document.createElement('div');toast.id='toast';toast.role='status';document.body.append(toast);}
-  host.innerHTML=`<div class="tabs analyst-tabs">${groups[group].map(([id,title])=>`<button data-analyst-tab="${id}">${title}</button>`).join('')}</div><div><div id="head-tools" class="toolbar analyst-tools"></div><div id="analyst-workspace"></div></div>`;
+  const context=(await crm.state()).context||{};
+  const selected=(context.grants||[]).find((grant:any)=>grant.grant_id===context.grant_id);
+  const fullExchange=context.owner===true||context.access_model!==2||
+    context.role==='analyst'&&selected?.territory==='all'&&selected?.capabilities?.includes('exchange');
+  const tabs:Record<string,[string,string][]>={...groups,
+    exchange:fullExchange?groups.exchange:[['queue','Отправки'] as [string,string]],
+    connection:fullExchange?groups.connection:[['connection','Подключение'] as [string,string]],
+  };
+  host.innerHTML=`<div class="tabs analyst-tabs">${tabs[group].map(([id,title])=>`<button data-analyst-tab="${id}">${title}</button>`).join('')}</div><div><div id="head-tools" class="toolbar analyst-tools"></div><div id="analyst-workspace"></div></div>`;
   async function show(id:string,params:Record<string,unknown>={}){
     if(!live())return;closePanel();leave?.();leave=undefined;
-    const turn=++sequence;current=groups[group].some(([key])=>key===id)?id:groups[group][0][0];
+    const turn=++sequence;current=tabs[group].some(([key])=>key===id)?id:tabs[group][0][0];
     options.onTab?.(current);
     host.querySelector('#head-tools')!.replaceChildren();
     host.querySelectorAll<HTMLButtonElement>('[data-analyst-tab]').forEach(b=>{
@@ -86,6 +94,6 @@ export async function mountAnalyst(host:HTMLElement,group:string,crm:any,valid:(
   }
   host.querySelectorAll<HTMLButtonElement>('[data-analyst-tab]').forEach(b=>b.onclick=()=>void show(b.dataset.analystTab!));
   const saved=await crm.draft('analyst-tab-'+group,undefined,options.owner);
-  if(live()&&sequence===0)await show(typeof saved?.data==='string'?saved.data:groups[group][0][0]);
+  if(live()&&sequence===0)await show(typeof saved?.data==='string'?saved.data:tabs[group][0][0]);
   return()=>{disposed=true;sequence++;leave?.();closePanel();restoreShell();restoreBridge();host.classList.remove('analyst-tools');};
 }

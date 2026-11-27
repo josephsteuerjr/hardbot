@@ -47,6 +47,7 @@ let selected: string | null = null;
 let approver = "";
 let cutoverActive = false;
 let passwordReviewOwner = false;
+let accountReadOnly = false;
 let accountQuery = '', accountExpanded = false;
 
 /** Карточка выбранного аккаунта: устройства с подтверждением и журнал входов. */
@@ -105,7 +106,7 @@ function details(root: HTMLElement, a: any) {
     toast(r?.active ? "Устройство подтверждено" : "Ожидается подтверждение администратора.");
     await load(root);
   })));
-  mountAccountActions(box,a,()=>load(root));
+  if (!accountReadOnly) mountAccountActions(box,a,()=>load(root));
   box.scrollIntoView({behavior:'smooth',block:'start'});
 }
 
@@ -125,10 +126,11 @@ async function load(root: HTMLElement) {
   approver = String(d.approver || "");
   cutoverActive = d.cutover_active === true;
   passwordReviewOwner = d.password_review_owner === true;
+  accountReadOnly = d.account_read_only === true;
   all = ((d.accounts || []) as any[]).slice().sort((a, b) => String(a.username || "").localeCompare(String(b.username || ""), "ru"));
   selected = all.some((a) => String(a.username) === selected) ? selected : null;
   const pending=all.filter(a=>a.status==='awaiting'||(a.devices||[]).some((d:any)=>d.status==='pending'));
-  root.innerHTML = `${note("Чтобы открыть карточку и действия, нажмите «Открыть профиль» в строке. Аккаунт и каждое устройство подтверждаются отдельно. Сотрудник может зарегистрироваться с телефона или на ПК; вход подтверждает свой руководитель во «Входе команды». Руководителей и служебные профили подтверждает администратор. Геопозиция для входа не требуется.")}
+  root.innerHTML = `${note(accountReadOnly ? "Аккаунты и устройства доступны только для чтения в текущей территории. Изменения выполняет владелец или администратор с соответствующим полномочием." : "Чтобы открыть карточку и действия, нажмите «Открыть профиль» в строке. Аккаунт и каждое устройство подтверждаются отдельно. Сотрудник может зарегистрироваться с телефона или на ПК; вход подтверждает свой руководитель во «Входе команды». Руководителей и служебные профили подтверждает администратор. Геопозиция для входа не требуется.")}
     <div class="section"><h3>Ждут подтверждения: ${pending.length} профилей</h3>${pending.length?pending.map(a=>`<div class="list-row"><div class="grow"><b>${esc(a.employee||a.username)}</b><div class="sub">${esc(devicesLine(a.devices))}</div></div><button class="btn primary" data-profile="${esc(a.username)}">Открыть профиль</button></div>`).join(''):'<p class="muted">Необработанных заявок нет. Новая заявка появится после регистрации или входа на устройстве.</p>'}</div>
     <div class="bulk" id="bulk" style="margin-top:12px"></div>
     <input class="input" type="search" id="account-search" aria-label="Поиск профиля" placeholder="ФИО, логин, офис или устройство" value="${esc(accountQuery)}">
@@ -167,7 +169,7 @@ async function load(root: HTMLElement) {
   const again = all.find((a) => String(a.username) === selected);
   if (again) details(root, again);
   drawBulk(root);
-  await mountAccessPreparation(root,()=>load(root));
+  if (!accountReadOnly) await mountAccessPreparation(root,()=>load(root));
 }
 
 export const accounts: Section = {

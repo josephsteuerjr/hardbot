@@ -91,6 +91,7 @@ const scopedReply=filterScopedAdminResult(scoped,'local',accountRequest,accountR
 assert.deepEqual(scopedReply.data.accounts.map(account=>account.username),['allowed']);
 assert.equal(scopedReply.data.approver,'');
 assert.equal(scopedReply.data.password_review_owner,false);
+assert.equal(scopedReply.data.account_read_only,true);
 check('legacy account reply is unchanged',filterScopedAdminResult(legacy('analyst',['exchange']),'local',accountRequest,accountReply)===accountReply);
 check('unexpected account reply fails closed',!filterScopedAdminResult(scoped,'local',accountRequest,{ok:true,accounts:accountReply.data.accounts}).ok);
 console.log(JSON.stringify({passed:true,checks:checks.length,ownerFeatures:features.length,legacyFallback:true,selectedGrantRoleCapabilityWorkspace:true,crossGrantDenied:true}));

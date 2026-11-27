@@ -82,6 +82,8 @@ export async function mountManagerTeam(host:HTMLElement,crm:any,context:any,vali
   async function mountRoles(r:any,actorProfileKey:string){
     const key=r.key,n=++roleEditorGeneration,roleHost=$('team-role-editor');
     roleEditor?.dispose();roleEditor=undefined;
+    const canManage=context?.owner===true||context?.role==='owner'||context?.capabilities?.includes('access_manage');
+    if(!canManage){roleHost.innerHTML='<p class="access-editor-meta">Полномочия назначает владелец или администратор с правом управления доступом.</p>';return;}
     const actorUid=Number(r.account?.actor_uid);
     if(!Number.isInteger(actorUid)||actorUid<=0){roleHost.innerHTML='<p class="access-editor-meta">Для управления полномочиями нужен связанный аккаунт.</p>';return;}
     roleHost.innerHTML='<p class="access-editor-meta">Загрузка полномочий…</p>';
