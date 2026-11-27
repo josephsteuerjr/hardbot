@@ -447,7 +447,7 @@ function legacyWorkspaceManifest():WorkspaceManifest {
   };
 }
 function currentWorkspaceManifest():WorkspaceManifest {
-  if (context?.access_model === 2 && (crm.platform !== 'mobile' || context.active_workspace !== undefined)) {
+  if (context?.access_model === 2) {
     const active = context.active_workspace as WorkspaceManifest | undefined;
     const modules = active?.schema_version === 1 && context.grant_id
       ? workspaceManifestModules(active).filter(entry => workspaceRegistry.has(workspaceModuleId(entry)))
@@ -562,7 +562,9 @@ async function mountWorkspaceModule(route:string,moduleContext:ModuleContext):Pr
     await view.refresh();return;
   }
   const analystPresentation=['registry','exchange','statistics','team','connection'].includes(route)&&(
-    context?.role==='analyst'||route==='statistics'||workspaceHasModule('statistics')&&!workspaceHasModule('manager-statistics')&&route!=='connection');
+    context?.role==='analyst'||route==='statistics'||
+    route==='exchange'&&context?.role==='owner'&&crm.platform!=='mobile'||
+    workspaceHasModule('statistics')&&!workspaceHasModule('manager-statistics')&&route!=='connection');
   if(analystPresentation){
     const expectedOwner=state.owner,valid=()=>moduleContext.valid()&&generation===renderGeneration;
     const api={...crm,api:(method:string,action:string,body?:any,query?:any)=>crm.api(method,action==='manager-report'?'analyst-report':action==='manager-statistics'?'analyst-statistics':action,body,query),

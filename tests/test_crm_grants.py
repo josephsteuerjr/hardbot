@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 from types import SimpleNamespace
+import uuid
 
 import pytest
 
@@ -330,6 +331,94 @@ def test_owner_is_one_server_global_grant_not_an_employee_entry(crm_world):
     with pytest.raises(CRMError) as exc:
         shared_auth.principal(identity(crm_world, 'employee', manager_actor['uid']))
     assert exc.value.code == 'grant_required'
+
+
+def test_confirmed_account_can_start_with_its_owner_grant(crm_world):
+    from aiohttp.test_utils import TestClient, TestServer
+    from test_crm_exchange import imported
+
+    employee, manager = prepare_shared_person(crm_world)
+    manager = dict(manager, account_bound=True)
+    analyst = dict(manager, role='analyst')
+    assert shared_auth.backfill(manager, activate=True)['equivalent']
+    manager_grant = shared_auth.principal(manager).grant_id
+    with storage.connect() as conn:
+        analyst_grant = grants.upsert(conn, manager['uid'], role='analyst',
+                                      territory='all', capabilities={'analytics', 'exchange'})
+        owner = grants.upsert(conn, manager['uid'], role='owner', territory='all',
+                              capabilities=GRANT_ROLE_CAPABILITIES['owner'], all_contracts=True)
+    employee = dict(employee, account_bound=True)
+    shared_auth.backfill(employee, activate=True)
+
+    async def verify(token, *, kind='manager', device_fingerprint=''):
+        return {
+            'synthetic-confirmed-owner-account': {'manager': manager, 'analyst': analyst}[kind]
+            if kind in {'manager', 'analyst'} else employee,
+            'synthetic-unbound-manager-token': dict(manager, account_bound=False),
+            'synthetic-confirmed-other-actor': employee,
+        }[token]
+
+    async def run():
+        sessions = shared_auth.Sessions(b'o' * 32, verify, audit=lambda *_: None)
+        async with TestClient(TestServer(shared_server.create_app(sessions=sessions))) as client:
+            async def login(headers):
+                response = await client.post('/auth/exchange', headers=headers)
+                assert response.status == 200, await response.text()
+                return await response.json()
+
+            manager_entry = {'X-Pult-Token': 'synthetic-confirmed-owner-account'}
+            owner_preference = {'X-CRM-Workspace': 'owner'}
+            old = await login(manager_entry)
+            assert old['grant_id'] == manager_grant
+            for entry in (manager_entry, {**manager_entry, 'X-CRM-Entry': 'analyst'}):
+                opened = await login({**entry, **owner_preference})
+                assert opened['grant_id'] == owner.grant_id
+                response = await client.get('/api/crm/context',
+                                            headers={'Authorization': 'Bearer ' + opened['token']})
+                assert response.status == 200, await response.text()
+                context = await response.json()
+                assert context['role'] == 'owner' and context['actor_uid'] == manager['uid']
+                assert context['grant_id'] == owner.grant_id
+
+            owner_headers = {'Authorization': 'Bearer ' + opened['token']}
+            async def exchange_book(action, body):
+                response = await client.post('/api/crm/' + action, headers=owner_headers, json=body)
+                assert response.status == 200, await response.text()
+                return await response.json()
+
+            export_request = dict(operation_id=str(uuid.uuid4()), period='2026-11', target_id='general')
+            book = await exchange_book('export', export_request)
+            assert await exchange_book('export', export_request) == book
+            plan = await exchange_book('import-preview', imported(book, {'soft_comment': 'Owner exchange QA'}))
+            operation = dict(operation_id=str(uuid.uuid4()), preview_id=plan['preview_id'],
+                             file_sha256='a' * 64, resolutions={})
+            rejected = await client.post('/api/crm/import-apply',
+                headers={'Authorization': 'Bearer ' + old['token']}, json=operation)
+            assert rejected.status == 409 and (await rejected.json())['error'] == 'grant_changed'
+            first = await exchange_book('import-apply', operation)
+            assert first['changed_rows'] == 1 and len(first['events']) == 1
+            assert await exchange_book('import-apply', operation) == first
+
+            analyst_entry = {**manager_entry, 'X-CRM-Entry': 'analyst'}
+            assert (await login(analyst_entry))['grant_id'] == analyst_grant.grant_id
+            selected = await login({**manager_entry, **owner_preference, 'X-CRM-Grant': manager_grant})
+            assert selected['grant_id'] == manager_grant
+            unbound = await login({'X-Pult-Token': 'synthetic-unbound-manager-token', **owner_preference})
+            assert unbound['grant_id'] == manager_grant
+            other = await login({'X-App-Token': 'synthetic-confirmed-other-actor', **owner_preference})
+            assert other['role'] == 'employee'
+            denied = await client.post('/auth/exchange',
+                headers={'X-App-Token': 'synthetic-confirmed-other-actor', 'X-CRM-Grant': owner.grant_id})
+            assert denied.status == 403
+
+            with storage.connect() as conn:
+                grants.revoke(conn, manager['uid'], owner.grant_id, role='owner')
+            response = await client.get('/api/crm/context',
+                                        headers={'Authorization': 'Bearer ' + opened['token']})
+            assert response.status == 403 and (await response.json())['error'] == 'grant_revoked'
+            assert (await login({**manager_entry, **owner_preference}))['grant_id'] == manager_grant
+
+    asyncio.run(run())
 
 
 def test_current_session_and_authority_grace_do_not_preserve_revoked_grant(crm_world):

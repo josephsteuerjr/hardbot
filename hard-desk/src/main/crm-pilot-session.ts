@@ -33,14 +33,14 @@ function saved(): PilotSession | null {
   } catch { decoded = undefined; return null; }
 }
 
-async function exchange(entry: EntrySource, grantId?: string): Promise<PilotSession> {
+async function exchange(entry: EntrySource, grantId: string|undefined, preferOwner: boolean): Promise<PilotSession> {
   const source = readExistingLogin(entry);
   const header = source.kind === 'employee' ? 'X-App-Token' : source.kind === 'analyst-device' ? 'X-Device-Token' : 'X-Pult-Token';
   const response = await fetchBuffered((url, init) => net.fetch(url, init), pilotBase() + '/auth/exchange', {
     method: 'POST', headers: {[header]: source.credential, 'X-Client-Version': app.getVersion(),
       ...(source.kind === 'analyst' ? {'X-CRM-Entry': 'analyst'} : {}),
       ...(source.deviceFingerprint ? {'X-Device-Id': source.deviceFingerprint} : {}),
-      ...(grantId ? {'X-CRM-Grant': grantId} : {})},
+      ...(grantId ? {'X-CRM-Grant': grantId} : preferOwner ? {'X-CRM-Workspace':'owner'} : {})},
   }, 15000);
   const result = await response.json();
   if (!response.ok || !result.ok) {
@@ -67,16 +67,16 @@ async function exchange(entry: EntrySource, grantId?: string): Promise<PilotSess
 
 export async function pilotCredential(
   expectedEmployee?: string, force = false, source: EntrySource = 'manager', grantId?: string,
-  current: () => boolean = () => true,
+  current: () => boolean = () => true, preferOwner = false,
 ): Promise<string> {
-  let session = force ? null : saved();
+  let session = force || preferOwner ? null : saved();
   let changed = false;
   if (session && ((session.source || 'manager') !== source || session.expires_at < Date.now() / 1000 + 45 ||
       session.fingerprint !== entryFingerprint(source) || grantId !== undefined && session.grant_id !== grantId)) session = null;
   if (!session) {
     changed = true;
-    const key = source + '\n' + (grantId || '');
-    if (!exchanging.has(key)) exchanging.set(key, exchange(source, grantId).finally(() => {exchanging.delete(key);}));
+    const key = JSON.stringify([source, grantId, preferOwner]);
+    if (!exchanging.has(key)) exchanging.set(key, exchange(source, grantId, preferOwner).finally(() => {exchanging.delete(key);}));
     try {
       session = await exchanging.get(key)!;
     } catch (error) {

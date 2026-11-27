@@ -174,6 +174,99 @@ def test_pending_password_own_phone_approval_refresh_and_revocation(crm_world,tm
                     assert db.agent_device_check(credential)[0]!='ok'
     asyncio.run(run())
 
+def test_saved_phone_enters_owner_workspace_and_downloads_with_its_grant(crm_world, tmp_path, monkeypatch):
+    from io import BytesIO
+    from python_calamine import CalamineWorkbook
+    from crm import grants, shared_auth, storage, team_territories
+    from crm.roles import GRANT_ROLE_CAPABILITIES
+    from test_crm_grants import prepare_shared_person
+
+    monkeypatch.setattr(team_territories, 'staff', lambda principal, rows, **_: {
+        row['employee_uuid']: dict(name=row['name'], country='', offices=[]) for row in rows
+    })
+    _, manager = prepare_shared_person(crm_world)
+    manager = dict(manager, account_bound=True)
+    shared_auth.backfill(manager, activate=True)
+    old_grant = shared_auth.principal(manager).grant_id
+    with storage.connect() as conn:
+        owner = grants.upsert(conn, manager['uid'], role='owner', territory='all',
+                              capabilities=GRANT_ROLE_CAPABILITIES['owner'], all_contracts=True)
+    credential = 'synthetic-confirmed-owner-phone'
+
+    async def verify(token):
+        assert token == credential
+        return manager
+
+    async def run():
+        sessions = Sessions(b'p' * 32, verify, audit=lambda *_: None)
+        async with TestServer(shared_app(sessions=sessions)) as crm_server:
+            class Phone(SharedBackend):
+                async def json(self, url, method='GET', headers=None, body=None):
+                    if url == self.primary + '/api/account/login':
+                        return dict(action='ok', role='full', token=credential, username='synthetic')
+                    if url == self.primary + '/api/crm-identity':
+                        assert headers['X-Pult-Token'] == credential
+                        return dict(me=dict(role='manager'))
+                    assert url.startswith(self.crm + '/')
+                    return await super().json(str(crm_server.make_url(url[len(self.crm):])),
+                                              method, headers, body)
+
+            key = tmp_path / 'executor.key'
+            key.write_bytes(b'e' * 32)
+            primary_origin = 'https://hard.rimborso.ru'
+            executor = ServerExecutor(tmp_path / 'workbooks', primary_origin, key)
+            backend = Phone(primary_origin, primary_origin + '/crm-pilot', executor)
+            async with TestClient(TestServer(create_app(backend, tmp_path / 'mobile', key=b'm' * 32))) as client:
+                async def boot(*, startup=False):
+                    headers = {'X-CRM-Workspace': 'owner'} if startup else {}
+                    response = await client.get('/mobile/boot', headers=headers)
+                    assert response.status == 200, await response.text()
+                    return await response.json()
+
+                async def login(grant=None):
+                    initial = await boot()
+                    body = dict(username='synthetic', password='synthetic', device_id='synthetic-phone')
+                    if grant:
+                        body['grant_id'] = grant
+                    response = await client.post('/mobile/login', headers={'X-CRM-CSRF': initial['csrf']}, json=body)
+                    assert response.status == 200, await response.text()
+
+                await login(old_grant)
+                previous = (await boot())['session']
+                assert previous['context']['role'] == 'manager'
+                started = await boot(startup=True)
+                current = started['session']
+                assert current['context']['role'] == 'owner'
+                assert current['context']['grant_id'] == owner.grant_id
+                assert current['context']['actor_uid'] == previous['context']['actor_uid']
+                assert current['owner'] != previous['owner']
+                assert (await boot())['session']['owner'] == current['owner']
+                assert (await boot(startup=True))['session']['owner'] == current['owner']
+                headers = {'X-CRM-CSRF': started['csrf']}
+                download = dict(action='report-preset', operation_id=str(uuid.uuid4()),
+                                grant_id=owner.grant_id, input=dict(preset='daily'))
+                response = await client.post('/mobile/workbook', headers=headers, json=download)
+                assert response.status == 200, await response.text() if not response.ok else ''
+                original = await response.read()
+                with CalamineWorkbook.from_filelike(BytesIO(original)) as book:
+                    assert book.sheet_names
+                retry = await client.post('/mobile/workbook', headers=headers, json=download)
+                assert retry.status == 200 and await retry.read() == original
+                stale = await client.post('/mobile/workbook', headers=headers,
+                                           json={**download, 'grant_id': old_grant})
+                assert stale.status == 409 and (await stale.json())['error'] == 'grant_changed'
+                registry_report = dict(action='analyst-report', operation_id=str(uuid.uuid4()),
+                                       grant_id=owner.grant_id, input=dict(mode='month', month='2026-11'))
+                response = await client.post('/mobile/workbook', headers=headers, json=registry_report)
+                assert response.status == 200, await response.text() if not response.ok else ''
+                with CalamineWorkbook.from_filelike(BytesIO(await response.read())) as book:
+                    assert book.sheet_names
+                await login()
+                assert (await boot())['session']['context']['grant_id'] == owner.grant_id
+
+    asyncio.run(run())
+
+
 def test_team_adapter_uses_registered_primary_routes():
     registered={route.resource.canonical for route in primary.build_app(None).router.routes()}
     async def run():
@@ -187,7 +280,7 @@ def test_team_adapter_uses_registered_primary_routes():
             assert (await backend.request(session,'GET' if resource=='team' else 'POST','manager-access',dict(resource=resource,payload={}),dict(resource=resource)))['ok']
         scoped=dict(session,context=dict(access_model=2,actor_uid=303,grant_id='grant-narrow',role='manager',
             grants=[dict(grant_id='grant-narrow',actor_uid=303,role='manager',capabilities=[])],
-            workspace=dict(tree=[dict(id='team',children=[])])))
+            active_workspace=dict(tree=[dict(id='team',children=[])])))
         scoped_result=await backend.request(scoped,'GET','manager-access',{},dict(resource='team'))
         assert scoped_result['ok'] and scoped_result['employees']==[]
     asyncio.run(run())
@@ -252,8 +345,8 @@ def test_mobile_queue_sends_without_extra_context_when_api_checks_binding(tmp_pa
 
 def test_mobile_grant_switch_isolates_work_and_rejects_stale_envelope(tmp_path):
     contexts={
-        'grant-manager':dict(actor_uid=303,employee_uuid='person-one',role='manager',capabilities=['assign','exchange'],workspace=dict(defaultModule='portfolio',tree=[dict(id='portfolio',children=[]),dict(id='team',children=[])])),
-        'grant-analyst':dict(actor_uid=303,employee_uuid='person-one',role='analyst',capabilities=['exchange'],workspace=dict(defaultModule='registry',tree=[dict(id='registry',children=[]),dict(id='exchange',children=[])])),
+        'grant-manager':dict(actor_uid=303,employee_uuid='person-one',role='manager',capabilities=['assign','exchange'],active_workspace=dict(defaultModule='portfolio',tree=[dict(id='portfolio',children=[]),dict(id='team',children=[])])),
+        'grant-analyst':dict(actor_uid=303,employee_uuid='person-one',role='analyst',capabilities=['exchange'],active_workspace=dict(defaultModule='registry',tree=[dict(id='registry',children=[]),dict(id='exchange',children=[])])),
     }
     grants=[dict(grant_id=key,actor_uid=303,role=value['role'],territory='self',capabilities=value['capabilities']) for key,value in contexts.items()]
     exchanges=[];receipts=[];revoked=set()
@@ -284,8 +377,8 @@ def test_mobile_grant_switch_isolates_work_and_rejects_stale_envelope(tmp_path):
     session_grant=['grant-manager']
     backend=GrantsBackend('https://hard.rimborso.ru','https://hard.rimborso.ru/crm-shared-pilot')
     original_exchange=backend.exchange
-    async def exchange(session):
-        result=await original_exchange(session);session_grant[0]=session['grant_id'];return result
+    async def exchange(session,**kwargs):
+        result=await original_exchange(session,**kwargs);session_grant[0]=session['grant_id'];return result
     backend.exchange=exchange
     async def run():
         app=create_app(backend,tmp_path/'mobile',key=os.urandom(32))
@@ -303,7 +396,7 @@ def test_mobile_grant_switch_isolates_work_and_rejects_stale_envelope(tmp_path):
             assert analyst['session']['owner']!=owner
             assert analyst['session']['context']['role']=='analyst'
             assert analyst['session']['context']['grant_id']=='grant-analyst'
-            assert analyst['session']['context']['workspace']['defaultModule']=='registry'
+            assert analyst['session']['context']['active_workspace']['defaultModule']=='registry'
             headers={'X-CRM-CSRF':analyst['csrf']}
             reserved=await client.post('/mobile/admin',headers=headers,json=dict(action='reserve',args=['synthetic.xlsx']))
             assert reserved.status==200
@@ -404,11 +497,18 @@ def test_mobile_grant_and_logistics_actions_are_in_transport_allowlists():
     assert {'grant-admin','logistics-preview','logistics-apply','logistics-update'} <= POST_ACTIONS
 
 
-def test_owner_executor_uses_manager_identity_and_unprefixed_token(tmp_path,monkeypatch):
+@pytest.mark.parametrize('entry,account_bound,prefix', [
+    ('manager', False, ''), ('manager', True, 'account:'), ('analyst', True, 'account:'),
+])
+def test_owner_executor_uses_confirmed_primary_entry(tmp_path,monkeypatch,entry,account_bound,prefix):
     async def run():
         authority=web.Application()
-        authority.router.add_get('/api/crm-identity',lambda request:web.json_response(
-            dict(subject=dict(actor_uid=303,type='manager'),me=dict(role='manager'))))
+        async def identity(request):
+            assert request.headers['X-Pult-Token']=='owner-credential'
+            assert (request.headers.get('X-CRM-Entry')=='analyst') is (entry=='analyst')
+            return web.json_response(dict(subject=dict(actor_uid=303,type=entry),me=dict(role=entry),
+                                          device=dict(account_bound=account_bound)))
+        authority.router.add_get('/api/crm-identity',identity)
         key=tmp_path/'runtime.key';key.write_bytes(os.urandom(32))
         executor=ServerExecutor(tmp_path/'executor','https://hard.rimborso.ru',key)
         captured={}
@@ -420,11 +520,12 @@ def test_owner_executor_uses_manager_identity_and_unprefixed_token(tmp_path,monk
         async with TestServer(authority) as server,aiohttp.ClientSession() as client:
             executor.primary=str(server.make_url('')).rstrip('/')
             executor.client=client
-            session=dict(owner='mobile:owner',role='owner',credential='manager-credential',credential_header='X-Pult-Token',
-                         entry_role='manager',context=dict(actor_uid=303,employee_uuid='person-one',role='owner',owner=True,access_model=1))
+            session=dict(owner='mobile:owner',role='owner',credential='owner-credential',credential_header='X-Pult-Token',
+                         entry_role=entry,context=dict(actor_uid=303,employee_uuid='person-one',role='owner',
+                                                        owner=True,account_bound=account_bound,access_model=1))
             lease=await executor.ensure(session)
             assert lease['url']=='http://127.0.0.1:54321'
-        assert captured['token']=='manager-credential'
+        assert captured['token']==prefix+'owner-credential'
         assert captured['actor']==303
     asyncio.run(run())
 
@@ -467,7 +568,7 @@ def test_scoped_manager_proxy_filters_team_and_every_mutation():
         access_model=2,actor_uid=303,grant_id='narrow',role='manager',
         staff=[dict(name='Allowed person',employee_uuid='person-allowed',actor_uids=[101])],
         grants=[dict(grant_id='narrow',actor_uid=303,role='manager',capabilities=['assign'])],
-        workspace=dict(tree=[dict(id='team',children=[])])))
+        active_workspace=dict(tree=[dict(id='team',children=[])])))
     team=dict(ok=True,employees=[
         dict(employee='Allowed person',account=dict(username='allowed',actor_uid=101,devices=[dict(id=55)])),
         dict(employee='Outside person',account=dict(username='outside',actor_uid=202,devices=[dict(id=66)]))])
@@ -506,7 +607,7 @@ def test_scoped_admin_proxy_allows_only_safe_reads_and_filters_accounts():
         access_model=2,actor_uid=303,grant_id='narrow',role='analyst',
         staff=[dict(name='Allowed person',employee_uuid='person-allowed',actor_uids=[101])],
         grants=[dict(grant_id='narrow',actor_uid=303,role='analyst',capabilities=['exchange'])],
-        workspace=dict(tree=[dict(id='exchange',children=[])])))
+        active_workspace=dict(tree=[dict(id='exchange',children=[])])))
     class Executor:
         async def admin(self,session,path,body):
             if path=='/state':return dict(ok=True,data=dict(busy=False))
@@ -538,3 +639,9 @@ def test_active_mobile_workspace_controls_module_access():
     assert not workspace_has(session, 'exchange')
     session['context']['active_workspace'] = {'tree': [{'id': 'future-section', 'children': {}}]}
     assert not workspace_has(session, 'exchange')
+    session['context']['active_workspace'] = {'tree': []}
+    assert not workspace_has(session, 'exchange')
+    del session['context']['active_workspace']
+    assert not workspace_has(session, 'exchange')
+    session['context']['access_model'] = 1
+    assert workspace_has(session, 'exchange')

@@ -63,7 +63,8 @@ def create_app(*, sessions=None):
         grant_id = request.headers.get('X-CRM-Grant', '').strip() or None
         result = await sessions.exchange(credential, kind=kind,
                                         device_fingerprint=request.headers.get('X-Device-Id', ''),
-                                        grant_id=grant_id)
+                                        grant_id=grant_id,
+                                        prefer_owner=request.headers.get('X-CRM-Workspace') == 'owner')
         return web.json_response({'ok': True, **result})
 
     async def health(request):

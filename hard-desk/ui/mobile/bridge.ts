@@ -14,6 +14,7 @@ const listeners=new Set<(event:any)=>void>();
 const canonical=(v:any):string=>JSON.stringify(v,(_,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 const background=(work:Promise<any>)=>{void work.catch(()=>emit({type:'storage-error',text:'Не удалось сохранить данные на телефоне. Оставьте окно открытым и повторите действие.'}));};
 let current:any=null,csrf='',offline=false,flushing:Promise<any>|null=null,liveTimer:ReturnType<typeof setTimeout>,polling=false;
+let checkingSavedWorkspace=true;
 let expiryTimer:ReturnType<typeof setTimeout>;
 let retentionTimer:ReturnType<typeof setTimeout>;
 let retentionReady:Promise<void>|undefined;
@@ -27,14 +28,15 @@ let initialPerson='';
 const grantId=(context=current?.context)=>context?.access_model===2?context.grant_id||null:null;
 const grantScope=(context=current?.context)=>JSON.stringify([context?.actor_uid??null,grantId(context),context?.policy_revision||0]);
 const operationScope=(context=current?.context)=>JSON.stringify([context?.actor_uid??null,grantId(context)]);
-const workspace=(context=current?.context)=>context?.access_model===2 && context.active_workspace!==undefined
+const workspace=(context=current?.context)=>context?.access_model===2
   ? context.active_workspace : context?.workspace;
 const hasModule=(id:string,context=current?.context)=>{
   const visit=(nodes:unknown):boolean=>Array.isArray(nodes)&&nodes.some(node=>node?.id===id||visit(node?.children));
   const tree=workspace(context)?.tree;
   return Array.isArray(tree)?visit(tree):context?.access_model!==2;
 };
-const defaultSection=()=>workspace()?.defaultModule||workspace()?.default_module||(current?.context?.role==='analyst'?'registry':'portfolio');
+const defaultSection=()=>workspace()?.defaultModule||workspace()?.default_module||
+  (current?.context?.access_model===2?'connection':current?.context?.role==='analyst'?'registry':'portfolio');
 const serverRole=(context=current?.context)=>context?.access_model===2?context.grants?.find((grant:any)=>grant.grant_id===grantId(context)&&String(grant.actor_uid)===String(context.actor_uid))?.role:context?.role;
 const fieldAllowed=()=>['employee','owner'].includes(serverRole())&&hasModule('field')&&(current?.context?.capabilities||[]).includes('visit');
 let connectionHost:HTMLElement|undefined,connectionResponse:Reply|undefined;
@@ -169,7 +171,8 @@ async function request(path:string,body?:any,timeout=120000):Promise<Reply>{
   const startedOwner=current?.owner;
   if(offline||!navigator.onLine)return {ok:false,status:0,text:'Нет связи. Неотправленные действия сохранены на телефоне.'};
   try{
-    const response=await fetch('./'+path,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CRM-CSRF':csrf},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
+    const response=await fetch('./'+path,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CRM-CSRF':csrf,
+      ...(path==='boot'&&checkingSavedWorkspace?{'X-CRM-Workspace':'owner'}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
     const data=await response.json();
     if(current?.owner!==startedOwner)return {ok:false,status:401,text:'Вход изменился. Исходная работа сохранена.'};
     const revokedOwner=data.revoked_owner||
@@ -187,6 +190,15 @@ async function request(path:string,body?:any,timeout=120000):Promise<Reply>{
 async function initialize(){
   initializing ??= loadSession().finally(()=>{initializing=null;});
   return initializing;
+}
+async function refreshWorkspace(){
+  const before=current?.owner,scope=grantScope();
+  const response=await initialize();
+  if(before!==current?.owner||scope!==grantScope()){
+    navigationTarget=current?defaultSection():'connection';
+    emit({type:'identity',owner:current?.owner},true);
+  }
+  return response;
 }
 async function carryLegacyWork(previous:any,next:any){
   if(!previous?.owner||!next?.owner||previous.owner===next.owner||previous.context?.access_model===2)return;
@@ -252,6 +264,7 @@ async function loadSession():Promise<Reply>{
   }
   if(response.ok){
     csrf=response.data.csrf;
+    checkingSavedWorkspace=false;
     const next=response.data.session||null;
     if(next?.owner&&await vault.update(next.owner,'workspace-revoked',value=>value>=checkedAt?value:null)){
       closeWorkspace(next.owner,true);
@@ -600,15 +613,7 @@ export const bridge:any={
     if(input.action==='account-registration-options')return request('registration');
     if(input.action==='account-registration-lookup')return request('registration',
       {action:'lookup-employee',query:input.query,code:input.code});
-    if(input.action==='refresh'){
-      const before=current?.owner,scope=grantScope();
-      const response=await initialize();connectionResponse=response;
-      if(before!==current?.owner||scope!==grantScope()){
-        navigationTarget=current?defaultSection():'connection';
-        emit({type:'identity',owner:current?.owner},true);
-      }
-      return response;
-    }
+    if(input.action==='refresh')return connectionResponse=await refreshWorkspace();
     if(input.action==='offline'){offline=!!input.value;if(!offline)background(flush());return {ok:true};}
     const installation=await vault.get(deviceScope,'installation');
     const device_id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(installation)))).map(v=>v.toString(16).padStart(2,'0')).join('');
@@ -616,7 +621,7 @@ export const bridge:any={
     if(input.action==='login'||input.action==='logout')legacyTried=true;
     const response=input.action==='grant'?await request('api',{method:'POST',action:'grant',body:{grant_id:input.grant_id}}):await request(input.action==='logout'?'logout':input.action==='password'?'password':'login',{...input,device_id,device_label:navigator.userAgent.slice(0,120)});
     connectionResponse=response;
-    if(response.ok){await initialize();navigationTarget=current?defaultSection():'connection';emit({type:'identity',owner:current?.owner},true);background(flush());}else renderGrantPicker();return response;
+    if(response.ok){checkingSavedWorkspace=false;await initialize();navigationTarget=current?defaultSection():'connection';emit({type:'identity',owner:current?.owner},true);background(flush());}else renderGrantPicker();return response;
   },workbook,document:documentFile,visitPhoto:(contract:string,file:File,expected:string)=>queueFile(contract,file,authority(expected),true),admin,win:()=>{},
   visitPhotoQueue:(form:string,expected:string)=>({
     stage:async(contract:string,files:File[])=>{
@@ -641,7 +646,7 @@ export const bridge:any={
     });if(connectionHost===host)renderGrantPicker();
   },
 };
-window.addEventListener('online',()=>{background(initialize().then(()=>flush()));});
+window.addEventListener('online',()=>{background(refreshWorkspace().then(()=>flush()));});
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden)background(checkWorkRetention(false).then(()=>initialize()).then(()=>flush()));
+  if(!document.hidden)background(checkWorkRetention(false).then(()=>refreshWorkspace()).then(()=>flush()));
 });

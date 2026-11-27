@@ -17,13 +17,16 @@ GRANTS=[
 class GrantsBackend(SyntheticBackend):
  synthetic=False
  def __init__(self,home):
-  super().__init__(home);self.crm='synthetic://mobile-composition';self.base_context=None;self.commands=[];self.revoked=set()
+  super().__init__(home);self.crm='synthetic://mobile-composition';self.base_context=None;self.commands=[];self.revoked=set();self.manifest_case='valid'
  def public_context(self,grant_id):
   value=copy.deepcopy(self.base_context)
   value.update(grant_id=grant_id,grants=copy.deepcopy(GRANTS),access_model=2,policy_revision=1)
   value['workspace']=dict(schema_version=1,revision=1,defaultModule='portfolio',tree=[dict(id='portfolio',title='Портфель',icon='briefcase',order=100,children=[],scopes=[]),dict(id='queue',title='Отправки',icon='outbox',order=200,children=[],scopes=[]),dict(id='connection',title='Подключение',icon='plug',order=300,children=[],scopes=[])])
   value['active_workspace']=copy.deepcopy(value['workspace'])
   value['workspace']['tree'].append(dict(id='team',title='Команда',children=[]))
+  if self.manifest_case=='missing':value.pop('active_workspace')
+  if self.manifest_case=='empty':value['active_workspace']['tree']=[]
+  if self.manifest_case=='unknown':value['active_workspace']['tree']=[dict(id='future',children=[])]
   return value
  async def login(self,body):
   self.base_context=await self.rpc('employee','context',method='GET')
@@ -87,11 +90,20 @@ try:
   page.wait_for_function('()=>document.querySelector("#grant-test #mobile-connect-result")?.textContent.includes("отозвано")')
   assert page.evaluate('()=>crm.state().then(s=>s.context?.grant_id)')=='grant-b'
   page.wait_for_timeout(500);assert backend.commands==[]
+  for case in ('missing','empty','unknown'):
+   backend.manifest_case=case
+   page.reload()
+   page.wait_for_function('()=>window.crm?.state().then(s=>s.context?.grant_id==="grant-b")')
+   page.locator('nav [data-section=connection]').wait_for(state='attached')
+   assert page.locator('nav [data-section]').evaluate_all('(buttons)=>buttons.map(b=>b.dataset.section)')==['connection']
+  backend.manifest_case='valid'
+  page.reload()
+  page.locator('nav [data-section=portfolio]').wait_for(state='attached')
   fresh=browser.new_context();login=fresh.new_page();login.goto(state['url']);login.locator('#mobile-login').wait_for()
   login.locator('#mobile-login input[name=username]').fill('synthetic');login.locator('#mobile-login input[name=password]').fill('synthetic');login.locator('#mobile-login button[type=submit]').click()
   login.locator('[data-grant-picker] select').wait_for();assert login.locator('[data-grant-picker] option').count()==2
   fresh.close()
-  evidence=dict(passed=True,owner_stable=True,offline_grant_bound=True,revoked_grant_not_replayed=True,server_grant_picker=True,commands=backend.commands)
+  evidence=dict(passed=True,owner_stable=True,offline_grant_bound=True,revoked_grant_not_replayed=True,server_grant_picker=True,unknown_manifest_recovery=True,commands=backend.commands)
   (qa/'chromium-composition.json').write_text(json.dumps(evidence,ensure_ascii=False,indent=2),encoding='utf-8')
   print('Chromium mobile composition: separate grant storage and revoked offline work isolation PASS',flush=True)
   browser.close()

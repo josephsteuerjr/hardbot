@@ -140,12 +140,14 @@ const stopQueueChanges = queue.onChange(authority => {
 app.once('will-quit', stopQueueChanges);
 let authorityGeneration = 0;
 let switchingWorkspace = false;
+let checkingSavedWorkspace = true;
 
 function authorityChanged(): queue.Result {
   return {ok:false, status:409, data:{error:'grant_changed'}, text:'Рабочее место изменилось. Повторите действие.'};
 }
 
 function forgetAuthority(message: string) {
+  checkingSavedWorkspace = true;
   authorityGeneration++;
   live.stop();
   analystRuntime.stop();
@@ -370,7 +372,7 @@ const actions = new Set([
 ]);
 async function transport(
   method: string, action: string, body?: any, query?: any, binding?: queue.AuthorityBinding,
-  selectedGrant?: string,
+  selectedGrant?: string, preferOwner = false,
 ): Promise<queue.Result> {
   if (!actions.has(action) || !["GET", "POST"].includes(method))
     return { ok: false, status: 400, text: "Неизвестный запрос." };
@@ -401,7 +403,7 @@ async function transport(
   if (demo()) return local(action, body, query, method);
   const generation = authorityGeneration;
   const current = () => generation === authorityGeneration;
-  const grant = selectedGrant ?? currentContext?.grant_id ?? undefined;
+  const grant = selectedGrant ?? (preferOwner ? undefined : currentContext?.grant_id ?? undefined);
   const entryRole = role();
   const base = origin();
   const source = shared() ? entrySource() : undefined;
@@ -409,7 +411,7 @@ async function transport(
   try {
     const previous = readSettings().crmLast as any;
     const expected = currentContext?.employee_uuid || (previous?.origin === base ? previous.context?.employee_uuid : undefined);
-    let token = source ? await pilotCredential(expected, false, source, grant, current) : entryRole === "employee" ? readFieldToken() : readToken();
+    let token = source ? await pilotCredential(expected, false, source, grant, current, preferOwner) : entryRole === "employee" ? readFieldToken() : readToken();
     if (!current()) return authorityChanged();
     if (!base || !token) return {ok: false, status: 401, text: "Войдите в CRM."};
     const url = new URL(source ? pilotBase() + "/api/crm/" + action : "/api/crm/" + action, base);
@@ -427,7 +429,7 @@ async function transport(
     let response = await request(token), value = await response.json();
     if (!current()) return authorityChanged();
     if (source && response.status === 401 && ["pilot_session_expired","pilot_session_invalid"].includes(value.error)) {
-      token = await pilotCredential(expected, true, source, grant, current);
+      token = await pilotCredential(expected, true, source, grant, current, preferOwner);
       if (!current()) return authorityChanged();
       response = await request(token); value = await response.json();
       if (!current()) return authorityChanged();
@@ -510,9 +512,9 @@ async function managerAccess(method:string,body:any,query:any):Promise<queue.Res
 
 async function send(
   method: string, action: string, body?: any, query?: any, binding?: queue.AuthorityBinding,
-  selectedGrant?: string,
+  selectedGrant?: string, preferOwner = false,
 ): Promise<queue.Result> {
-  const result=await transport(method,action,body,query,binding,selectedGrant);
+  const result=await transport(method,action,body,query,binding,selectedGrant,preferOwner);
   if(result.ok)lastConfirmedAt=new Date().toISOString();
   const stage=['registry-edit','command','active-time'].includes(action)?'save':'api';
   diagnostic(stage,result.ok?'confirmed':result.status===401?'login_required':result.status===403?'access_denied':result.status===409?'requires_review':result.status===0?'network_unavailable':'api_error',result.ok,{status:result.status});
@@ -569,8 +571,9 @@ const analystRuntime=new AnalystRuntime({home:data,window:()=>win,synthetic:demo
     }
     if (!Number.isSafeInteger(actor) || !actor || (previousActor !== undefined && previousActor !== actor) || !valid())
       throw Error('Изменилась личность администратора.');
+    const accountCredential = login.kind==='analyst' || login.kind==='manager' && result.data.account_bound===true || CRM_REHEARSAL;
     return {owner:expected,actor,context:result.data,url:primaryOrigin(),
-      token:(login.kind==='analyst'||CRM_REHEARSAL?'account:':'')+login.credential,fingerprint,
+      token:(accountCredential?'account:':'')+login.credential,fingerprint,
       existingProfile: STABLE_CRM && product.id === 'analyst' && source === 'analyst' && !isolatedProfile, profileUrl:login.profileUrl,current:valid};
   }});
 
@@ -582,9 +585,12 @@ app.once('will-quit',()=>live.stop());
 
 async function identify(previous = readSettings().crmLast as any, selectedGrant?: string) {
   const generation = authorityGeneration;
-  const result = await send("GET", "context", undefined, undefined, undefined, selectedGrant);
+  const previousOwner = owner;
+  const preferOwner = checkingSavedWorkspace && !selectedGrant && shared();
+  const result = await send("GET", "context", undefined, undefined, undefined, selectedGrant, preferOwner);
   if (generation !== authorityGeneration) return result.ok ? authorityChanged() : result;
   if (result.ok) {
+    checkingSavedWorkspace = false;
     const next = result.data;
     const nextOwner = origin() + "\n" + next.employee_uuid +
       (next.actor_uid !== undefined ? "\n" + next.actor_uid : "") +
@@ -622,6 +628,7 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
         context: currentContext,
       },
     });
+    if (preferOwner && previousOwner && previousOwner !== owner) notifyChanged('identity');
     const identifiedOwner = owner;
     clock = null;
     void send("POST", "anchor", {
@@ -629,14 +636,14 @@ async function identify(previous = readSettings().crmLast as any, selectedGrant?
     }).then(anchor => {
       if (owner === identifiedOwner && anchor.ok) clock = {...anchor.data, monotonic:performance.now()};
     }).catch(() => {});
-  } else if (result.status === 401 || result.status === 403) {
-    if(config())forgetAuthority(result.text || "Сервер не подтвердил доступ.");
-  } else {
+  } else if (result.status === 0 || result.status >= 500) {
     const previous = readSettings().crmLast as any;
     if (previous?.origin === origin() && previous?.role === role()) {
       owner = previous.owner;
       currentContext = previous.context;
     }
+  } else if(config()) {
+    forgetAuthority(result.text || "Сервер не подтвердил доступ.");
   }
   return result;
 }
@@ -789,7 +796,8 @@ app
     if(STABLE_CRM&&!isolatedProfile&&!config()&&savedAccount.available&&!savedAccount.pending){
       const fingerprint=savedAccountFingerprint();
       try {
-        await pilotCredential(undefined,true,'crm');
+        await pilotCredential(undefined,true,'crm',undefined,undefined,true);
+        checkingSavedWorkspace = false;
         writeSettings({crmConnection:{mode:'remote',server:pilotBase(),source:'crm',auth:'existing-login'}});
       } catch(error) {
         if(!requireFreshAccountLogin(fingerprint,Number((error as any)?.status)))
@@ -806,7 +814,8 @@ app
       const source=candidates.find(id=>logins.some(login=>login.source===id&&login.available));
       if (source) {
         try {
-          await pilotCredential(undefined,true,source);
+          await pilotCredential(undefined,true,source,undefined,undefined,true);
+          checkingSavedWorkspace = false;
           writeSettings({crmConnection:{mode:'remote',server:pilotBase(),source,auth:'existing-login',
             role:source==='analyst'||source==='manager'?source:'employee'}});
         } catch { connectionNotice='Сохранённый вход не подтверждён. Проверьте подключение или войдите в CRM.'; }
@@ -1048,12 +1057,13 @@ app
         writeSettings({crmConnection:undefined,crmLast:undefined,crmExplicitEntry:true});
         if(input.action==='account-logout'||(result.data as any).pending)return result;
         const fingerprint=savedAccountFingerprint();
-        try{await pilotCredential(undefined,true,'crm',input.grant_id);}
+        try{await pilotCredential(undefined,true,'crm',input.grant_id,undefined,!input.grant_id);}
         catch(error){
           if(requireFreshAccountLogin(fingerprint,Number((error as any)?.status)))
             return {ok:true,data:{pending:true}};
           throw error;
         }
+        checkingSavedWorkspace = false;
         writeSettings({crmConnection:{mode:'remote',source:'crm',server:pilotBase(),auth:'existing-login'}});
         offline=false;return identify(priorWorkspace, input.grant_id);
       }
@@ -1067,9 +1077,10 @@ app
         if (switchingWorkspace) return authorityChanged();
         switchingWorkspace = true;
         try {
-          await pilotCredential(undefined, true, source, input.grant_id);
+          await pilotCredential(undefined, true, source, input.grant_id, undefined, !input.grant_id);
           const priorWorkspace = readSettings().crmLast as any;
           forgetAuthority('');
+          checkingSavedWorkspace = false;
           writeSettings({crmConnection: {mode: "remote", role: source === 'manager' || source === 'analyst' ? source : 'employee', source,
             server: pilotBase(), auth: "existing-login"}, crmLast: undefined});
           connectionNotice = "";

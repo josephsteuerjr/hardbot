@@ -107,6 +107,7 @@ def acknowledge(conn, principal, operation, body, result, at):
         "INSERT INTO crm_commands VALUES(?,?,?,?,?)",
         (principal.actor_uid, operation, digest(body), canonical(result), at),
     )
+    return result
 
 
 def audit(conn, principal, kind, target, detail=None):

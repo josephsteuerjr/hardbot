@@ -177,7 +177,7 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         analyst = action == 'analyst-report'
         context = session['context']
         require_grant_workspace(session, 'statistics' if analyst else 'manager-statistics',
-                                {'analyst'} if analyst else {'manager', 'owner'},
+                                {'analyst', 'owner'} if analyst else {'manager', 'owner'},
                                 None if context.get('owner') else 'analytics')
         grant = selected_grant(session)
         value = (operation_binding(session), context.get('role'), context.get('timezone'),
@@ -255,6 +255,10 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
                     raise CRMError('Вход изменился. Исходная работа сохранена.','identity_changed',401)
                 bind_owner(candidate)
                 session=candidate
+            if (not backend.synthetic and session['context'].get('account_bound') is True
+                    and request.headers.get('X-CRM-Workspace')=='owner'):
+                await backend.restore_owner(session)
+                bind_owner(session)
             keep_login(session)
         sid=sessions.write(session,request['mobile_sid'] if request['mobile_session'] else None)
         public={k:session[k] for k in ('owner','context','synthetic','expires_at') if k in session}

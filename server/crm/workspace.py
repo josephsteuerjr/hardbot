@@ -116,11 +116,11 @@ def _role_modules(role, capabilities, server_operator, *, grants_mode):
     return result
 
 
-def _node(module_id, order, children=()):
+def _node(module_id, order, children=(), *, title=None):
     definition = _MODULES[module_id]
     return dict(
         id=module_id,
-        title=definition["title"],
+        title=title or definition["title"],
         icon=definition["icon"],
         order=order,
         children=list(children),
@@ -188,6 +188,7 @@ def manifest(principal, requested_module=None, *, active_grant=False):
         children["connection"] = ["queue"]
     if not identifiers:
         identifiers = ["connection"]
+    owner_titles = {'manager-statistics': 'Показатели команды', 'statistics': 'Отчёты по реестру'} if principal.owner else {}
     tree = []
     for index, key in enumerate(identifiers):
         nested = [
@@ -195,7 +196,7 @@ def manifest(principal, requested_module=None, *, active_grant=False):
             for child_index, child in enumerate(children.get(key, ()))
             if child not in identifiers
         ]
-        tree.append(_node(key, (index + 1) * 100, nested))
+        tree.append(_node(key, (index + 1) * 100, nested, title=owner_titles.get(key)))
     preferred = ("registry", "portfolio", "connection") if principal.role == "analyst" else (
         ("logistics", "connection") if principal.role == "logistic"
         else ("portfolio", "registry", "logistics", "connection")

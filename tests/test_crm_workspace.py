@@ -136,6 +136,8 @@ def test_active_owner_workspace_respects_the_separate_server_operator_gate():
     )]
     active = workspace.manifest(value, active_grant=True)
     assert ids(active) == [key for key in workspace.catalog_ids() if key != "operator"]
+    assert workspace.require(active, 'manager-statistics')['title'] == 'Показатели команды'
+    assert workspace.require(active, 'statistics')['title'] == 'Отчёты по реестру'
     assert "operator" in ids(workspace.manifest(value))
 
 

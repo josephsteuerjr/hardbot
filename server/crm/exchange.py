@@ -128,7 +128,7 @@ def export(principal, body):
             ),
         )
         result = dict(manifest=manifest, fields=fields(), rows=output)
-        store.acknowledge(conn, principal, operation, body, result, at)
+        result = store.acknowledge(conn, principal, operation, body, result, at)
         store.audit(
             conn,
             principal,
@@ -262,6 +262,8 @@ def preview(principal, body):
         snapshot, changes, counts, state_hash = _snapshot(conn, principal, body)
         identifier = str(uuid.uuid4())
         plan = dict(input=body, changes=changes, counts=counts)
+        if principal.access_model == 2:
+            plan['grant_id'] = principal.grant_id
         conn.execute(
             "INSERT INTO crm_import_previews VALUES(?,?,?,?,?,?,?,?)",
             (
@@ -309,6 +311,9 @@ def apply(principal, body):
         if instant(item["created_at"]) < instant(at) - timedelta(hours=24):
             raise CRMError("Выполните новую сверку.", "preview_expired", 409)
         plan = json.loads(item["plan_json"])
+        if 'grant_id' in plan and plan['grant_id'] != principal.grant_id:
+            raise CRMError('Предпросмотр принадлежит другому полномочию. Выполните сверку заново.',
+                           'grant_changed', 409)
         if body.get("file_sha256") != plan["input"]["file_sha256"]:
             raise CRMError("Выбран другой файл.", "file_changed", 409)
         _, changes, counts, state_hash = _snapshot(conn, principal, plan["input"])
@@ -390,7 +395,7 @@ def apply(principal, body):
             "UPDATE crm_import_previews SET consumed_by=? WHERE preview_id=?",
             (operation, item["preview_id"]),
         )
-        store.acknowledge(conn, principal, operation, body, result, at)
+        result = store.acknowledge(conn, principal, operation, body, result, at)
         store.audit(conn, principal, "import", operation, {"rows": len(selected)})
         conn.commit()
         return result

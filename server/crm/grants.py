@@ -180,7 +180,7 @@ def _project(conn, legacy, grant, access_model, policy_revision, available):
 
 
 def resolve(conn, legacy, *, role=None, grant_id=None, allow_owner=False, force_model=None,
-            account_bound=False):
+            account_bound=False, prefer_owner=False):
     row = _access(conn, legacy.actor_uid)
     access_model = int(row["access_model"]) if row else LEGACY_MODEL
     revision = int(row["policy_revision"]) if row else 0
@@ -196,9 +196,12 @@ def resolve(conn, legacy, *, role=None, grant_id=None, allow_owner=False, force_
         )
     if account_bound:
         available = tuple(grant for grant in available if grant.role != 'owner' or allow_owner)
+    selection_role = None if account_bound and grant_id else role
+    if (prefer_owner and account_bound and allow_owner and grant_id is None
+            and any(grant.role == 'owner' for grant in available)):
+        selection_role = 'owner'
     try:
-        selected = choose(available, role=None if account_bound and grant_id else role,
-                          grant_id=grant_id, allow_owner=allow_owner)
+        selected = choose(available, role=selection_role, grant_id=grant_id, allow_owner=allow_owner)
     except CRMError as exc:
         if account_bound and exc.code == 'grant_required':
             raise _error(str(exc), exc.code, exc.status, {

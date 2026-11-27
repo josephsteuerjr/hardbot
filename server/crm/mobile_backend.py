@@ -61,7 +61,7 @@ def server_capabilities(session):
 def workspace_has(session,*modules):
     context=session.get('context') or {}
     model = context.get('access_model', session.get('access_model', 1))
-    manifest = context.get('active_workspace', context.get('workspace')) if model == 2 else context.get('workspace')
+    manifest = context.get('active_workspace') if model == 2 else context.get('workspace')
     tree = manifest.get('tree') if isinstance(manifest, dict) else None
     if tree is None:
         return model != 2
@@ -219,8 +219,9 @@ class SharedBackend:
             if key in session:value.setdefault(key,session[key])
         if session.get('entry_role'):value.setdefault('entry_role',session['entry_role'])
         return value
-    async def exchange(self,session):
+    async def exchange(self,session,*,prefer_owner=False):
         headers=self.headers(session)
+        if prefer_owner:headers['X-CRM-Workspace']='owner'
         if session.get('grant_id') is not None:headers['X-CRM-Grant']=session['grant_id']
         exchanged=await self.json(self.crm+'/auth/exchange','POST',headers=headers)
         session['crm_session']=exchanged['token']
@@ -231,7 +232,7 @@ class SharedBackend:
     async def activate(self,session):
         identity=await self.json(self.primary+'/api/crm-identity',headers=self.headers(session))
         session['entry_role']=identity['me']['role']
-        await self.exchange(session)
+        await self.exchange(session,prefer_owner=session.get('grant_id') is None)
         session['context']=await self.request(session,'GET','context')
         session['role']=session['context']['role']
         session.pop('pending',None)
@@ -246,6 +247,29 @@ class SharedBackend:
             else:session.pop(key,None)
         session.pop('pending',None)
         return session['context']
+    async def restore_owner(self,session):
+        previous=session['context']
+        if (previous.get('access_model')!=2 or previous.get('role')=='owner'
+                or previous.get('account_bound') is not True
+                or session.get('entry_role') not in {'manager','full','analyst'}):
+            return
+        owners=[grant for grant in previous.get('grants', ())
+                if grant['role']=='owner' and grant['territory']=='all'
+                and str(grant['actor_uid'])==str(previous['actor_uid'])]
+        default=[grant for grant in owners if grant.get('is_default')]
+        choices=default or owners
+        if len(choices)!=1:return
+        candidate=dict(session)
+        try:
+            context=await self.select_grant(candidate,choices[0]['grant_id'])
+        except CRMError as exc:
+            if exc.code=='grant_revoked':return
+            raise
+        if (str(context['actor_uid'])!=str(previous['actor_uid'])
+                or context['employee_uuid']!=previous['employee_uuid'] or context['role']!='owner'):
+            raise CRMError('Вход изменился. Исходная работа сохранена.','identity_changed',401)
+        session.update(candidate)
+
     async def resume(self, credential, entry_role):
         if not isinstance(credential, str) or not re.fullmatch(r'[A-Za-z0-9_-]{20,512}', credential):
             raise CRMError('Сохранённый вход недоступен.', 'session', 401)
@@ -442,14 +466,19 @@ class WindowsExecutor:
     async def ensure(self,session):
         owner=session['owner'];folder=self.home/hashlib.sha256(owner.encode()).hexdigest();folder.mkdir(parents=True,exist_ok=True)
         owner_access=session['context'].get('owner') is True
-        async with self.client.get(self.primary+'/api/crm-identity',headers={'X-Pult-Token':session['credential']},
+        analyst_entry=session.get('entry_role', 'manager' if owner_access else 'analyst')=='analyst'
+        headers={'X-Pult-Token':session['credential']}
+        if analyst_entry:headers['X-CRM-Entry']='analyst'
+        async with self.client.get(self.primary+'/api/crm-identity',headers=headers,
                 allow_redirects=False,timeout=aiohttp.ClientTimeout(total=10)) as response:
             value=await response.json()
-            roles={'manager','full'} if owner_access else {'analyst'}
+            roles={'manager','full'} if owner_access and not analyst_entry else {'analyst'}
             if response.status!=200 or value.get('subject',{}).get('actor_uid')!=session['context']['actor_uid'] or value.get('me',{}).get('role') not in roles:
                 raise CRMError('Доступ администратора отозван. Задания сохранены.','authority_denied',403)
         await self.crm_context(session)
-        binding=hashlib.sha256(session['credential'].encode()).hexdigest()
+        uses_account=analyst_entry or value.get('device', {}).get('account_bound') is True
+        token=('account:' if uses_account else '')+session['credential']
+        binding=hashlib.sha256((token if owner_access else session['credential']).encode()).hexdigest()
         lease=self.state.read(folder/'runtime.bin');live=False
         if lease:
             if not re.fullmatch(r'http://127\.0\.0\.1:\d{1,5}',lease.get('url','')):raise CRMError('Повреждён адрес исполнителя.','executor_state',503)
@@ -464,7 +493,7 @@ class WindowsExecutor:
         if not live:
             env=dict(os.environ,PYTHONIOENCODING='utf-8',HARD_PULT_SETTINGS=str(folder/'settings.json'),HARD_PULT_PROTECT_TOKENS='1',HARD_CLIENT_VERSION='3.3.0',HARD_CLIENT_PRODUCT='analyst')
             if self.key_file:env.update(HARD_CRM_RUNTIME_KEY_FILE=str(self.key_file),HARD_CRM_SERVER_XLSX='1')
-            child,url,secret=await start_runtime(folder,['--crm-analyst'],env,dict(actor=session['context']['actor_uid'],url=self.primary,token=('' if owner_access else 'account:')+session['credential']),'HARD-BACKEND')
+            child,url,secret=await start_runtime(folder,['--crm-analyst'],env,dict(actor=session['context']['actor_uid'],url=self.primary,token=token),'HARD-BACKEND')
             self.children[owner]=child
             lease=dict(url=url,secret=secret,binding=binding,pid=child.pid)
             self.state.write(folder/'runtime.bin',lease)

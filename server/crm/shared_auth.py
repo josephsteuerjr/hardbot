@@ -205,15 +205,16 @@ def _legacy_principal(conn, identity):
                      account_bound=identity.get('account_bound') is True,
                      registered_manager=bool(registered_manager), primary_manager_scope=primary_scope,
                      primary_team_verified=identity.get('manager_team') is not None)
-    return legacy, role, authority_role in {'manager', 'full'}
+    allow_owner = authority_role in {'manager', 'full'} or (authority_role == 'analyst' and legacy.account_bound)
+    return legacy, role, allow_owner
 
 
-def principal(identity, *, grant_id=None):
+def principal(identity, *, grant_id=None, prefer_owner=False):
     from . import grants
     with storage.connect(readonly=True) as conn:
         legacy, role, allow_owner = _legacy_principal(conn, identity)
         return grants.resolve(conn, legacy, role=role, grant_id=grant_id, allow_owner=allow_owner,
-                              account_bound=identity.get('account_bound') is True)
+                              account_bound=legacy.account_bound, prefer_owner=prefer_owner)
 
 
 def backfill(identity, *, activate=False, expected_revision=None):
@@ -250,8 +251,10 @@ class Sessions:
         nonce=os.urandom(12)
         return base64.urlsafe_b64encode(nonce+self.cipher.encrypt(nonce,canonical(payload).encode(),AUDIENCE+b':background')).decode()
 
-    async def _resolve(self, identity, grant_id=None):
+    async def _resolve(self, identity, grant_id=None, *, prefer_owner=False):
         kwargs = {'grant_id': grant_id} if grant_id is not None else {}
+        if prefer_owner:
+            kwargs['prefer_owner'] = True
         return await asyncio.to_thread(self.resolve, identity, **kwargs)
 
     async def background_principal(self, sealed):
@@ -332,7 +335,7 @@ class Sessions:
             self._authority_cache.pop(oldest, None)
         return identity
 
-    async def exchange(self, credential, *, kind='manager', device_fingerprint='', grant_id=None):
+    async def exchange(self, credential, *, kind='manager', device_fingerprint='', grant_id=None, prefer_owner=False):
         if not isinstance(credential, str) or not re.fullmatch(r'[A-Za-z0-9_-]{20,512}', credential):
             raise fault()
         if grant_id is not None and (not isinstance(grant_id, str)
@@ -340,7 +343,7 @@ class Sessions:
             raise fault()
         identity = await self._verify(credential, kind, device_fingerprint, allow_cache=False)
         self._authority_metrics['exchange'] += 1
-        p = await self._resolve(identity, grant_id)
+        p = await self._resolve(identity, grant_id, prefer_owner=prefer_owner)
         await asyncio.to_thread(self.audit, p, identity)
         issued = int(self.clock())
         payload = dict(uid=identity['uid'], device_id=identity['device_id'], issued=issued,

@@ -14,6 +14,12 @@ pytestmark = pytest.mark.skipif(not os.environ.get('HARD_CRM_TEST_DSN_FILE'),
                                reason='Requires isolated PostgreSQL QA database')
 
 
+def test_confirmed_owner_entry_on_postgres(pg_world):
+    from test_crm_grants import test_confirmed_account_can_start_with_its_owner_grant
+
+    test_confirmed_account_can_start_with_its_owner_grant(pg_world)
+
+
 def test_actor_grants_backfill_opt_in_and_audit_on_postgres(pg_world):
     actor = dict(uid=pg_world['member'].actor_uid, device_id=1101,
                  name='Synthetic actor', role='employee')
@@ -114,7 +120,10 @@ async def run():
 
 asyncio.run(run())
 """
-    env = {**os.environ, 'PYTHONPATH': os.pathsep.join(map(str,(source,source/'server')))}
+    paths = [str(source), str(source / 'server')]
+    if dependencies := os.environ.get('PYTHONPATH'):
+        paths.append(dependencies)
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join(paths)}
     result = subprocess.run([sys.executable,'-c',script],cwd=source,env=env,
                             input=json.dumps([identity,operation,receipt]),text=True,capture_output=True,timeout=30)
     assert result.returncode == 0, result.stderr
@@ -203,4 +212,6 @@ def test_owner_grant_keeps_the_existing_manager_default(pg_world, monkeypatch, t
     assert default.read_all_contracts == legacy.read_all_contracts
     owner = shared_auth.principal(authority, grant_id=owner_grant.grant_id)
     assert owner.owner
+    confirmed = shared_auth.principal(dict(authority, account_bound=True), prefer_owner=True)
+    assert confirmed.grant_id == owner_grant.grant_id
     assert grant_admin.catalog(owner)
