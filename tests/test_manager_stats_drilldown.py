@@ -20,12 +20,13 @@ import db
 import digest_data as dd
 import photostore
 import web
+import workday
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 
 MGR = 559001
 EMP_TJ, EMP_UZ = "Дртаджиков Т.", "Друзбеков У."
-TODAY = date.today()
+TODAY = workday.today()
 T = TODAY.isoformat()
 D1 = (TODAY - timedelta(days=1)).isoformat()
 

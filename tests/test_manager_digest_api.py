@@ -12,13 +12,14 @@ from aiohttp.test_utils import make_mocked_request
 
 import db
 import web
+import workday
 from config import ADMIN_ID
 
 MGR = 556001
 STRANGER = 556002
 OWNER = ADMIN_ID or 556099
 EMP_A, EMP_B, EMP_FOREIGN = "Апиев А.", "Бпиев Б.", "Чпужой Ч."
-TODAY = db.date.today().isoformat()
+TODAY = workday.today().isoformat()
 
 
 def _seed():

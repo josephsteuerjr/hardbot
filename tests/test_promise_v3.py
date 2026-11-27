@@ -13,12 +13,13 @@ from aiohttp.test_utils import make_mocked_request
 
 import db
 import web
+import workday
 from fields import FIELDS
 
 pytestmark = pytest.mark.skipif(
     not db.FORM_TYPED_KEYS, reason="контракт v2: типизированных полей формы нет")
 
-TODAY = date.today().isoformat()
+TODAY = workday.today().isoformat()
 EMP = "Обещалкин Тест"
 CID = "PV-1"
 
@@ -97,7 +98,7 @@ def test_typed_keys_are_canonical_constants():
 
 def test_save_accepts_promise_and_snapshot_holds_it(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     out = _save(monkeypatch, _finish_body(
         {"call_status": "Обещает оплатить", "promise_date": when,
          "forecast_sum": "15 000"}))
@@ -121,7 +122,7 @@ def test_garbage_sum_drops_the_field_not_the_visit(tmp_path, monkeypatch):
 
 def test_draft_does_not_write_typed_fields(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=3)).isoformat()
+    when = (workday.today() + timedelta(days=3)).isoformat()
     _save(monkeypatch, {"rep": CID, "finish": False,
                         "values": {"promise_date": when}})
     assert not (db.get_client(CID)["promise_date"] or "")
@@ -129,7 +130,7 @@ def test_draft_does_not_write_typed_fields(tmp_path, monkeypatch):
 
 def test_empty_without_cleared_keys_is_not_a_clear(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     _save(monkeypatch, _finish_body(
         {"call_status": "Обещает оплатить", "promise_date": when}))
     _save(monkeypatch, _finish_body(
@@ -139,7 +140,7 @@ def test_empty_without_cleared_keys_is_not_a_clear(tmp_path, monkeypatch):
 
 def test_clear_own_promise_via_explicit_button(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     _save(monkeypatch, _finish_body(
         {"call_status": "Обещает оплатить", "promise_date": when}))
     _save(monkeypatch, {**_finish_body(
@@ -154,7 +155,7 @@ def test_promise_survives_a_visit_that_did_not_mention_it(tmp_path, monkeypatch)
     """Повторный визит, не сказавший про обещание, его НЕ отменяет: молчание
     формы — не ответ. Отменяет только кнопка «Убрать»."""
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     _save(monkeypatch, _finish_body(
         {"call_status": "Обещает оплатить", "promise_date": when}))
     _save(monkeypatch, _finish_body({"call_status": "В работе"}, op_id="op2"))
@@ -222,7 +223,7 @@ def test_promise_echo_does_not_unlock_the_result(tmp_path, monkeypatch):
     результата»: довизитная копия реестра не должна откатывать доказанный
     статус только потому, что в ней совпала дата обещания."""
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     db.record_bot_visit(CID, {"call_status": "Оплачен",
                               "promise_date": when}, TODAY)
     db.update_fields(CID, {"call_status": "Оплачен", "promise_date": when})
@@ -234,7 +235,7 @@ def test_promise_echo_does_not_unlock_the_result(tmp_path, monkeypatch):
 
 def test_office_clears_promise_only_with_proof_and_column(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     db.record_bot_visit(CID, {"call_status": "Обещает оплатить",
                               "contact_with": "Должник",
                               "promise_date": when}, TODAY)
@@ -258,7 +259,7 @@ def test_office_clears_promise_only_with_proof_and_column(tmp_path, monkeypatch)
 
 def test_overdue_promises_carry_the_snapshot_sum(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    past = (date.today() - timedelta(days=3)).isoformat()
+    past = (workday.today() - timedelta(days=3)).isoformat()
     db.record_bot_visit(CID, {"call_status": "Обещает оплатить",
                               "promise_date": past,
                               "forecast_sum": "20000"}, TODAY)
@@ -274,7 +275,7 @@ def test_office_correction_of_the_sum_comes_back(tmp_path, monkeypatch):
     обязан видеть уточнённую сумму, иначе бот навсегда показывает цифру с
     порога должника."""
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     db.record_bot_visit(CID, {"call_status": "Обещает оплатить",
                               "contact_with": "Должник",
                               "promise_date": when,
@@ -311,7 +312,7 @@ def _fc(cid=CID):
 
 def test_promise_sets_waiting(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     _save(monkeypatch, _finish_body(
         {"call_status": "Обещает оплатить", "promise_date": when}))
     assert _fc() == db.FORECAST_WAITING
@@ -320,7 +321,7 @@ def test_promise_sets_waiting(tmp_path, monkeypatch):
 
 def test_paid_visit_sets_already(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     _save(monkeypatch, _finish_body(
         {"call_status": "Оплачен", "promise_date": when}))
     assert _fc() == db.FORECAST_PAID     # платёж старше обещания
@@ -337,7 +338,7 @@ def test_visit_without_a_promise_says_nothing(tmp_path, monkeypatch):
 
 def test_own_promise_removed_is_a_breakdown(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     _save(monkeypatch, _finish_body(
         {"call_status": "Обещает оплатить", "promise_date": when}))
     _save(monkeypatch, {**_finish_body(
@@ -361,7 +362,7 @@ def test_office_promise_broken_at_the_visit(tmp_path, monkeypatch):
 
 def test_analyst_edit_of_the_forecast_comes_back(tmp_path, monkeypatch):
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     db.record_bot_visit(CID, {"call_status": "Обещает оплатить",
                               "contact_with": "Должник",
                               "promise_date": when,
@@ -377,7 +378,7 @@ def test_forecast_in_the_book_is_not_an_echo(tmp_path, monkeypatch):
     """«Ждём» мог стоять в книге и до выезда — от аналитика. Если считать его
     эхом, довизитная копия реестра откатывала бы доказанный результат."""
     _isolated(tmp_path, monkeypatch)
-    when = (date.today() + timedelta(days=7)).isoformat()
+    when = (workday.today() + timedelta(days=7)).isoformat()
     db.record_bot_visit(CID, {"call_status": "Оплачен",
                               "promise_date": when,
                               "forecast": db.FORECAST_WAITING}, TODAY)

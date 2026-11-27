@@ -18,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 import db
 import web
+import workday
 
 MGR, SEC, FULL, AGENT = 880001, 880002, 880003, 880010
 EMP_A, EMP_B = "Пультов Алишер", "Пультов Бахром"
@@ -69,7 +70,7 @@ def _seed():
 
 
 def _visit(cid, emp, comment, *, level="confirmed", fill=300, day=None, op=None):
-    day = day or date.today().isoformat()
+    day = day or workday.today().isoformat()
     # Сохранён днём по времени поля (07:00 UTC = 12:00 в Ташкенте): «сейчас»
     # вечером попадал бы в ночь и тест зависел бы от часа прогона.
     saved = datetime.fromisoformat(f"{day}T07:00:00+00:00").isoformat()

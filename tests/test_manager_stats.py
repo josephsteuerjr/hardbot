@@ -16,12 +16,13 @@ from aiohttp.test_utils import make_mocked_request
 import db
 import digest_data as dd
 import web
+import workday
 from config import ADMIN_ID
 
 MGR = 558001
 STRANGER = 558002
 EMP_A, EMP_B, EMP_FOREIGN = "Стапиев А.", "Стбпиев Б.", "Стчужой Ч."
-TODAY = date.today()
+TODAY = workday.today()
 T = TODAY.isoformat()
 D2 = (TODAY - timedelta(days=2)).isoformat()
 D9 = (TODAY - timedelta(days=9)).isoformat()
