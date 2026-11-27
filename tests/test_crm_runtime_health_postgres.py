@@ -33,4 +33,5 @@ def test_real_scheduler_lifecycle_health_and_operator_status(pg_world,tmp_path,m
     monkeypatch.setattr(sys,'argv',[str(tool),'status']);runpy.run_path(str(tool),run_name='__main__')
     result=json.loads(capsys.readouterr().out)
     assert result['meta']['schema_version']==str(schema.VERSION)
-    assert result['workers'][0]['worker']=='scheduler' and result['workers'][0]['ok']==1
+    workers={item['worker']:item for item in result['workers']}
+    assert workers['scheduler']['ok']==1
