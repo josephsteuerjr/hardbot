@@ -17,10 +17,29 @@ async function until(fn,label){fs.appendFileSync(path.join(qa,'stages.txt'),labe
   const fill=(s,value)=>js(`(()=>{const e=document.querySelector(${JSON.stringify(s)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   const shot=async name=>fs.writeFileSync(path.join(qa,name+'.png'),(await win.webContents.capturePage()).toPNG());
   const api=async(action,query={})=>{const r=await js(`window.crm.api('GET',${JSON.stringify(action)},undefined,${JSON.stringify(query)})`);assert(r.ok,r.text);return r.data;};
+  const visibleContracts=()=>js('[...document.querySelectorAll("#view [data-work-contract]")].map(row=>row.dataset.workContract).sort()');
   await until(()=>exists('#demo-role'),'connect');await fill('#demo-role','manager');await click('#demo-connect');
   await until(()=>exists('[data-person]'),'client portfolio');
-  assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(e=>e.innerText)'),['Активность','Портфель','Реестр','Показатели','Активное время','Команда','Скрипты и задачи','Обмен','Подключение']);
+  assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(e=>e.innerText)'),['Активность','Портфель','Реестр','Обещания','Показатели','Активное время','Команда','Скрипты и задачи','Обмен','Подключение']);
   assert.equal(await exists('[data-managed-person]'),false);await shot('01-portfolio');
+  const openEmployeeProfile=async()=>{
+    await click('[data-section=team]');await until(()=>exists('[data-team-tab=access]'),'team actions');
+    await click('[data-team-tab=access]');await until(()=>js('document.querySelector("#team-list")?.textContent.includes("crm-demo-employee")'),'real account team');
+    await js('[...document.querySelectorAll("#team-list tr")].find(r=>r.textContent.includes("crm-demo-employee")).querySelector("button").click()');
+  };
+  await openEmployeeProfile();
+  const employee=(await api('context')).staff.find(member=>member.name==='Тестовый сотрудник');
+  assert(employee);
+  const assigned=(await api('work-portfolio',{employee_uuid:employee.employee_uuid})).contracts.map(row=>row.contract_uuid).sort();
+  assert(assigned.length>0);
+  await click('#team-portfolio');
+  await until(()=>exists('[data-section=portfolio].active, [data-section=registry].active'),'portfolio destination');
+  assert.equal(await js('document.querySelector("nav [data-section].active").dataset.section'),'portfolio','Open the employee work portfolio from Team');
+  await until(()=>exists('#portfolio-employee'),'employee selector');
+  assert.equal(await js('document.querySelector("#portfolio-employee").value'),employee.employee_uuid);
+  assert.deepEqual(await visibleContracts(),assigned);
+  await shot('01-employee-portfolio');
+  await click('[data-portfolio-view=all]');await until(()=>exists('[data-portfolio-view=all].active'),'return to the full portfolio');
   const person=await js('document.querySelector("[data-person]").dataset.person');
   await click('[data-person]');await until(()=>exists('#card-edit'),'manager card editor action');
   const before=await api('card',{person_uuid:person});
@@ -53,9 +72,7 @@ async function until(fn,label){fs.appendFileSync(path.join(qa,'stages.txt'),labe
   await click('#report-export');await until(()=>js('document.querySelector("#report-status").textContent.includes("Excel сохранён")'),'native Excel export');
   assert(fs.statSync(path.join(qa,'selected-report.xlsx')).size>1000);
   await click('[data-report-tab=dynamics]');await until(()=>exists('[data-snapshot]'),'three-hour dynamics');await shot('07-dynamics');
-  await click('[data-section=team]');await until(()=>exists('[data-team-tab=access]'),'team actions');
-  await click('[data-team-tab=access]');await until(()=>js('document.querySelector("#team-list")?.textContent.includes("crm-demo-employee")'),'real account team');
-  await js('[...document.querySelectorAll("#team-list tr")].find(r=>r.textContent.includes("crm-demo-employee")).querySelector("button").click()');
+  await openEmployeeProfile();
   await until(()=>exists('[data-team-approve]'),'device request');await shot('08-team');
   await click('[data-team-approve]');
   await until(()=>exists('#view dialog[open] input[type=checkbox]'),'device confirmation dialog');
@@ -77,10 +94,13 @@ async function until(fn,label){fs.appendFileSync(path.join(qa,'stages.txt'),labe
   await click('[data-section=script]');await until(()=>exists('[data-tool=tasks]'),'scripts tasks tabs');await click('[data-tool=tasks]');await until(()=>exists('#task-search'),'tasks');
   assert.equal(await js('document.querySelector("nav .active").textContent'),'Скрипты и задачи');
   assert((await js('window.crm.connect({mode:"synthetic",role:"employee"})')).ok);win.webContents.reload();
-  await until(()=>js('document.querySelector("#identity").textContent==="Сотрудник"'),'employee identity');
-  await click('[data-section=portfolio]');await until(()=>exists('[data-person]'),'employee portfolio');await click('[data-person]');await until(()=>exists('.business-details'),'employee card');
+  await until(()=>js('window.crm.state().then(s=>s.context?.role==="employee")'),'employee identity');
+  await click('[data-section=portfolio]');await until(()=>exists('#view [data-work-contract]'),'employee portfolio');
+  assert.equal((await api('context')).employee_uuid,employee.employee_uuid);
+  assert.deepEqual(await visibleContracts(),assigned);
+  await click('[data-person]');await until(()=>exists('.business-details'),'employee card');
   assert.equal(await exists('#card-edit'),false);
   assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(e=>e.dataset.section)'),
     ['portfolio','registry','cabinet','queue','field','tasks','active-time','script','help','connection']);
-  fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,realMain:true,realPreload:true,realBackend:true,dpapiDraftRestored:true,serverAck:true,correctionNotWork:true,registryRowHeight:height,employeeNavigationPreserved:true,serverReportSnapshots:true,nativeExcelExport:true,realTeamDeviceApproval:true,deviceRevocation:true,passwordReset:true},null,2));app.quit();
+  fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,realMain:true,realPreload:true,realBackend:true,dpapiDraftRestored:true,serverAck:true,correctionNotWork:true,registryRowHeight:height,employeeNavigationPreserved:true,employeePortfolioFromTeam:assigned.length,serverReportSnapshots:true,nativeExcelExport:true,realTeamDeviceApproval:true,deviceRevocation:true,passwordReset:true},null,2));app.quit();
 }catch(e){fs.writeFileSync(path.join(qa,'FAIL.txt'),e.stack||String(e));if(win){await Promise.race([win.webContents.capturePage().then(im=>fs.writeFileSync(path.join(qa,'failure.png'),im.toPNG())).catch(()=>{}),pause(2000)]);fs.writeFileSync(path.join(qa,'failure.txt'),await Promise.race([win.webContents.executeJavaScript('document.body.innerText').catch(()=>''),pause(2000).then(()=>'Renderer unavailable')]));}app.quit();setTimeout(()=>app.exit(1),2000);}})();

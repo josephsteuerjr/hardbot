@@ -301,6 +301,8 @@ def test_active_workspace_follows_rights_and_assignment(crm_world):
                       territory='team', capabilities=team.capabilities - {'assign'})
         employee = make_grant(conn, legacy, role='employee', territory='self',
                               capabilities={'call', 'visit'})
+        analyst = make_grant(conn, legacy, role='analyst', territory='all',
+                             capabilities={'analytics', 'exchange'})
 
     manager_credential = secrets.token_urlsafe(32)
     owner_credential = secrets.token_urlsafe(32)
@@ -347,20 +349,25 @@ def test_active_workspace_follows_rights_and_assignment(crm_world):
             owner_token = await authenticate(owner_credential)
             manager_token = await authenticate(manager_credential, team.grant_id)
             employee_token = await authenticate(manager_credential, employee.grant_id)
+            analyst_token = await authenticate(manager_credential, analyst.grant_id)
             manager = await request('GET', 'context', manager_token)
             member = await request('GET', 'context', employee_token)
-            assert manager['actor_uid'] == member['actor_uid'] == legacy.actor_uid
+            analysis = await request('GET', 'context', analyst_token)
+            assert manager['actor_uid'] == member['actor_uid'] == analysis['actor_uid'] == legacy.actor_uid
             assert manager['grant_id'] == team.grant_id
             assert member['grant_id'] == employee.grant_id
 
             def modules(context, key):
                 return {node['id'] for node in context[key]['tree']}
 
-            assert {'manager-statistics', 'field'} <= modules(member, 'workspace')
+            assert {'manager-statistics', 'field', 'statistics'} <= modules(member, 'workspace')
             assert {'registry', 'team', 'manager-statistics'} <= modules(manager, 'active_workspace')
             assert 'field' not in modules(manager, 'active_workspace')
             assert {'registry', 'field', 'cabinet'} <= modules(member, 'active_workspace')
             assert {'team', 'manager-statistics'}.isdisjoint(modules(member, 'active_workspace'))
+            assert {'registry', 'statistics', 'exchange'} <= modules(analysis, 'active_workspace')
+            assert {'manager-statistics', 'field'}.isdisjoint(modules(analysis, 'active_workspace'))
+            assert not {'assign', 'call', 'visit'}.intersection(analysis['capabilities'])
             await request('GET', 'context?module=team', manager_token)
             await request('GET', 'context?module=team', employee_token, status=404)
             assert not manager['distribution']['enabled']

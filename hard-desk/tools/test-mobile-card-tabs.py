@@ -1,6 +1,6 @@
 from pathlib import Path
 import asyncio,json,os,sqlite3,sys,threading,time,uuid
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 import argparse
 parser=argparse.ArgumentParser(description='Employee card tabs against isolated canonical CRM')
 parser.add_argument('--assets',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()
@@ -17,6 +17,27 @@ def until(p,code,arg=None):
  raise AssertionError(code)
 def api(p,action,body=None,query=None):
  r=p.evaluate('(q)=>crm.api(q.body?"POST":"GET",q.action,q.body,q.query)',dict(action=action,body=body,query=query));assert r['ok'],r;return r['data']
+
+def verify_manager_portfolio(browser, url, employee, screenshot):
+    employee_id = api(employee, 'context')['employee_uuid']
+    shown_contracts = "rows => rows.map(row => row.dataset.workContract).sort()"
+    employee_contracts = employee.locator('#view [data-work-contract]').evaluate_all(shown_contracts)
+    assert employee_contracts
+    with browser.new_context(viewport={'width': 393, 'height': 852}, is_mobile=True, has_touch=True) as context:
+        manager = context.new_page()
+        manager.goto(url)
+        manager.locator('[data-mobile-role=manager]').click()
+        manager.get_by_role('button', name='Все разделы').click()
+        manager.locator('.mobile-menu').get_by_role('button', name='Команда').click()
+        manager.locator('[data-team-tab=access]').click()
+        manager.locator('[data-team-person]').filter(has_text='Тестовый сотрудник').click()
+        manager.locator('#team-portfolio').click()
+        expect(manager.locator('#portfolio-employee')).to_have_value(employee_id)
+        manager_contracts = manager.locator('#view [data-work-contract]').evaluate_all(shown_contracts)
+        assert manager_contracts == employee_contracts
+        manager.screenshot(path=screenshot)
+        return len(manager_contracts)
+
 results=[]
 for engine in ['chromium','webkit']:
  qa=B/(engine+'-'+str(int(time.time())));qa.mkdir();stop=threading.Event();state={}
@@ -31,7 +52,9 @@ for engine in ['chromium','webkit']:
   while 'url' not in state and time.monotonic()<deadline:time.sleep(.1)
   assert 'url' in state
   with sync_playwright() as pw:
-   browser=getattr(pw,engine).launch();ctx=browser.new_context(viewport=dict(width=393,height=852),is_mobile=True,has_touch=True);p=ctx.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto(state['url']);p.locator('[data-mobile-role=employee]').click();p.locator('[data-person]').first.wait_for();person=p.locator('[data-person]').first.get_attribute('data-person');p.locator('[data-person]').first.click();p.locator('[data-action=call]').wait_for()
+   browser=getattr(pw,engine).launch();ctx=browser.new_context(viewport=dict(width=393,height=852),is_mobile=True,has_touch=True);p=ctx.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto(state['url']);p.locator('[data-mobile-role=employee]').click();p.locator('[data-person]').first.wait_for()
+   manager_portfolio = verify_manager_portfolio(browser, state['url'], p, qa / 'manager-employee-portfolio.png')
+   person=p.locator('[data-person]').first.get_attribute('data-person');p.locator('[data-person]').first.click();p.locator('[data-action=call]').wait_for()
    assert p.locator('.card-script-watermark').count()==1
    for tab in ['history','tasks','promises','payments','documents']:
     p.locator('[data-tab='+tab+']').click();assert p.locator('.card-script-watermark').count()==0
@@ -58,7 +81,7 @@ for engine in ['chromium','webkit']:
    # Script remains available in the call action on any tab.
    p.locator('[data-tab=history]').click();p.locator('[data-action=call]').click();p.locator('#show-script').click();assert 'Тестовый сценарий звонка' in p.locator('#script-inline').inner_text();p.locator('#cancel').click()
    p.locator('[data-tab=overview]').click();assert p.locator('.card-script-watermark').count()==1
-   assert not errors,errors;results.append(dict(engine=engine,passed=True,empty_tabs=True,registry_fields=True,canonical_events=True,task_completed=True,promise_amount_and_due=True,call_script=True,output=str(qa)))
+   assert not errors,errors;results.append(dict(engine=engine,passed=True,empty_tabs=True,registry_fields=True,canonical_events=True,task_completed=True,promise_amount_and_due=True,call_script=True,manager_employee_portfolio=manager_portfolio,output=str(qa)))
    browser.close();print(engine,'card tabs PASS',flush=True)
  finally:stop.set();thread.join(20)
 (B/'RESULT.json').write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding='utf-8')

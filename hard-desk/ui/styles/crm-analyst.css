@@ -1,13 +1,15 @@
-.analyst-tools{--line-ink:var(--line-strong);--surface:var(--paper);--ink-2:var(--ink);--ink-3:var(--muted);--lw:1px;min-width:0}
+.analyst-tools{min-width:0}
+:where(body:not(.crm-desktop)) .analyst-tools{--line-ink:var(--line-strong);--surface:var(--paper);--ink-2:var(--ink);--ink-3:var(--muted);--lw:1px}
 .analyst-tools .page{min-width:0}.analyst-tools .row,.analyst-tools .toolbar,.analyst-tools .chips,.analyst-tools .tbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .analyst-tools .grow,.analyst-tools .spacer{flex:1}.analyst-tools .muted,.analyst-tools .sub{color:var(--muted)}
 .analyst-tools .sub{display:block;font-size:12px}.analyst-tools .mono{font-family:var(--mono,monospace)}
 .analyst-tools .section{margin:20px 0}.analyst-tools .section-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 12px;margin-bottom:8px}
 .analyst-tools .section-title{margin:0;font-size:22px;font-weight:400}.analyst-tools h2{margin:14px 0 10px}
 .analyst-tools .chips,.analyst-tools .toolbar,.analyst-tools .tbar{margin:8px 0 12px}
-.analyst-tools .btn,.analyst-tools .chip{padding:6px 11px}.analyst-tools .small{font-size:12px;padding:5px 9px}
+:where(body:not(.crm-desktop)) .analyst-tools :is(.btn,.chip){padding:6px 11px}
+:where(body:not(.crm-desktop)) .analyst-tools .small{font-size:12px;padding:5px 9px}
 .analyst-tools [aria-pressed=true],.analyst-tools .current-row{background:var(--ctrl-hover)}
-.analyst-tools input:not([type=checkbox]):not([type=radio]),.analyst-tools select,.analyst-tools textarea{border:1px solid var(--line-strong);border-radius:7px;background:var(--ctrl-bg,var(--paper));padding:7px 9px;max-width:100%}
+.analyst-tools :is(input:not([type=checkbox]):not([type=radio]),select,textarea):not(:where(.crm-desktop .input)){border:1px solid var(--line-strong);border-radius:7px;background:var(--ctrl-bg,var(--paper));padding:7px 9px;max-width:100%}
 .analyst-tools label{font-size:13px}.analyst-tools .field{display:flex;flex-direction:column;gap:5px;margin:8px 0}
 .analyst-tools .tsearch{flex:1;min-width:200px}.analyst-tools .ticon{padding:5px 9px}.analyst-tools .ticon svg{display:block}
 .analyst-tools .th-in{display:flex;align-items:center;justify-content:space-between;gap:6px}

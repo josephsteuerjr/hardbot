@@ -286,12 +286,14 @@ async function syncCurrentView(force=false) {
     const scroller=$('card-panel-body') || document.querySelector('main')!;
     const scroll=scroller.scrollTop;
     clearTimeout(cardRetryTimer);card=result.data;cardRefreshPending=!!result.stale;
-    if(result.stale){$('connection').textContent='Сохранённая копия · '+date(result.stale);retryCard(person);}
+    if(result.stale){setConnection('Сохранённая копия · '+date(result.stale),'warn');retryCard(person);}
     else {
       lastCardAcknowledgements=acknowledgements;
       if(cardRefreshError && $('notice').textContent===cardRefreshError)notice();
       cardRefreshError='';
-      $('connection').textContent=state.offline?'Нет связи · ввод сохранён '+savedOn:(state.connection.mode==='synthetic'?'Синтетические данные':'Связь есть · '+state.connection.server);
+      const text=state.offline?'Нет связи · ввод сохранён '+savedOn :
+        state.connection.mode==='synthetic'?'Синтетические данные':'Связь есть · '+state.connection.server;
+      setConnection(state.offline||crm.platform==='mobile'?text:'На связи',state.offline?'off':'live',text);
     }
     await renderCard();
     for(const host of document.querySelectorAll<HTMLElement>('[data-contract-details]'))
@@ -306,6 +308,12 @@ async function syncCurrentView(force=false) {
 const telemetry = (event_type: string, feature: string, extra: any = {}) => {
   void crm.telemetry({ event_type, feature, ...extra }).catch(() => {});
 };
+function setConnection(text:string,level:'live'|'warn'|'off'|'busy',detail=text) {
+  const label=$('connection');
+  label.textContent=text;
+  const pill=label.closest<HTMLElement>('.state-pill');
+  if(pill){pill.dataset.level=level;pill.title=detail;}
+}
 async function request(
   method: string,
   action: string,
@@ -321,7 +329,7 @@ async function request(
       result.text || result.data?.text || "Не удалось выполнить запрос.",
     );
   if (result.stale)
-    $("connection").textContent = "Сохранённая копия · " + date(result.stale);
+    setConnection("Сохранённая копия · " + date(result.stale),'warn');
   return result.data;
 }
 function can(cap: string) {
@@ -527,6 +535,8 @@ function createWorkspaceHost():WorkspaceHost {
       activePerson='';cardSyncGeneration++;lastCardAcknowledgements='';cardRefreshPending=false;
       taskSelectClient=false;newTaskAssignee='';
       document.getElementById('manager-tools-tabs')?.remove();
+      const parent=$('workspace-parent');
+      if(parent)parent.hidden=true;
       const manager=managerWorkspace();
       if(manager&&['script','tasks'].includes(section)){
         const tabs=document.createElement('div');tabs.id='manager-tools-tabs';tabs.className='tabs';
@@ -558,7 +568,13 @@ async function mountWorkspaceModule(route:string,moduleContext:ModuleContext):Pr
     const api={...crm,api:(method:string,action:string,body?:any,query?:any)=>crm.api(method,action==='manager-report'?'analyst-report':action==='manager-statistics'?'analyst-statistics':action,body,query),
       workbook:(action:string,input?:any)=>crm.workbook(action==='manager-report'?'analyst-report':action,input),
       draft:(key:string,value?:any)=>crm.draft(key,value,expectedOwner),registryEdit:(body:any)=>crm.registryEdit(body,expectedOwner),queue:(action?:string,id?:string)=>crm.queue(action,id,expectedOwner)};
-    const stop=await mountAnalyst($('view'),route,api,valid,{owner:expectedOwner,navigate:go,core:{
+    const parent=$('workspace-parent');
+    const stop=await mountAnalyst($('view'),route,api,valid,{owner:expectedOwner,navigate:go,
+      onTab:parent&&route==='exchange' ? tab=>{
+        const mail=tab==='mail';
+        parent.hidden=!mail;
+        $('title').textContent=mail?'Рассылка':'Обмен';
+      } : undefined,core:{
       table:async(host,current)=>mountRegistry(host,api,current,{manager:true,distribution:context.distribution?.enabled,openPerson:id=>void openCard(id).catch(reportError)}),
       reports:async(host,current)=>mountManagerReports(host,api,current,false),
       scripts:async host=>script(host),
@@ -642,17 +658,32 @@ async function boot(openWork=false) {
       portfolioFiltersOpen=Object.keys(portfolioFilters).length>0;
     }
   }
-  $("identity").textContent = context ? ({owner:'Владелец',manager:'Руководитель',observer:'Наблюдатель',courier:'Курьер',analyst:'Аналитик',logistic:'Логист'} as any)[context.role] || 'Сотрудник' : 'Вход в CRM';
+  const role = context ? ({owner:'Владелец',manager:'Руководитель',observer:'Наблюдатель',courier:'Курьер',analyst:'Аналитик',logistic:'Логист'} as any)[context.role] || 'Сотрудник' : 'Вход в CRM';
   const activeGrant = state.context?.grants?.find((grant:any) => grant.grant_id === state.context?.grant_id);
+  const identityLabel=$('identity');
+  const sign=$('workspace-sign');
+  identityLabel.textContent=sign&&activeGrant ? grantLabel(activeGrant) : role;
+  if(sign){
+    const area=({analyst:'пульт аналитика',employee:'приложение сотрудника',
+      courier:'приложение курьера',logistic:'пульт логиста'} as Record<string,string>)[context?.role];
+    sign.textContent=' · '+(area || 'приложение');
+    const name=context?.staff?.find((person:any)=>person.employee_uuid===context.employee_uuid)?.name;
+    if(name){
+      const entry=document.createElement('b');
+      entry.textContent=name;
+      identityLabel.prepend(entry);
+    }
+  }
   if ($('workspace-switch')) {
     $('workspace-switch').hidden = availableWorkspaceGrants().length < 2;
-    if (activeGrant) $('identity').textContent = grantLabel(activeGrant);
   }
   $("version").textContent = state.version;
   const mobileSignIn = crm.platform === 'mobile' && !context && state.connection.mode !== 'synthetic';
-  $("connection").textContent = mobileSignIn ? '' : state.offline ? 'Нет связи · ввод сохранён '+savedOn :
+  const connectionText=mobileSignIn ? '' : state.offline ? 'Нет связи · ввод сохранён '+savedOn :
     state.connection.mode === "synthetic" ? "Синтетические данные" :
     state.connection.mode === 'unconfigured' ? 'Нужен вход · данные сохранены' : 'Связь есть · '+state.connection.server;
+  setConnection(sign&&!state.offline&&context ? state.connection.mode==='synthetic'?'Проверочная среда':'На связи' : connectionText,
+    state.offline?'off':context?'live':'warn',connectionText);
   if(!workspaceHost)workspaceHost=createWorkspaceHost();
   const manifest=currentWorkspaceManifest();
   if(crm.platform!=='mobile'&&!$('recovery-navigation')&&manifest.modules){
@@ -804,10 +835,17 @@ async function managerTeam(){
     admin:(action:string,args:any[])=>crm.admin(action,args,expectedOwner)};
   let subview=0;
   let stop: (()=>void)|undefined;
-  const openPortfolio=async (id:string)=>{
-    const saved=(await crm.draft('registry-view')).data||{};
-    await crm.draft('registry-view',{...saved,search:'',employee_uuid:id,work:'all',unassigned:'0',offset:0},expectedOwner);
-    await go('registry');
+  const openPortfolio=(id:string)=>{
+    if(!valid())return;
+    portfolioView='mine';
+    portfolioEmployee=id;
+    portfolioWork='all';
+    portfolioSearch='';
+    portfolioOffset=0;
+    portfolioFilters={};
+    portfolioFiltersOpen=false;
+    portfolioCallQueue='today';
+    void go('portfolio').catch(reportError);
   };
   const show=async (tab:string)=>{
     stop?.();
@@ -902,8 +940,9 @@ async function portfolio(search = portfolioSearch, offset=portfolioOffset, selec
   portfolioSearch=search;portfolioOffset=offset;portfolioFilters=selectedFilters;
   await crm.draft('portfolio-view',{view:portfolioView,work:portfolioWork,employee:portfolioEmployee,filters:portfolioFilters,callQueue:portfolioCallQueue});
   if(generation!==portfolioGeneration || section!=='portfolio')return;
-  const modes=`<div class="tabs portfolio-modes"><button data-portfolio-view="mine" class="${personal?'active':''}">${mobile?'Мой':'Мой портфель'}</button><button data-portfolio-view="all" class="${personal?'':'active'}">${mobile?'Общий':'Все клиенты'}</button>${mobile&&!personal&&context.role==='employee'&&can('visit')?'<button id="my-visits">Мои выезды</button>':''}</div>`;
   const staff=context.staff || [];
+  const assignedLabel=staff.length>1?'По сотруднику':mobile?'Мой':'Мой портфель';
+  const modes=`<div class="tabs portfolio-modes"><button data-portfolio-view="mine" class="${personal?'active':''}">${assignedLabel}</button><button data-portfolio-view="all" class="${personal?'':'active'}">${mobile?'Общий':'Все клиенты'}</button>${mobile&&!personal&&context.role==='employee'&&can('visit')?'<button id="my-visits">Мои выезды</button>':''}</div>`;
   const selector=personal&&staff.length>1?`<label class="portfolio-person">Сотрудник <select id="portfolio-employee">${staff.map((p:any)=>`<option value="${esc(p.employee_uuid)}"${p.employee_uuid===portfolioEmployee?' selected':''}>${esc(p.name)}</option>`).join('')}</select></label>`:'';
   const inputValue=searchInput?.value!==initialInput ? searchInput!.value : search;
   const searchBar=`<div class="toolbar"><input type="search" id="search" maxlength="200" placeholder="Имя, договор, телефон, адрес" value="${esc(inputValue)}">${button('search-go','Найти')}${button('refresh','Обновить')}<span id="portfolio-search-status" role="status"></span></div>`;
@@ -2054,9 +2093,7 @@ async function connection(host:HTMLElement=document.getElementById('view')!) {
       value: $<HTMLInputElement>("offline").checked,
     });
     state = await crm.state();
-    document.getElementById("connection")!.textContent = state.offline
-      ? "Проверка офлайн: отправка приостановлена"
-      : "Связь включена";
+    setConnection(state.offline?"Проверка офлайн: отправка приостановлена":"Связь включена",state.offline?'off':'live');
   };
   bind("demo-connect", async () => {
     const r = await crm.connect({
@@ -2113,9 +2150,14 @@ crm.onChange?.(event=>{
     void boot().catch(reportError);
   }else if(event.type==='live'){
     const environment=context?.distribution?.environment==='isolated'?'Изолированный стенд · ':state?.connection?.mode==='synthetic'?'Синтетические данные · ':'';
-    $('connection').textContent=environment+(event.connected
+    const text=environment+(event.connected
       ? event.pending ? 'Сервер обрабатывает изменения' : 'Связь есть · обновлено '+date(event.as_of)
       : event.reason==='offline' ? `Нет связи · ввод сохранён ${savedOn}` : `Сервер временно недоступен · ввод сохранён ${savedOn}`);
+    const stamp=event.as_of ? new Date(event.as_of).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}) : '';
+    const desktopText=event.connected
+      ? event.pending ? 'Сервер обрабатывает изменения' : 'На связи'+(stamp?' · '+stamp:'')
+      : event.reason==='offline'?'Нет связи · ввод сохранён':'Сервер недоступен · ввод сохранён';
+    setConnection(crm.platform==='mobile'?text:desktopText,!event.connected?'off':event.pending?'busy':'live',text);
     if(event.dirty){
       if(activePerson)scheduleSync(true);
       else if(section==='portfolio'&&!portfolioLoading&&!$('view').querySelector('#portfolio-filters[open] form[data-edited]')
@@ -2147,6 +2189,9 @@ if (railToggle) {
     try { localStorage.setItem('crm.rail.collapsed', collapsed ? '1' : '0'); } catch { /* profile storage unavailable */ }
   };
   railToggle.addEventListener('click', toggleRail);
+  $('chrome')?.addEventListener('dblclick', event => {
+    if(!(event.target as HTMLElement).closest('button'))void crm.win('maximize');
+  });
   $('card-panel-close').addEventListener('click', () => void go(cardOrigin).catch(reportError));
   $('workspace-switch').innerHTML = icon('links') + '<span class="workspace-switch-label">Сменить рабочее место</span>';
   $('workspace-switch').title = 'Сменить рабочее место';
@@ -2166,7 +2211,7 @@ if (railToggle) {
 void boot().catch((e) => {
   notice(e.message);
   $('title').textContent='Не удалось открыть CRM';
-  $('connection').textContent='Вход не подтверждён';
+  setConnection('Вход не подтверждён','warn');
   $('view').innerHTML=`<p>Сохранённые данные остаются ${savedOn}. Повторите запуск после восстановления доступа.</p><button id="retry-start" class="primary">Повторить запуск</button>`;
   $('retry-start').onclick=()=>location.reload();
   if(crm.platform!=='mobile')void crm.ready?.().catch(reportError);

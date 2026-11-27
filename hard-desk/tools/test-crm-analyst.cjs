@@ -29,6 +29,40 @@ async function until(fn,label){fs.appendFileSync(path.join(qa,'stages.txt'),labe
   await until(()=>exists('#demo-role'),'entry');await js('document.querySelector("#demo-role").value="analyst"');await click('#demo-connect');
   await until(()=>exists('[data-analyst-tab=table]'),'analyst register');
   assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.innerText)'),['Реестр','Обмен','Показатели','Команда','Подключение']);
+  win.setContentSize(1200,875);
+  await click('[data-section=exchange]');
+  await until(()=>exists('[data-analyst-tab=mail]'),'mail tab in Exchange');
+  await click('[data-analyst-tab=mail]');
+  await until(()=>exists('#m-time'),'mail form with actual analyst access');
+  assert.equal(await js('document.querySelector("#title").textContent'),'Рассылка');
+  const pultMetrics=await js(`Object.fromEntries(['#chrome','#rail','#title','.form-grid','#m-time','[data-save]'].map(selector=>{
+    const el=document.querySelector(selector),box=el.getBoundingClientRect(),style=getComputedStyle(el);
+    return [selector,{width:box.width,height:box.height,display:style.display,radius:style.borderRadius,border:style.borderColor}];
+  }))`);
+  assert.equal(pultMetrics['#chrome'].height,38);
+  assert.equal(pultMetrics['#rail'].width,214);
+  assert.equal(pultMetrics['.form-grid'].display,'grid');
+  assert.equal(pultMetrics['#m-time'].radius,'14px');
+  assert.equal(pultMetrics['#m-time'].border,'rgb(153, 119, 102)');
+  assert.equal(pultMetrics['[data-save]'].height,36);
+  assert.equal(pultMetrics['[data-save]'].radius,'999px');
+  await click('[data-add]');
+  await js(`for(const [selector,value] of [['[data-pn]','Тест'],['[data-pe]','mail-qa@example.invalid']]){
+    const input=document.querySelector(selector);
+    input.value=value;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  }`);
+  await click('[data-save]');
+  await until(async()=>{
+    const value=await js('window.crm.state().then(s=>window.crm.admin("local",["/mail/state",{}],s.owner))');
+    return value.ok&&value.data.config.recipients[0]?.email==='mail-qa@example.invalid';
+  },'mail settings saved by the form');
+  await until(()=>exists('#m-time'),'mail form restored after saving');
+  assert.equal(await js('document.querySelector("#m-on").checked'),false);
+  await shot('00-analyst-mail-pults');
+  await click('[data-analyst-tab=files]');
+  await until(()=>exists('[data-pick]'),'returned to Exchange import');
+  await click('[data-section=registry]');
   await until(()=>js('document.querySelector("#view").textContent.includes("Клиент Альфа")'),'native rows');await shot('01-registry');
   await click('#registry-open');await until(()=>exists('#card-edit'),'analyst card editor');
   await click('#card-edit');await until(()=>exists('[data-card-field=debt_today]'),'business fields');
@@ -73,5 +107,5 @@ async function until(fn,label){fs.appendFileSync(path.join(qa,'stages.txt'),labe
   await until(()=>exists('[data-section=activity]'),'manager after analyst reload');
   const deniedRole=await js('window.crm.state().then(s=>window.crm.admin("local",["/admin",{method:"GET",path:"/admin/accounts.json"}],s.owner)).then(r=>r.ok===false,()=>true)');assert(deniedRole);
   assert.deepEqual(await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.innerText)'),['Активность','Портфель','Реестр','Обещания','Показатели','Активное время','Команда','Скрипты и задачи','Обмен','Подключение']);
-  fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,actualMain:true,actualBackend:true,realPrimaryAdminApi:true,navigationFive:true,nativeRegistry:true,cardEdit:true,versionedWorkbookRoundtrip:true,lostImportAckExactReplay:true,report:true,nativeExcel:true,teamAccounts:true,passwordReset:true,accountDelete:true,forbiddenProfileSwitch:true,managerPreserved:true},null,2));app.quit();
+  fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,actualMain:true,actualBackend:true,realPrimaryAdminApi:true,navigationFive:true,mailWithPultMetrics:pultMetrics,nativeRegistry:true,cardEdit:true,versionedWorkbookRoundtrip:true,lostImportAckExactReplay:true,report:true,nativeExcel:true,teamAccounts:true,passwordReset:true,accountDelete:true,forbiddenProfileSwitch:true,managerPreserved:true},null,2));app.quit();
 }catch(e){fs.writeFileSync(path.join(qa,'FAIL.txt'),e.stack||String(e));if(win){try{fs.writeFileSync(path.join(qa,'failure.txt'),await win.webContents.executeJavaScript('document.body.innerText'));fs.writeFileSync(path.join(qa,'failure.png'),(await win.webContents.capturePage()).toPNG());}catch{}}app.exit(1);}})();

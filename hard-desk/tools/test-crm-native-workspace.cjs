@@ -109,10 +109,16 @@ const ownerContext=context=>({...context,role:'owner',owner:true,capabilities:[]
   assert.deepEqual((await admin()).data.accounts,[],'The real helper reply uses freshly confirmed territory');
   const mailPath=(route,input={})=>js('window.crm.state().then(s=>window.crm.admin("local",'+JSON.stringify([route,input])+',s.owner))');
   assert.equal((await mailPath('/mail/state')).status,403);
-  const mailContext=context=>selected('analyst',['exchange','analytics'],['exchange','statistics','connection'],{
-    access_model:2,grant_id:'mail-analyst',
-    grants:[{grant_id:'mail-analyst',role:'analyst',actor_uid:context.actor_uid,territory:'all',capabilities:['exchange','analytics'],revision:2}],
-  })(context);
+  const mailContext=context=>{
+    const routes=['exchange','statistics','connection'];
+    const value=selected('analyst',['exchange','analytics'],routes,{
+      access_model:2,grant_id:'mail-analyst',
+      grants:[{grant_id:'mail-analyst',role:'analyst',actor_uid:context.actor_uid,territory:'all',capabilities:['exchange','analytics'],revision:2}],
+    })(context);
+    value.active_workspace={...context.workspace,defaultModule:'connection',
+      tree:context.workspace.tree.filter(module=>routes.includes(module.id))};
+    return value;
+  };
   await connect('analyst',mailContext);
   const config=await mailPath('/mail/state');assert(config.ok,JSON.stringify(config));
   assert.equal(config.data.config.enabled,false);

@@ -11,7 +11,7 @@ import {employeeBoard,staffTasks} from './views/team-work';
 import {useAnalystCardTransport} from './analyst/card-access';
 
 const esc=(v:any)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-type Options={owner:string;core:Record<string,(host:HTMLElement,valid:()=>boolean)=>Promise<void|(()=>void)>>;navigate(section:string):Promise<void>};
+type Options={owner:string;core:Record<string,(host:HTMLElement,valid:()=>boolean)=>Promise<void|(()=>void)>>;navigate(section:string):Promise<void>;onTab?(tab:string):void};
 const groups:Record<string,[string,string][]>= {
   registry:[['table','Общий реестр'],['columns','Колонки'],['priority','Приоритет']],
   exchange:[['files','Импорт реестра'],['enrich','Обогащение книг'],['export','Выгрузки и период'],['recalled','Отозванные'],['crm-books','Книги CRM'],['mail','Рассылка'],['queue','Отправки']],
@@ -63,8 +63,13 @@ export async function mountAnalyst(host:HTMLElement,group:string,crm:any,valid:(
   async function show(id:string,params:Record<string,unknown>={}){
     if(!live())return;closePanel();leave?.();leave=undefined;
     const turn=++sequence;current=groups[group].some(([key])=>key===id)?id:groups[group][0][0];
+    options.onTab?.(current);
     host.querySelector('#head-tools')!.replaceChildren();
-    host.querySelectorAll<HTMLElement>('[data-analyst-tab]').forEach(b=>b.classList.toggle('active',b.dataset.analystTab===current));
+    host.querySelectorAll<HTMLButtonElement>('[data-analyst-tab]').forEach(b=>{
+      const active=b.dataset.analystTab===current;
+      b.classList.toggle('active',active);
+      b.setAttribute('aria-pressed',String(active));
+    });
     await crm.draft('analyst-tab-'+group,current,options.owner);
     if(!live()||turn!==sequence)return;
     const page=document.createElement('div');page.id='view-inner';host.querySelector('#analyst-workspace')!.replaceChildren(page);

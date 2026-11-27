@@ -14,8 +14,12 @@ app.getVersion=()=>JSON.parse(fs.readFileSync(path.join(desk,'package.json'))).v
 const grants=[
   {grant_id:'grant-a',actor_uid:303,role:'manager',territory:'self',capabilities:['call','note'],is_default:false},
   {grant_id:'grant-b',actor_uid:303,role:'manager',territory:'team',capabilities:['call','note'],is_default:false},
+  {grant_id:'grant-analyst',actor_uid:303,role:'analyst',territory:'all',capabilities:['analytics','exchange'],is_default:false},
+  {grant_id:'grant-employee',actor_uid:303,role:'employee',territory:'self',capabilities:['call','visit'],is_default:false},
 ];
-const menu = ids => ({schema_version:1, defaultModule:'portfolio', tree:ids.map(id=>({id, children:[]}))});
+const titles={portfolio:'Портфель',team:'Команда',cabinet:'Мои показатели',connection:'Подключение',
+  exchange:'Обмен',statistics:'Показатели',field:'Маршрут',registry:'Реестр'};
+const menu = ids => ({schema_version:1, defaultModule:'portfolio', tree:ids.map(id=>({id,title:titles[id],children:[]}))});
 let selected='',offline=false,unknownWorkspace=true,finishOldRequest;
 const realFetch=net.fetch.bind(net);
 net.fetch=async(url,init={})=>{
@@ -29,13 +33,19 @@ net.fetch=async(url,init={})=>{
       return new Response(JSON.stringify({ok:true,token:'crm1.'+'C'.repeat(180),employee_uuid:employee,actor_uid:303,expires_at:Math.floor(Date.now()/1000)+1800,name:'Synthetic manager',access_model:2,policy_revision:4,grant_id:grant,grants}),{headers:{'X-CRM-Namespace':'crm-shared-pilot-v1'}});
     }
     if(offline)throw Error('Synthetic offline');
-    if(route.endsWith('/context'))return Response.json({
-      employee_uuid:employee,actor_uid:303,team_id:'demo-team',role:'manager',capabilities:['call','note'],
-      owner:false,access_model:2,policy_revision:4,grant_id:selected,grants,fields:[],dropdowns:{},cohorts:[],
-      distribution:{enabled:false},
-      workspace:menu(['portfolio','team','cabinet','connection']),
-      active_workspace:menu(selected==='grant-a'&&unknownWorkspace?['future-module']:['portfolio','team','connection']),
-    });
+    if(route.endsWith('/context')){
+      const grant=grants.find(item=>item.grant_id===selected);
+      const ids=grant.role==='analyst'?['registry','exchange','statistics','team','connection']:
+        grant.role==='employee'?['portfolio','cabinet','field','connection']:
+        selected==='grant-a'&&unknownWorkspace?['future-module']:['portfolio','team','connection'];
+      return Response.json({
+        employee_uuid:employee,actor_uid:303,team_id:'demo-team',role:grant.role,capabilities:grant.capabilities,
+        owner:false,account_bound:true,access_model:2,policy_revision:4,grant_id:selected,grants,fields:[],dropdowns:{},cohorts:[],
+        distribution:{enabled:false},
+        workspace:menu(['portfolio','team','cabinet','registry','field','exchange','statistics','connection']),
+        active_workspace:menu(ids),
+      });
+    }
     if(route.endsWith('/cabinet')){
       await new Promise(resolve=>{finishOldRequest=resolve;});
       return Response.json({error:'manager_required'},{status:403});
@@ -58,7 +68,7 @@ async function until(fn,label){for(let i=0;i<400;i++){if(await fn())return;await
   const js=code=>win.webContents.executeJavaScript(code,true);
   await until(()=>js('!!document.querySelector("#existing-manager-connect")'),'saved login');
   await js('document.querySelector("#existing-manager-connect").click()');
-  await until(()=>js('document.querySelectorAll("#grant-choice option").length===2'),'grant candidates');
+  await until(()=>js('document.querySelectorAll("#grant-choice option").length===4'),'grant candidates');
   await js('document.querySelector("#grant-choice").value="grant-b";document.querySelector("#grant-connect").click()');
   await until(()=>js('window.crm.state().then(s=>s.context?.grant_id==="grant-b")'),'selected context');
   await until(()=>js('!!document.querySelector("nav [data-section=team]")'),'active workspace menu');
@@ -92,6 +102,24 @@ async function until(fn,label){for(let i=0;i<400;i++){if(await fn())return;await
   await js('document.querySelector("#connection-refresh").click()');
   await until(()=>js('!!document.querySelector("nav [data-section=team]")'),
               'manual retry uses the fresh server manifest');
-  fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,grant_required:true,explicit_choice:true,grant_binding:true,owner_isolated:true},null,2));
+  async function switchTo(grant, visible){
+    await js('document.querySelector("#workspace-switch").click()');
+    await until(()=>js('!!document.querySelector("#grant-choice")'),'workspace switch');
+    await js('document.querySelector("#grant-choice").value='+JSON.stringify(grant)+';document.querySelector("#grant-connect").click()');
+    await until(()=>js('window.crm.state().then(s=>s.context?.grant_id==='+JSON.stringify(grant)+' )'),'confirmed '+grant);
+    await until(()=>js('!!document.querySelector("nav [data-section='+visible+']")'),'selected role menu');
+    return await js('[...document.querySelectorAll("nav [data-section]")].map(b=>b.dataset.section)');
+  }
+  assert.deepEqual(await switchTo('grant-analyst','statistics'),['registry','exchange','statistics','team','connection']);
+  assert.deepEqual(await switchTo('grant-employee','field'),['portfolio','cabinet','field','connection']);
+  assert.deepEqual(await switchTo('grant-b','team'),['portfolio','team','connection']);
+  win.setContentSize(980,700);
+  win.webContents.setZoomFactor(1.25);
+  const hasRecovery=await js(`(()=>{
+    const bounds=document.querySelector('#recovery-navigation button').getBoundingClientRect();
+    return bounds.width>0&&bounds.top>=0&&bounds.bottom<=innerHeight;
+  })()`);
+  assert(hasRecovery,'Connection remains available at 125%');
+  fs.writeFileSync(path.join(qa,'RESULT.json'),JSON.stringify({passed:true,grant_required:true,explicit_choice:true,grant_binding:true,owner_isolated:true,roles:['analyst','employee','manager'],classicChrome:true},null,2));
   app.quit();
 }catch(error){fs.writeFileSync(path.join(qa,'FAIL.txt'),String(error.stack||error));console.error(error);app.exit(1);}})();

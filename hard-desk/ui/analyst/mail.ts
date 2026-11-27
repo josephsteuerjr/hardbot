@@ -24,6 +24,7 @@ export const mail: Section = {
       return;
     }
     const s = await local("/mail/state");
+    root.classList.add('pult-mail');
     const cfg = s.config;
     const auto = await hard.autostart().catch(() => false);
     const people: Person[] = (cfg.recipients as Person[]).map((p) => ({ ...p }));
