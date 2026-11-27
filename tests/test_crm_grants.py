@@ -314,6 +314,29 @@ def test_revoke_role_only_keeps_other_role_and_other_actor(crm_world):
         shared_auth.principal(manager_actor)
 
 
+def test_primary_admin_direct_calls_fail_closed_outside_scoped_routes(crm_world):
+    import web as primary
+    _, actor = prepare_shared_person(crm_world)
+    with storage.connect() as conn:
+        grants.upsert(conn, actor['uid'], role='analyst', territory='employees',
+                      employees=[crm_world['employee']], capabilities={'exchange'}, is_default=True)
+        grants.set_model(conn, actor['uid'], 2)
+    grant = dict(role='analyst', telegram_id=actor['uid'])
+    class Request(dict):pass
+    request = Request()
+    request.path='/admin/export.json';request.headers={}
+    with pytest.raises(primary.web.HTTPForbidden):
+        primary._enforce_model2_admin(request, grant)
+    request.path = '/admin/accounts.json'
+    primary._enforce_model2_admin(request, grant)
+    allowed = primary._scope_actor_uids(request['crm_principal'])
+    assert actor['uid'] in allowed and crm_world['stranger'].actor_uid not in allowed
+    with storage.connect() as conn:
+        owner = grants.upsert(conn, actor['uid'], role='owner', territory='all', capabilities=GRANT_ROLE_CAPABILITIES['owner'], all_contracts=True, is_default=True)
+    request.path = '/admin/export.json';request.headers={'X-CRM-Grant':owner.grant_id}
+    primary._enforce_model2_admin(request, grant)
+
+
 def test_owner_is_one_server_global_grant_not_an_employee_entry(crm_world):
     _, manager_actor = prepare_shared_person(crm_world)
     with storage.connect() as conn:

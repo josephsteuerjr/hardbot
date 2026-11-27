@@ -5853,8 +5853,13 @@ async def _manager_account_reset(request: web.Request) -> web.Response:
 async def _admin_accounts(request: web.Request) -> web.Response:
     await asyncio.to_thread(_admin, request)
     rows = await asyncio.to_thread(accounts.admin_accounts)
+    principal=request.get('crm_principal')
+    if principal and not principal.owner:
+        allowed=_scope_actor_uids(principal)
+        if allowed is not None:rows=[row for row in rows if row.get('actor_uid') in allowed]
     actor = request.get("admin_device") or {}
     return web.json_response({"ok": True, "accounts": rows,
+                              "account_read_only": bool(principal and not principal.owner),
                               "approver": actor.get("account_approver") or "",
                               "password_review_owner": await asyncio.to_thread(_password_review_owner, actor.get('account_approver') or ''),
                               "cutover_active": account_policy.strict()})
@@ -6136,6 +6141,45 @@ function pin(bg,txt){const e=document.createElement("div");e.className="pin";
 #     машине, отзывается по одному, виден в аудите поимённо.
 # Смысл разделения: утёкший мастер-ключ перестаёт быть «загрузи что угодно
 # откуда угодно», а потерянный ноут отзывается, не меняя ключ всем остальным.
+def _model2_admin_principal(request, grant):
+    from crm.contract import CRMError
+    from crm import shared_auth
+    try:
+        principal=shared_auth.principal(dict(uid=grant['telegram_id'],role=grant['role'],account_bound=True),
+                                        grant_id=request.headers.get('X-CRM-Grant') or None)
+    except sqlite3.OperationalError as exc:
+        if os.environ.get('HARD_CRM_SHARED')!='1' and 'no such table: crm_meta' in str(exc):
+            from types import SimpleNamespace
+            return SimpleNamespace(access_model=1,owner=False)
+        raise
+    except CRMError as exc:
+        error=web.HTTPConflict if exc.status==409 else web.HTTPForbidden
+        raise _json_error(error,exc.code,text=str(exc))
+    if principal.access_model==2:request['crm_principal']=principal
+    return principal
+
+
+def _enforce_model2_admin(request, grant):
+    principal=_model2_admin_principal(request,grant)
+    if principal.access_model!=2 or principal.owner:return
+    path=request.path
+    if path in {'/state','/busy','/admin/accounts.json'}:return
+    if path.startswith('/mail/') and principal.role=='analyst' and principal.all_contracts and 'exchange' in principal.capabilities:
+        return
+    raise _json_error(web.HTTPForbidden,'grant_admin_access_denied')
+
+
+def _scope_actor_uids(principal):
+    if principal.all_contracts:return None
+    from crm import storage
+    if not principal.employee_scope:return set()
+    placeholders=','.join('?' for _ in principal.employee_scope)
+    with storage.connect(readonly=True) as conn:
+        return {row[0] for row in conn.execute(
+            f'SELECT actor_uid FROM crm_actor_links WHERE active=1 AND employee_uuid IN ({placeholders})',
+            tuple(sorted(principal.employee_scope)))}
+
+
 def _admin(request: web.Request) -> None:
     """Обычные админ-ручки: ТОЛЬКО токен устройства, и только со своей машины.
 
@@ -6166,6 +6210,7 @@ def _admin(request: web.Request) -> None:
                     'JOIN accounts a ON a.id=g.account_id WHERE g.account_id=?',(linked['account_id'],)).fetchone()
             root_manager=bool(grant and grant['granted_by']=='ssh-root' and grant['role'] in {'manager','full'})
             if gate=='ok' and grant and (root_manager or grant['role']=='analyst' or (grant['role']=='full' and grant['telegram_id']==ADMIN_ID)):
+                _enforce_model2_admin(request,grant)
                 approver='' if grant['granted_by']=='crm-registration' else grant['principal']
                 request['admin_device']={**dict(linked),'role':'operator','account_approver':approver,'account_session':True}
                 _admin_auth_ok(request)
