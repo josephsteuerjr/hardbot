@@ -142,3 +142,32 @@ def test_privileged_registration_requires_admin_and_opens_only_requested_role(ow
                                "AND fingerprint=? AND status='pending'",(profile,reentry['fp'])).fetchone()[0]
     assert accounts.approve_device(device_id,'principal:synthetic-admin')['active']
     assert accounts.login(profile,PASSWORD,device=reentry,entrance='public',audience='crm-mobile')['action']=='ok'
+
+
+def test_account_rate_limits_are_per_client_and_login_and_lookup_is_bounded(world):
+    import web
+    assignments()
+    db.set_setting('trusted_proxies','127.0.0.1/32')
+    first={'X-Forwarded-For':'192.0.2.10'}
+    second={'X-Forwarded-For':'192.0.2.11'}
+    login=dict(username='missing-rate',password='Wrong123',audience='crm-mobile',device=phone('rate-limit'))
+    for _ in range(20):
+        assert http('POST','/api/account/login',login,headers=first)[0]==403
+    status,limited=http('POST','/api/account/login',login,headers=first)
+    assert status==429 and limited['error']=='too_many_attempts'
+    assert http('POST','/api/account/login',login,headers=second)[0]==403
+    assert http('GET',REGISTRATION,headers=first)[0]==200
+
+    assert accounts.create_account('Own Employee','rate-user',PASSWORD)['ok']
+    good=dict(username='rate-user',password=PASSWORD,audience='crm-mobile',device=phone('rate-user'))
+    bad={**good,'password':'Wrong123'}
+    for _ in range(2):assert http('POST','/api/account/login',bad,headers=second)[0]==403
+    assert http('POST','/api/account/login',good,headers=second)[0]==200
+    assert http('POST','/api/account/login',bad,headers=second)[0]==403
+
+    third={'X-Forwarded-For':'192.0.2.12'}
+    for _ in range(20):
+        assert http('POST',REGISTRATION,dict(action='lookup-employee',query='Foreign Employee',audience='crm-mobile'),headers=third)[0]==200
+    status,limited=http('POST',REGISTRATION,dict(action='lookup-employee',query='Foreign Employee',audience='crm-mobile'),headers=third)
+    assert status==429 and limited['error']=='lookup_rate_limit'
+    assert web._PUBLIC_LOOKUP

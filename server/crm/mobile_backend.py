@@ -10,6 +10,14 @@ POST_ACTIONS=frozenset('registry-edit assignment-preview assignment-commit assig
 ADMIN_ROUTES=frozenset(['/state','/busy','/fn','/job','/jobs','/admin','/admin_image','/mail/state','/mail/set','/mail/send'])
 ROLES=frozenset(['employee','courier','manager','analyst','observer'])
 
+
+def client_headers(body):
+    from ipaddress import ip_address
+    try:value=ip_address(str(body.get('_client_ip') or ''))
+    except ValueError:return {}
+    return {'X-Forwarded-For':str(value)}
+
+
 async def start_runtime(home,args,env,input=None,prefix='HARD-CRM'):
     home=Path(home);home.mkdir(parents=True,exist_ok=True)
     with (home/'runtime-startup.private.log').open('ab') as errors:
@@ -195,13 +203,13 @@ class SharedBackend:
         if body is None:return await self.json(self.primary+'/api/account/crm-registration')
         if body.get('action') == 'lookup-employee':
             payload = dict(action='lookup-employee', query=body.get('query'), code=body.get('code'), audience='crm-mobile')
-            return await self.json(self.primary+'/api/account/crm-registration','POST',body=payload)
+            return await self.json(self.primary+'/api/account/crm-registration','POST',headers=client_headers(body),body=payload)
         payload={key:body.get(key) for key in ('role','employee','username','password','country','city','code')}
         payload.update(audience='crm-mobile',device=dict(kind='phone',fp=body.get('device_id'),
                                                         label=body.get('device_label','Мобильная CRM')))
-        return await self.json(self.primary+'/api/account/crm-registration','POST',body=payload)
+        return await self.json(self.primary+'/api/account/crm-registration','POST',headers=client_headers(body),body=payload)
     async def login(self,body):
-        value=await self.json(self.primary+'/api/account/login','POST',body=dict(username=body.get('username'),password=body.get('password'),device=dict(kind='phone',fp=body.get('device_id'),label=body.get('device_label','Мобильная CRM')),entrance='crm-mobile',audience='crm-mobile',gps=body.get('gps')))
+        value=await self.json(self.primary+'/api/account/login','POST',headers=client_headers(body),body=dict(username=body.get('username'),password=body.get('password'),device=dict(kind='phone',fp=body.get('device_id'),label=body.get('device_label','Мобильная CRM')),entrance='crm-mobile',audience='crm-mobile',gps=body.get('gps')))
         if value.get('action') not in {'ok','ok_pending'}:raise CRMError(value.get('error') or 'Вход не выполнен.','login',403)
         role='employee' if value['role']=='agent' else 'observer' if value['role']=='security' else 'manager' if value['role']=='full' else value['role']
         session=dict(role=role,credential_header='X-App-Token' if role=='employee' else 'X-Pult-Token',credential=value['token'],synthetic=False,username=value['username'])
@@ -283,7 +291,7 @@ class SharedBackend:
         return await self.activate(session)
     async def password(self,session,body):
         if not session.get('username'):raise CRMError('Сначала введите логин и пароль.','session',401)
-        result=await self.json(self.primary+'/api/account/password','POST',body=dict(username=session['username'],current=body.get('current'),new=body.get('new')))
+        result=await self.json(self.primary+'/api/account/password','POST',headers=client_headers(body),body=dict(username=session['username'],current=body.get('current'),new=body.get('new')))
         if not result.get('ok'):raise CRMError(result.get('error') or 'Пароль не изменён.','password',403)
         if session.get('pending'):session['pending']['status']='device'
         return result

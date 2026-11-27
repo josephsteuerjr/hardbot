@@ -81,6 +81,28 @@ def test_raw_jpeg_is_atomic_and_same_op_is_idempotent(monkeypatch, tmp_path):
     assert not list((web.PHOTO_DIR / rep).glob("*.part"))
 
 
+def test_same_op_with_a_different_photo_conflicts_without_replacing_evidence(monkeypatch, tmp_path):
+    uid, rep = _identity(monkeypatch, tmp_path)
+
+    async def scenario():
+        client = await _client()
+        try:
+            url = f"/api/photo?rep={rep}&op=conflicting-op"
+            first = await client.post(url, data=JPEG, headers=_raw_headers(uid))
+            assert first.status == 200
+            changed = JPEG + b"different"
+            retry = await client.post(url, data=changed, headers=_raw_headers(uid))
+            assert retry.status == 409
+            repeated = await client.post(url, data=JPEG, headers=_raw_headers(uid))
+            assert repeated.status == 200 and (await repeated.json())["dup"] is True
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+    assert (web.PHOTO_DIR / rep / "conflicting-op.jpg").read_bytes() == JPEG
+    assert db.photos_count(rep) == 1
+
+
 def test_concurrent_same_op_publishes_and_counts_once(monkeypatch, tmp_path):
     uid, rep = _identity(monkeypatch, tmp_path)
 

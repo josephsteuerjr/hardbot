@@ -61,6 +61,7 @@ def world(tmp_path,monkeypatch):
     p=staff_roster.preview(data)
     assert staff_roster.apply(data,p['sha256'],by='synthetic-fixture')['ok']
     web._ADMIN_FAILS.clear()
+    web._PUBLIC_LOOKUP.clear()
     return identity()
 
 
@@ -219,7 +220,8 @@ def test_manager_mobile_uses_common_login_and_live_scope_not_legacy_binding(worl
     assert not body.get('needsOnboarding') and not body.get('persons')
     assert http('GET','/api/person?rep=foreign',headers=headers)[0]==403
     db.set_manager(MANAGER,'Synthetic Leader',[],[],role='security')
-    assert http('GET','/api/bootstrap',headers=headers)[0]==401
+    status,body=http('GET','/api/bootstrap',headers=headers)
+    assert status==200 and body['roles']['role']=='security'
 
 
 @pytest.mark.parametrize('role', ['manager', 'security', 'full'])

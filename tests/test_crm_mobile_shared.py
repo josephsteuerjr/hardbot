@@ -27,6 +27,7 @@ def test_shared_password_requests_report_the_mobile_protocol_version():
             assert request.headers['X-Client-Version'] == '3.3.0-mobile.1'
             assert request.headers['X-Work-Product'] == 'crm'
             assert request.headers['X-Client-Runtime'] == 'crm-mobile'
+            assert request.headers['X-Forwarded-For'] == '192.0.2.44'
             if request.path.endswith('/login'):
                 return web.json_response(dict(action='ok_pending', token='synthetic', employee='Employee',
                                               role='agent', username='synthetic', must_change_password=True))
@@ -42,9 +43,9 @@ def test_shared_password_requests_report_the_mobile_protocol_version():
             backend = Loopback('https://hard.rimborso.ru', 'https://hard.rimborso.ru/crm-pilot')
             await backend.start()
             try:
-                login = await backend.login(dict(username='synthetic', password='temporary123', device_id='test-phone'))
+                login = await backend.login(dict(username='synthetic', password='temporary123', device_id='test-phone', _client_ip='192.0.2.44'))
                 assert login['pending']['status'] == 'password'
-                assert (await backend.password(login, dict(current='temporary123', new='personal456')))['ok']
+                assert (await backend.password(login, dict(current='temporary123', new='personal456', _client_ip='192.0.2.44')))['ok']
             finally:
                 await backend.close()
         assert seen == ['/api/account/login', '/api/account/password']

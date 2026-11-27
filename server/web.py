@@ -2624,11 +2624,12 @@ class _PhotoBodyError(ValueError):
     """Тело не является допустимым фото; до финального пути ничего не опубликовано."""
 
     def __init__(self, reason: str, *, actual_size: int = 0,
-                 too_large: bool = False):
+                 too_large: bool = False, conflict: bool = False):
         super().__init__(reason)
         self.reason = reason
         self.actual_size = actual_size
         self.too_large = too_large
+        self.conflict = conflict
 
 
 def _photo_kind(head: bytes) -> str | None:
@@ -2733,6 +2734,12 @@ async def _store_photo(chunks, dest: Path, op: str, ext_hint: str | None):
             raise _PhotoBodyError("unsupported image", actual_size=size)
         ext = _photo_ext(kind, ext_hint)
         stem = op or str(time.time_ns())
+        def same_content(path):
+            if path.stat().st_size != size:return False
+            old_digest=hashlib.sha256()
+            with path.open('rb') as saved:
+                for block in iter(lambda:saved.read(1024*1024),b''):old_digest.update(block)
+            return old_digest.digest()==digest.digest()
         # Retry оболочки v12/v13 должен узнать уже опубликованный op даже если
         # регистр/синоним расширения отличался (.JPG/.jpeg). Тело всё равно
         # полностью прочитано и проверено выше.
@@ -2744,12 +2751,14 @@ async def _store_photo(chunks, dest: Path, op: str, ext_hint: str | None):
                 None,
             )
             if old is not None:
+                if not same_content(old):raise _PhotoBodyError('photo operation conflict',conflict=True)
                 return _StoredPhoto(old, False, digest.hexdigest(), size)
         path = dest / f"{stem}{ext}"
         try:
             os.link(tmp, path)
             published = True
         except FileExistsError:
+            if not same_content(path):raise _PhotoBodyError('photo operation conflict',conflict=True)
             published = False
         return _StoredPhoto(path, published, digest.hexdigest(), size)
     finally:
@@ -2808,6 +2817,7 @@ async def _photo(request: web.Request) -> web.Response:
         if e.too_large:
             raise web.HTTPRequestEntityTooLarge(
                 max_size=PHOTO_MAX_BYTES, actual_size=e.actual_size)
+        if e.conflict:raise web.HTTPConflict(text=e.reason)
         raise web.HTTPUnprocessableEntity(text=e.reason)
     except Exception:  # noqa: BLE001 - legacy v12 удаляет фото на любом 4xx
         if not raw:
@@ -5586,8 +5596,8 @@ async def _account_capabilities(request):
 
 async def _crm_account_registration(request):
     import crm_registration
-    _admin_too_many_fails(request)
     if request.method=='GET':
+        _admin_too_many_fails(request,scope='account',subject='options')
         if os.getenv('HARD_CRM_DESKTOP')!='1' and os.getenv('HARD_CRM_MOBILE')!='1':
             raise _json_error(web.HTTPForbidden,'crm_registration_disabled')
         result=await asyncio.to_thread(crm_registration.options)
@@ -5598,14 +5608,20 @@ async def _crm_account_registration(request):
     if not option or os.getenv(option)!='1':
         raise _json_error(web.HTTPForbidden,'crm_registration_disabled')
     lookup = body.get('action') == 'lookup-employee'
+    subject = body.get('query') if lookup else body.get('username')
+    if lookup and body.get('code'):subject='code:'+str(body.get('code'))
+    _admin_too_many_fails(request,scope='account',subject=subject or '')
+    if lookup:_lookup_too_many(request)
     try:
         if lookup:
             result = await asyncio.to_thread(crm_registration.lookup_employee, body)
         else:
             result = await asyncio.to_thread(crm_registration.submit, body, _admin_peer(request))
     except ValueError as exc:
-        _admin_auth_failed(request,scope='account')
+        _admin_auth_failed(request,scope='account',subject=subject or '')
         return web.json_response({'ok':False,'text':str(exc)},status=400,headers={'Cache-Control':'no-store'})
+    _admin_auth_ok(request,scope='account',subject=subject or '')
+    if lookup:_lookup_ok(request)
     return web.json_response(result,status=200 if lookup else 201,headers={'Cache-Control':'no-store'})
 
 
@@ -5645,7 +5661,8 @@ async def _account_login(request: web.Request) -> web.Response:
         body = {}
     if not isinstance(body, dict):
         body = {}
-    _admin_too_many_fails(request)   # тот же IP-счётчик, что у остальных дверей
+    login_name = str(body.get("username") or "")
+    _admin_too_many_fails(request, scope='account', subject=login_name)
     device = body.get("device") if isinstance(body.get("device"), dict) else {}
     expected_uid = body.get("expected_uid")
     if expected_uid is not None and (isinstance(expected_uid, bool) or not isinstance(expected_uid, int)):
@@ -5660,9 +5677,9 @@ async def _account_login(request: web.Request) -> web.Response:
                                      pc_proof=body.get('pc_proof'),
                                      gps=body.get("gps") if isinstance(body.get("gps"), dict) else None)
     if result.get("action") in ("bad", "locked"):
-        _admin_auth_failed(request, scope="account")
+        _admin_auth_failed(request, scope="account", subject=login_name)
     else:
-        _admin_auth_ok(request, scope="account")
+        _admin_auth_ok(request, scope="account", subject=login_name)
     if result.get("action") in ("ok", "ok_pending"):
         if result["action"] == "ok_pending" and result.get("error"):
             # CRM clients treat an error field as a failed login, including on HTTP 200.
@@ -5684,15 +5701,16 @@ async def _account_password(request: web.Request) -> web.Response:
         raise _json_error(web.HTTPBadRequest, "body")
     if not isinstance(body, dict):
         raise _json_error(web.HTTPBadRequest, "body")
-    _admin_too_many_fails(request)
+    password_name = str(body.get("username") or "")
+    _admin_too_many_fails(request, scope='account', subject=password_name)
     result = await asyncio.to_thread(accounts.change_password,
-                                     str(body.get("username") or ""),
+                                     password_name,
                                      str(body.get("current") or ""),
                                      str(body.get("new") or ""))
     if not result.get("ok"):
-        _admin_auth_failed(request, scope="account")
+        _admin_auth_failed(request, scope="account", subject=password_name)
         return web.json_response(result, status=403)
-    _admin_auth_ok(request, scope="account")
+    _admin_auth_ok(request, scope="account", subject=password_name)
     return web.json_response({"ok": True})
 
 
@@ -6191,6 +6209,7 @@ def _admin(request: web.Request) -> None:
 # цикл «19 попыток мастер-ключа + одно открытие своей ссылки» давал бы с одного
 # адреса бесконечный перебор ключа и одноразовых кодов привязки.
 _ADMIN_FAILS: dict[str, list[tuple[float, str]]] = {}
+_PUBLIC_LOOKUP: dict[str, list[float]] = {}
 _ADMIN_FAIL_WINDOW = 300.0   # секунд
 _ADMIN_FAIL_LIMIT = 20       # неудач за окно с одного адреса
 
@@ -6201,14 +6220,22 @@ def _admin_peer(request: web.Request) -> str:
                 (db.get_setting("trusted_proxies") or "").split(","))
 
 
-def _admin_auth_ok(request: web.Request, scope: str = "admin") -> None:
+def _admin_rate_key(request, scope, subject=None):
+    peer = _admin_peer(request)
+    if scope != 'account' or subject is None:
+        return peer
+    identity = hashlib.sha256(str(subject).strip().casefold().encode()).hexdigest()
+    return peer + '\n' + identity
+
+
+def _admin_auth_ok(request: web.Request, scope: str = "admin", subject=None) -> None:
     """Удача снимает неудачи СВОЕЙ двери.
 
     `scope="admin"` — доказано владение ключом/токеном устройства, прощаем всё.
     `scope="app"` — доказано лишь то, что у человека живая ссылка входа: снимаем
     только его же промахи по ссылкам, счётчик админских дверей не трогаем.
     """
-    peer = _admin_peer(request)
+    peer = _admin_rate_key(request, scope, subject)
     if scope == "admin":
         _ADMIN_FAILS.pop(peer, None)
         return
@@ -6219,8 +6246,8 @@ def _admin_auth_ok(request: web.Request, scope: str = "admin") -> None:
         _ADMIN_FAILS.pop(peer, None)
 
 
-def _admin_auth_failed(request: web.Request, scope: str = "admin") -> None:
-    peer = _admin_peer(request)
+def _admin_auth_failed(request: web.Request, scope: str = "admin", subject=None) -> None:
+    peer = _admin_rate_key(request, scope, subject)
     now = time.monotonic()
     fails = [f for f in _ADMIN_FAILS.get(peer, []) if now - f[0] < _ADMIN_FAIL_WINDOW]
     fails.append((now, scope))
@@ -6231,14 +6258,29 @@ def _admin_auth_failed(request: web.Request, scope: str = "admin") -> None:
             _ADMIN_FAILS.pop(stale, None)
 
 
-def _admin_too_many_fails(request: web.Request) -> None:
-    peer = _admin_peer(request)
+def _admin_too_many_fails(request: web.Request, *, scope='admin', subject=None) -> None:
+    peer = _admin_rate_key(request, scope, subject)
     now = time.monotonic()
     fails = [f for f in _ADMIN_FAILS.get(peer, []) if now - f[0] < _ADMIN_FAIL_WINDOW]
     _ADMIN_FAILS[peer] = fails
     if len(fails) >= _ADMIN_FAIL_LIMIT:
-        raise web.HTTPTooManyRequests(text="too many attempts",
-                                      headers={"Retry-After": "60"})
+        raise web.HTTPTooManyRequests(text=json.dumps({'error':'too_many_attempts',
+            'text':'Слишком много неудачных попыток. Повторите через минуту.'}),content_type='application/json',
+            headers={"Retry-After": "60"})
+
+
+def _lookup_too_many(request):
+    peer=_admin_peer(request);now=time.monotonic()
+    recent=[at for at in _PUBLIC_LOOKUP.get(peer,[]) if now-at<_ADMIN_FAIL_WINDOW]
+    _PUBLIC_LOOKUP[peer]=recent
+    if len(recent)>=_ADMIN_FAIL_LIMIT:
+        raise web.HTTPTooManyRequests(text=json.dumps({'error':'lookup_rate_limit',
+            'text':'Слишком много поисковых запросов. Повторите через минуту.'}),content_type='application/json',
+            headers={'Retry-After':'60'})
+
+
+def _lookup_ok(request):
+    _PUBLIC_LOOKUP.setdefault(_admin_peer(request),[]).append(time.monotonic())
 
 
 def _engineer(request: web.Request) -> dict:

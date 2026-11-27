@@ -19,6 +19,13 @@ PENDING_SECONDS=48*3600
 ANONYMOUS_SECONDS=8*3600
 REPORT_ACTIONS = frozenset({'manager-report', 'analyst-report', 'report-preset', 'team-visits'})
 
+
+def request_client_ip(request):
+    from trusted_proxy import peer
+    return peer(request.remote or '?',request.headers.get('X-Forwarded-For') or '',
+                os.environ.get('HARD_CRM_TRUSTED_PROXIES','').split(','))
+
+
 class Sessions:
     def __init__(self,home,key,source_roots=()):
         self.home=Path(home).resolve();self.home.mkdir(parents=True,exist_ok=True)
@@ -265,7 +272,9 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         response=web.json_response(dict(csrf=session['csrf'],session=public if session.get('owner') else None,pending=session.get('pending'),synthetic=backend.synthetic,**workspace))
         cookie(response,sid,request,session);return response
     async def login(request):
-        body=await request.json();session=await backend.login(body)
+        body=await request.json()
+        if not isinstance(body,dict):raise CRMError('Ожидаются данные входа.','invalid',400)
+        body['_client_ip']=request_client_ip(request);session=await backend.login(body)
         session.update(empty())
         if not session.get('pending'):
             bind_owner(session)
@@ -281,6 +290,7 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
             raise CRMError('Недопустимый размер запроса.','size',413)
         body=await request.json()
         if not isinstance(body,dict):raise CRMError('Ожидается заявка на регистрацию.','invalid',400)
+        body['_client_ip']=request_client_ip(request)
         return web.json_response(await backend.registration(body),
                                  status=200 if body.get('action')=='lookup-employee' else 201)
     async def resume(request):
@@ -306,7 +316,10 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
     async def password(request):
         session=request['mobile_session']
         if backend.synthetic:raise CRMError('Смена личного пароля доступна в рабочем входе.','synthetic',403)
-        result=await backend.password(session,await request.json());sessions.write(session,request['mobile_sid']);return web.json_response(result)
+        body=await request.json()
+        if not isinstance(body,dict):raise CRMError('Ожидаются данные пароля.','invalid',400)
+        body['_client_ip']=request_client_ip(request)
+        result=await backend.password(session,body);sessions.write(session,request['mobile_sid']);return web.json_response(result)
     async def logout(request):
         if not backend.synthetic:await backend.logout(request['mobile_session'])
         sessions.forget(request['mobile_sid']);response=web.json_response(dict(ok=True));response.del_cookie(COOKIE,path=prefix);return response
