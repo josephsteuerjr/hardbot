@@ -667,9 +667,7 @@ async function boot(openWork=false) {
   const sign=$('workspace-sign');
   identityLabel.textContent=sign&&activeGrant ? grantLabel(activeGrant) : role;
   if(sign){
-    const area=({analyst:'пульт аналитика',employee:'приложение сотрудника',
-      courier:'приложение курьера',logistic:'пульт логиста'} as Record<string,string>)[context?.role];
-    sign.textContent=' · '+(area || 'приложение');
+    sign.textContent=state.product||'Взыскание СНГ';
     const name=context?.staff?.find((person:any)=>person.employee_uuid===context.employee_uuid)?.name;
     if(name){
       const entry=document.createElement('b');
