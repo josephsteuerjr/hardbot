@@ -238,7 +238,13 @@ class SharedBackend:
             else:session.pop(key,None)
         return exchanged
     async def activate(self,session):
-        identity=await self.json(self.primary+'/api/crm-identity',headers=self.headers(session))
+        try:identity=await self.json(self.primary+'/api/crm-identity',headers=self.headers(session))
+        except CRMError as exc:
+            if exc.code=='authority_denied' and exc.status in {401,403,410}:
+                try:pending=await self.json(self.primary+'/api/bootstrap',headers=self.headers(session))
+                except CRMError:pending={}
+                if pending.get('pending') is True:raise CRMError('Устройство ожидает подтверждения.','account_pending',403) from None
+            raise
         session['entry_role']=identity['me']['role']
         await self.exchange(session,prefer_owner=session.get('grant_id') is None)
         session['context']=await self.request(session,'GET','context')

@@ -1,6 +1,6 @@
 """Mobile CRM BFF and PWA. Separate namespace; never replaces legacy PWA."""
 import argparse, asyncio, base64, hashlib, json, os, re, secrets, shutil, sqlite3, ssl, time, uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime,timezone
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -33,7 +33,9 @@ class Sessions:
         self.source_roots=tuple(Path(p).resolve() for p in source_roots)
         if any(p==Path(p.anchor) or p==Path.home() for p in self.source_roots):raise RuntimeError('Use explicit portfolio directories, not an entire drive or home')
         with self.connect() as conn:
-            conn.executescript('CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,sealed BLOB NOT NULL,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS ended_sessions(id TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,owner TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL); CREATE TABLE IF NOT EXISTS downloads(id TEXT PRIMARY KEY,owner TEXT NOT NULL,sealed BLOB NOT NULL);')
+            conn.executescript('CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,sealed BLOB NOT NULL,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS ended_sessions(id TEXT PRIMARY KEY,sealed BLOB); CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,owner TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL); CREATE TABLE IF NOT EXISTS downloads(id TEXT PRIMARY KEY,owner TEXT NOT NULL,sealed BLOB NOT NULL);')
+            if 'sealed' not in {row[1] for row in conn.execute('PRAGMA table_info(ended_sessions)')}:
+                conn.execute('ALTER TABLE ended_sessions ADD COLUMN sealed BLOB')
     @contextmanager
     def connect(self):
         with closing(sqlite3.connect(self.path,timeout=15)) as conn, conn:
@@ -43,7 +45,10 @@ class Sessions:
         if not re.fullmatch(r'[A-Za-z0-9_-]{40,60}',sid or ''):return None
         with self.connect() as conn:row=conn.execute('SELECT * FROM sessions WHERE id=?',(sid,)).fetchone()
         if not row or row['expires']<time.time():return None
-        value=row['sealed'];return json.loads(self.cipher.decrypt(value[:12],value[12:],sid.encode()))
+        from cryptography.exceptions import InvalidTag
+        try:
+            value=row['sealed'];return json.loads(self.cipher.decrypt(value[:12],value[12:],sid.encode()))
+        except (InvalidTag,ValueError):return None
     def write(self,value,sid=None,*,replaces=None):
         sid=sid or secrets.token_urlsafe(32);nonce=os.urandom(12)
         sealed=nonce+self.cipher.encrypt(nonce,json.dumps(value,ensure_ascii=False).encode(),sid.encode())
@@ -53,13 +58,25 @@ class Sessions:
             if replaces:
                 if not conn.execute('SELECT 1 FROM sessions WHERE id=?',(replaces,)).fetchone():
                     raise CRMError('Подключение уже изменилось. Обновите страницу.','session',409)
-                conn.execute('INSERT OR IGNORE INTO ended_sessions VALUES(?)',(replaces,))
+                conn.execute('INSERT OR IGNORE INTO ended_sessions(id) VALUES(?)',(replaces,))
                 conn.execute('DELETE FROM sessions WHERE id=?',(replaces,))
             conn.execute('INSERT OR REPLACE INTO sessions VALUES(?,?,?)',(sid,sealed,value['expires_at']/1000))
         return sid
-    def forget(self,sid):
+    def forget(self,sid,*,retain=False):
         with self.connect() as conn:
-            conn.execute('INSERT OR IGNORE INTO ended_sessions VALUES(?)',(sid,));conn.execute('DELETE FROM sessions WHERE id=?',(sid,))
+            row=conn.execute('SELECT sealed FROM sessions WHERE id=?',(sid,)).fetchone()
+            conn.execute('INSERT OR REPLACE INTO ended_sessions(id,sealed) VALUES(?,?)',(sid,row['sealed'] if retain and row else None))
+            conn.execute('DELETE FROM sessions WHERE id=?',(sid,))
+    def pending_logouts(self):
+        from cryptography.exceptions import InvalidTag
+        result=[]
+        with self.connect() as conn:rows=conn.execute('SELECT id,sealed FROM ended_sessions WHERE sealed IS NOT NULL').fetchall()
+        for row in rows:
+            try:result.append((row['id'],json.loads(self.cipher.decrypt(row['sealed'][:12],row['sealed'][12:],row['id'].encode()))))
+            except (InvalidTag,ValueError):continue
+        return result
+    def logout_done(self,sid):
+        with self.connect() as conn:conn.execute('UPDATE ended_sessions SET sealed=NULL WHERE id=?',(sid,))
     def job(self,owner,identifier,value=None):
         with self.connect() as conn:
             old=conn.execute('SELECT * FROM downloads WHERE id=?',(identifier,)).fetchone()
@@ -150,9 +167,12 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         except asyncio.TimeoutError:response=web.json_response(dict(error='timeout',text='Ответ задерживается. Проверьте исходную операцию.'),status=504)
         except aiohttp.ClientError:response=web.json_response(dict(error='upstream_unavailable',text='Служба временно недоступна. Исходная операция сохранена.'),status=503)
         except sqlite3.OperationalError:response=web.json_response(dict(error='storage_unavailable',text='Хранилище мобильных сессий недоступно. Данные на устройстве сохранены. Повторите позже или сообщите ответственному за CRM.'),status=503)
+        except sqlite3.DatabaseError:response=web.json_response(dict(error='storage_unavailable',text='Хранилище мобильных сессий недоступно. Данные на устройстве сохранены. Повторите позже или сообщите ответственному за CRM.'),status=503)
         except OSError as exc:
             response=web.json_response(dict(error='file_path_long' if getattr(exc,'winerror',None)==206 else 'storage_unavailable',text='Папка слишком глубокая для Excel. Выберите вложенную папку отдельно.' if getattr(exc,'winerror',None)==206 else 'Хранилище недоступно. Исходные файлы сохранены.'),status=400 if getattr(exc,'winerror',None)==206 else 503)
         response.headers.update({'X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Cache-Control':'no-store','X-CRM-Mobile-Version':'3.3.0-mobile.1'})
+        if request.cookies.get(COOKIE) and not request.get('mobile_session') and COOKIE not in response.cookies:
+            response.del_cookie(COOKIE,path=prefix)
         return response
     app.middlewares.append(boundary)
 
@@ -234,7 +254,13 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         if session.get('pending') and session['pending']['status']!='password':
             try:await backend.activate(session);bind_owner(session)
             except CRMError as exc:
-                if exc.status not in {401,403,410}:raise
+                if exc.code in {'account_pending','password_change_required'}:pass
+                elif exc.status in {401,403,410}:
+                    sessions.forget(request['mobile_sid'])
+                    response=web.json_response(dict(error='access_revoked',text='Доступ отозван или отключён. Обратитесь к руководителю.'),status=403)
+                    response.del_cookie(COOKIE,path=prefix)
+                    return response
+                else:raise
         workspace={}
         if session.get('owner'):
             try:
@@ -321,8 +347,14 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         body['_client_ip']=request_client_ip(request)
         result=await backend.password(session,body);sessions.write(session,request['mobile_sid']);return web.json_response(result)
     async def logout(request):
-        if not backend.synthetic:await backend.logout(request['mobile_session'])
-        sessions.forget(request['mobile_sid']);response=web.json_response(dict(ok=True));response.del_cookie(COOKIE,path=prefix);return response
+        session=request['mobile_session'];sid=request['mobile_sid']
+        sessions.forget(sid,retain=not backend.synthetic)
+        result=dict(ok=True)
+        if not backend.synthetic:
+            try:
+                await backend.logout(session);sessions.logout_done(sid)
+            except (CRMError,aiohttp.ClientError,asyncio.TimeoutError,OSError):result['upstream_revoke_pending']=True
+        response=web.json_response(result);response.del_cookie(COOKIE,path=prefix);return response
     async def api(request):
         body=await request.json()
         method=body.get('method','GET');action=body.get('action','')
@@ -334,8 +366,8 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
             previous=session['context'];data=await backend.select_grant(session,(body.get('body') or {}).get('grant_id'))
             if str(data['actor_uid'])!=str(previous['actor_uid']) or data['employee_uuid']!=previous['employee_uuid']:
                 raise CRMError('Полномочие принадлежит другому входу.','identity_changed',401)
-            bind_owner(session);sessions.write(session,request['mobile_sid'])
-            return web.json_response(data)
+            bind_owner(session);sid=sessions.write(session,replaces=request['mobile_sid'])
+            response=web.json_response(data);cookie(response,sid,request,session);return response
         from .shared_auth import BOUND_ACTIONS
         session=await authorize(request,refresh=False)
         bound = method=='POST' and action in BOUND_ACTIONS and session['context'].get('bound_commands')
@@ -571,9 +603,20 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         if name=='sw.js':response.headers['Service-Worker-Allowed']=prefix
         return response
     async def lifecycle(app):
+        async def retry_logouts():
+            while True:
+                for sid,session in sessions.pending_logouts():
+                    try:
+                        await backend.logout(session);sessions.logout_done(sid)
+                    except (CRMError,aiohttp.ClientError,asyncio.TimeoutError,OSError):pass
+                await asyncio.sleep(10)
         await backend.start()
-        yield
-        await backend.close()
+        retries=asyncio.create_task(retry_logouts())
+        try:yield
+        finally:
+            retries.cancel()
+            with suppress(asyncio.CancelledError):await retries
+            await backend.close()
     app.cleanup_ctx.append(lifecycle)
     async def health(request):return web.json_response(dict(ok=True,service='crm-mobile',executor='python-xlsxwriter' if isinstance(getattr(backend,'executor',None),ServerExecutor) else 'windows' if isinstance(getattr(backend,'executor',None),WindowsExecutor) else 'synthetic' if backend.synthetic else 'unconfigured'))
     app.router.add_get(prefix+'health',health)

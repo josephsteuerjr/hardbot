@@ -277,3 +277,106 @@ def test_report_download_rechecks_the_current_scope_before_serving(tmp_path):
                 assert response.status == 409 and (await response.json())['error'] == 'report_scope_changed'
 
     asyncio.run(run())
+
+
+def test_rotated_session_key_is_an_anonymous_cookie_not_a_server_error(tmp_path):
+    original=Sessions(tmp_path,b'a'*32)
+    sid=original.write(dict(csrf='old',expires_at=int((time.time()+3600)*1000)))
+    rotated=Sessions(tmp_path,b'b'*32)
+    assert rotated.read(sid) is None
+    async def run():
+        backend=SyntheticBackend(tmp_path/'synthetic')
+        app=create_app(backend,tmp_path,key=b'b'*32)
+        async with TestClient(TestServer(app)) as client:
+            headers={'Cookie':f'crm_mobile_v1={sid}'}
+            health=await client.get('/mobile/health',headers=headers)
+            assert health.status==200 and health.headers['X-Content-Type-Options']=='nosniff'
+            boot=await client.get('/mobile/boot',headers=headers)
+            assert boot.status==200 and boot.content_type=='application/json'
+            assert (await boot.json())['session'] is None
+    asyncio.run(run())
+
+
+def test_logout_finishes_local_session_when_primary_is_unavailable(tmp_path):
+    class LogoutBackend:
+        synthetic=False
+        crm='https://hard.rimborso.ru/crm-pilot'
+        async def start(self):pass
+        async def close(self):pass
+        async def login(self,body):
+            return dict(role='employee',credential='synthetic',context=dict(actor_uid=101,employee_uuid='person',role='employee',access_model=1))
+        async def request(self,session,method,action,body=None,query=None,**kwargs):
+            if action=='context':return session['context']
+            raise AssertionError(action)
+        async def logout(self,session):
+            raise CRMError('Primary unavailable','upstream_unavailable',503)
+    async def run():
+        backend=LogoutBackend();app=create_app(backend,tmp_path,key=b'k'*32)
+        async with TestClient(TestServer(app)) as client:
+            boot=await (await client.get('/mobile/boot')).json()
+            login=await client.post('/mobile/login',headers={'X-CRM-CSRF':boot['csrf']},json={})
+            sid=login.cookies['crm_mobile_v1'].value
+            boot=await (await client.get('/mobile/boot')).json()
+            response=await client.post('/mobile/logout',headers={'X-CRM-CSRF':boot['csrf']},json={})
+            assert response.status==200 and (await response.json())['upstream_revoke_pending'] is True
+            assert app['mobile_sessions'].read(sid) is None
+            assert app['mobile_sessions'].pending_logouts()
+            assert (await (await client.get('/mobile/boot')).json())['session'] is None
+    asyncio.run(run())
+
+
+def test_revoked_pending_device_is_not_reported_as_waiting(tmp_path):
+    class PendingBackend:
+        synthetic=False
+        async def start(self):pass
+        async def close(self):pass
+        async def login(self,body):
+            return dict(role='employee',credential='revoked',pending=dict(status='device',username='pending'),context={})
+        async def activate(self,session):
+            raise CRMError('Device revoked','authority_denied',403)
+    async def run():
+        app=create_app(PendingBackend(),tmp_path,key=b'k'*32)
+        async with TestClient(TestServer(app)) as client:
+            boot=await (await client.get('/mobile/boot')).json()
+            assert (await client.post('/mobile/login',headers={'X-CRM-CSRF':boot['csrf']},json={})).status==200
+            response=await client.get('/mobile/boot')
+            result=await response.json()
+            assert response.status==403 and result['error']=='access_revoked' and 'pending' not in result
+    asyncio.run(run())
+
+
+def test_grant_replacement_fences_a_late_request_from_the_old_session(tmp_path):
+    class RaceBackend:
+        synthetic=False
+        crm='https://hard.rimborso.ru/crm-pilot'
+        async def start(self):pass
+        async def close(self):pass
+        def __init__(self):
+            self.started=asyncio.Event();self.release=asyncio.Event()
+        async def login(self,body):
+            return dict(role='manager',credential='synthetic',context=dict(actor_uid=101,employee_uuid='person',role='manager',access_model=2,grant_id='A'))
+        async def select_grant(self,session,grant):
+            session['context']={**session['context'],'grant_id':grant}
+            return session['context']
+        async def request(self,session,method,action,body=None,query=None,**kwargs):
+            if action=='context':return session['context']
+            if action=='telemetry':
+                self.started.set();await self.release.wait();session['refreshed']=True
+                return {'ok':True}
+            raise AssertionError(action)
+    async def run():
+        backend=RaceBackend();app=create_app(backend,tmp_path,key=b'k'*32)
+        async with TestClient(TestServer(app)) as client:
+            boot=await (await client.get('/mobile/boot')).json()
+            login=await client.post('/mobile/login',headers={'X-CRM-CSRF':boot['csrf']},json={})
+            old_sid=login.cookies['crm_mobile_v1'].value
+            boot=await (await client.get('/mobile/boot')).json();headers={'X-CRM-CSRF':boot['csrf']}
+            late=asyncio.create_task(client.post('/mobile/api',headers=headers,json={'method':'POST','action':'telemetry','body':{}}))
+            await backend.started.wait()
+            selected=await client.post('/mobile/api',headers=headers,json={'method':'POST','action':'grant','body':{'grant_id':'B'}})
+            assert selected.status==200 and selected.cookies['crm_mobile_v1'].value!=old_sid
+            backend.release.set();late_response=await late
+            assert late_response.status==401
+            current=await (await client.get('/mobile/boot')).json()
+            assert current['session']['context']['grant_id']=='B'
+    asyncio.run(run())
