@@ -2,6 +2,7 @@
 from pathlib import Path
 import copy,json,os,re,subprocess,sys,threading,time,urllib.request,queue
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import parse_qs,urlsplit
 
 repo=Path(__file__).resolve().parents[2];qa=Path(os.environ['HARD_ENR_QUEUE_QA_ROOT']);qa.mkdir(parents=True,exist_ok=True)
 sys.path[:0]=[str(repo),str(repo/'pult'),str(repo/'server')]
@@ -33,7 +34,7 @@ with xw.App(visible=False, add_book=False) as excel:
   jobs.append(dict(path=path,employee=name,contract_id=row['contract_id']))
 rows=[dict(contract_id=j['contract_id'],client='Synthetic client',responsible=j['employee'],
            _bot_completed=True,visit_date='2026-11-01',call_status='Обещает оплатить',visit_comment='Synthetic native queue visit') for j in jobs]
-export={'data_exchange_contract':contract_binding(),'fields':fields,'rows':copy.deepcopy(rows)};books={};seen=[];posts=[];lose=[True]
+export={'data_exchange_contract':contract_binding(),'fields':fields,'rows':copy.deepcopy(rows)};books={};receipts={};seen=[];posts=[];lose=[True]
 omission_mode=os.environ.get('HARD_ENR_QUEUE_OMISSION_QA')=='1'
 if omission_mode:export['rows'].append({**rows[0],'contract_id':'OLD-ASSIGNMENT'})
 class Admin(BaseHTTPRequestHandler):
@@ -43,11 +44,18 @@ class Admin(BaseHTTPRequestHandler):
   seen.append(self.path);assert self.headers.get('X-Device-Token')=='synthetic-native-queue'
   if self.path=='/admin/export.json':self.reply(export)
   elif self.path=='/admin/stats':self.reply({'employees':[{'employee':j['employee'],'contracts':1} for j in jobs],'soft_employees':[]})
-  else:self.reply({'ledger':{},'books':copy.deepcopy(books)})
+  else:
+   digest=parse_qs(urlsplit(self.path).query).get('receipt_digest',[''])[0]
+   self.reply({'ledger':{},'books':copy.deepcopy(books),'receipt':receipts.get(digest)})
  def do_POST(self):
   seen.append(self.path);body=json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
   assert self.path=='/admin/enrichment/ledger.json','Unexpected mutation '+self.path;posts.append(body)
-  for e in body['entries']:books.setdefault(enrich.book_key(e['file']),{}).setdefault(e['contract_id'],{})[e['key']]={'value':e['value'],'at':'2026-11-01T00:00:00Z'}
+  digest=body['receipt_digest']
+  receipts[digest]={'receipt_digest':digest,'recorded':len(body['entries'])}
+  for e in body['entries']:
+   books.setdefault(enrich.book_key(e['file']),{}).setdefault(e['contract_id'],{})[e['key']]={
+    'value':e['value'],'visit_date':e['visit_date'],'responsible':e['responsible'],
+    'receipt_digest':digest,'at':'2026-11-01T00:00:00Z'}
   if lose[0]:lose[0]=False;self.connection.shutdown(2);self.connection.close();return
   self.reply({'recorded':len(body['entries'])})
  def log_message(self,*args):pass

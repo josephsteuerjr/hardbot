@@ -56,7 +56,26 @@ if (!fs.existsSync(path.join(userData, 'settings.json'))) {
     Buffer.concat([Buffer.from('CRM-DPAPI-1\n'), seal(JSON.stringify(record(previousGrant)))]));
 }
 
-let preferred = 0;
+let preferred = 0, loopback, loseImportReply = false;
+const importIds = [], importResults = [];
+const book = path.join(qa,'analyst-report-owner.xlsx');
+const ownerBusiness = new Set(['export','receipt','import-preview','import-apply','registry']);
+const seedOwner = `
+import runpy
+import sys
+from dataclasses import replace
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / 'server'))
+from crm import pilot_server
+original_principals = pilot_server.principals
+def test_principals():
+    principals = original_principals()
+    principals['owner'] = replace(principals['manager'], role='owner', all_contracts=True)
+    return principals
+pilot_server.principals = test_principals
+sys.argv = ['pult.desk_backend', '--crm-pilot']
+runpy.run_module('pult.desk_backend', run_name='__main__')
+`;
 const realFetch = net.fetch.bind(net);
 net.fetch = async (url, init={}) => {
   if (!String(url).startsWith('https:')) return realFetch(url, init);
@@ -87,6 +106,27 @@ net.fetch = async (url, init={}) => {
   if (route.endsWith('/anchor'))
     return Response.json({anchor_id:crypto.randomUUID(),installation_id:'synthetic-installation',server_at:new Date().toISOString()});
   if (route.endsWith('/grant-catalog')) return Response.json({ok:true, actors:[], roles:[], employees:[]});
+  const action = route.split('/').at(-1);
+  if (route.startsWith('/crm-pilot/api/crm/') && ownerBusiness.has(action)) {
+    assert.equal(init.headers.Authorization,'Bearer '+tokenFor(ownerGrant));
+    assert(loopback,'The isolated business service did not start');
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (action === 'export') {
+      assert.equal(body.target_id,'general:pilot');
+      body.target_id = 'general:demo';
+    }
+    const answer = await fetch(loopback.url+'/crm/'+action,{
+      method:'POST', headers:{'Content-Type':'application/json','X-Local-Secret':loopback.secret,'X-Demo-Role':'owner'},
+      body:JSON.stringify({method:init.method,body,query:Object.fromEntries(target.searchParams)}),
+    });
+    if(action==='import-apply'){
+      assert(answer.ok,await answer.clone().text());
+      importIds.push(body.operation_id);
+      importResults.push(await answer.clone().json());
+      if(loseImportReply){loseImportReply=false;throw Error('QA: committed import acknowledgement lost');}
+    }
+    return answer;
+  }
   return Response.json({error:'fixture_route', text:route}, {status:404});
 };
 
@@ -114,6 +154,8 @@ async function until(condition, explanation) {
   }
   throw Error('Timeout: ' + explanation);
 }
+dialog.showSaveDialog = async () => ({canceled:false,filePath:book});
+dialog.showOpenDialog = async () => ({canceled:false,filePaths:[book]});
 dialog.showErrorBox = (title, message) => {
   fs.writeFileSync(path.join(qa,'startup-error.txt'), title+'\n'+message);
   app.exit(1);
@@ -124,7 +166,16 @@ dialog.showErrorBox = (title, message) => {
     await new Promise(resolve => primary.listen(0, '127.0.0.1', resolve));
     const spawn = childProcess.spawn;
     childProcess.spawn = (program, args, options) => {
-      const child = spawn(program, args, options);
+      const pilot = args.includes('--crm-pilot');
+      const child = spawn(program, pilot ? ['-X','utf8','-c',seedOwner] : args, options);
+      if (pilot) {
+        let stdout = '';
+        child.stdout.on('data',chunk => {
+          stdout = (stdout + String(chunk)).slice(-4096);
+          const ready = /HARD-CRM (\d+) (\S+)/.exec(stdout);
+          if(ready)loopback={url:'http://127.0.0.1:'+ready[1],secret:ready[2]};
+        });
+      }
       if (args.includes('--crm-analyst')) {
         const end = child.stdin.end.bind(child.stdin);
         child.stdin.end = value => {
@@ -168,10 +219,31 @@ dialog.showErrorBox = (title, message) => {
     const result = await js('window.crm.state().then(s=>window.crm.admin("local",["/admin",{method:"GET",path:"/admin/accounts.json"}],s.owner))');
     assert(result.ok, JSON.stringify(result));
     assert(primaryRequests >= 2, 'Team and the admin request share the confirmed account credential');
+    await click('[data-analyst-tab=crm-books]');
+    await until(() => exists('#export-new'), 'owner workbook tab');
+    await click('#export-new');
+    await until(() => js('document.querySelector("#exchange-result")?.textContent.includes("Книга записана")'), 'owner workbook export');
+    assert(fs.existsSync(book));
+    const changed = childProcess.spawnSync('python',['-X','utf8',path.join(desk,'tools/crm_analyst_qa_modify.py'),book],
+      {windowsHide:true,encoding:'utf8',timeout:60_000});
+    assert.equal(changed.status,0,changed.stderr);
+    await click('#import-file');
+    await until(() => exists('#apply-import'), 'owner import preview');
+    loseImportReply = true;
+    await click('#apply-import');
+    await until(() => exists('#check-import'), 'owner import acknowledgement recovery');
+    assert.equal(importIds.length,1);
+    await click('#check-import');
+    await until(() => js('document.querySelector("#exchange-result")?.textContent.includes("Импорт подтверждён")'), 'owner verifies previous operation');
+    assert.equal(importIds.length,2);
+    assert.equal(importIds[0],importIds[1]);
+    assert.deepEqual(importResults[0],importResults[1]);
+    const afterImport = await js('crm.api("GET","registry",undefined,{view:"all"})');
+    assert(afterImport.ok && afterImport.data.rows.some(row => row.fields.phone === '1234509876'));
     await click('[data-analyst-tab=mail]');
     await until(() => exists('#m-time'), 'mail form');
     assert.equal(await js('window.crm.state().then(s=>s.context.grant_id)'), ownerGrant.grant_id);
-    fs.writeFileSync(path.join(qa,'RESULT.json'), JSON.stringify({passed:true, usedSavedCredential:true, teamAccounts:true, exchangeQueue:true, mailForm:true}));
+    fs.writeFileSync(path.join(qa,'RESULT.json'), JSON.stringify({passed:true, usedSavedCredential:true, teamAccounts:true, exchangeQueue:true, nativeWorkbook:true, sameImportReceipt:true, mailForm:true}));
     primary.close();
     app.quit();
   } catch (error) {
