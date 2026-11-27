@@ -5597,12 +5597,16 @@ async def _crm_account_registration(request):
     option={'crm-mobile':'HARD_CRM_MOBILE','crm-desktop':'HARD_CRM_DESKTOP'}.get(audience) if isinstance(audience,str) else None
     if not option or os.getenv(option)!='1':
         raise _json_error(web.HTTPForbidden,'crm_registration_disabled')
+    lookup = body.get('action') == 'lookup-employee'
     try:
-        result=await asyncio.to_thread(crm_registration.submit,body,_admin_peer(request))
+        if lookup:
+            result = await asyncio.to_thread(crm_registration.lookup_employee, body)
+        else:
+            result = await asyncio.to_thread(crm_registration.submit, body, _admin_peer(request))
     except ValueError as exc:
         _admin_auth_failed(request,scope='account')
         return web.json_response({'ok':False,'text':str(exc)},status=400,headers={'Cache-Control':'no-store'})
-    return web.json_response(result,status=201,headers={'Cache-Control':'no-store'})
+    return web.json_response(result,status=200 if lookup else 201,headers={'Cache-Control':'no-store'})
 
 
 async def _account_root_challenge(request):

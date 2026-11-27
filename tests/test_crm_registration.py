@@ -33,6 +33,10 @@ def phone(label):
     return dict(kind='phone',fp='android-fixture-'+label,label='Synthetic phone')
 
 
+def lookup(query='', code='', audience='crm-desktop'):
+    return http('POST', REGISTRATION, dict(action='lookup-employee', query=query, code=code, audience=audience))
+
+
 def test_pending_desktop_login_keeps_the_successful_response_contract(world):
     assert accounts.create_account('Own Employee','pending-employee',PASSWORD)['ok']
     status, result = http('POST','/api/account/login',dict(
@@ -48,10 +52,15 @@ def test_public_options_hide_staff_and_submission_uses_current_assignments(world
     status,options=http('GET',REGISTRATION)
     assert status==200
     assert 'employees' not in options
+    assert lookup('Own')[1]['employees'] == []
+    assert lookup('OWN EMPLOYEE')[1]['employees'] == ['Own Employee']
+    assert lookup('Foreign Employee', audience='crm-mobile')[1]['employees'] == ['Foreign Employee']
+    assert lookup('Zero Portfolio')[1]['employees'] == []
     status,result=http('POST',REGISTRATION,dict(role='employee',employee='Own Employee',username='new-owner',password=PASSWORD,
                     pc_proof=proof(world,'Own Employee','new-owner'),audience='crm-desktop'))
     assert status==201 and result['pending'] is True
     assert 'token' not in result
+    assert lookup('Own Employee')[1]['employees'] == []
     assert http('POST',REGISTRATION,dict(role='employee',employee='Own Employee',username='duplicate-owner',password=PASSWORD,
                 device=phone('duplicate'),audience='crm-mobile'))[0]==400
     assert http('POST',REGISTRATION,dict(role='employee',employee='Zero Portfolio',username='zero-claim',password=PASSWORD,
@@ -61,6 +70,8 @@ def test_public_options_hide_staff_and_submission_uses_current_assignments(world
 def test_employee_confirmation_pause_checks_code_device_and_expiration(world):
     assignments();pause(2)
     code=crm_registration.issue_employee_code('Own Employee')
+    assert lookup('Foreign Employee')[0] == 400
+    assert lookup(code=code, audience='crm-mobile')[1]['employees'] == ['Own Employee']
     body=dict(role='employee',username='new-owner',password=PASSWORD,audience='crm-desktop',code=code)
     status,_=http('POST',REGISTRATION,{**body,'employee':'Own Employee','code':''})
     assert status==400
@@ -75,6 +86,7 @@ def test_employee_confirmation_pause_checks_code_device_and_expiration(world):
     assert status==200 and subject['subject']['type']=='employee'
     with db.connect() as c:
         assert c.execute('SELECT used_at FROM crm_registration_invites').fetchone()[0]
+    assert lookup(code=code)[0] == 400
     after=crm_registration.issue_employee_code('Foreign Employee')
     pause(-1)
     status,result=http('POST',REGISTRATION,dict(role='employee',employee='Foreign Employee',username='other-owner',password=PASSWORD,

@@ -15,6 +15,7 @@ function mine(row:any,session:Session){
   return !name || !row._owner.employee || row._owner.employee===name;
 }
 async function oldQueue<T>(read:(store:IDBObjectStore,done:(value:T)=>void)=>void,absent:T):Promise<T>{
+  if(await vault.legacyCleanupPending())return absent;
   return new Promise((resolve,reject)=>{
     const open=indexedDB.open('hardbot');let missing=false;
     open.onupgradeneeded=()=>{missing=true;open.transaction!.abort();};
@@ -29,6 +30,32 @@ async function oldQueue<T>(read:(store:IDBObjectStore,done:(value:T)=>void)=>voi
       read(tx.objectStore('queue'),v=>{value=v;});
     };
   });
+}
+export async function clearLegacyWork(){
+  for(const key of Object.keys(localStorage)){
+    if(/^(draft:|softdraft:|hb_presence:)/.test(key)||
+       ['hb_warm_at','hb_track_queue','hb_day_queue','hb_day_on','hb_queue_owner_blocked'].includes(key))
+      localStorage.removeItem(key);
+  }
+  await new Promise<void>((resolve,reject)=>{
+    const open=indexedDB.open('hardbot');let absent=false;
+    open.onupgradeneeded=()=>{absent=true;open.transaction!.abort();};
+    open.onerror=()=>absent?resolve():reject(open.error);
+    open.onblocked=()=>reject(Error('Прежнее хранилище занято другой вкладкой.'));
+    open.onsuccess=()=>{
+      const db=open.result;
+      const stores=['cards','kv','queue'].filter(name=>db.objectStoreNames.contains(name));
+      if(!stores.length){db.close();resolve();return;}
+      const tx=db.transaction(stores,'readwrite');
+      tx.oncomplete=()=>{db.close();resolve();};
+      tx.onabort=tx.onerror=()=>{db.close();reject(tx.error);};
+      for(const name of stores)tx.objectStore(name).clear();
+    };
+  });
+  if('caches' in globalThis){
+    const legacy=(await caches.keys()).filter(name=>/^hard-shell-v\d+$/.test(name));
+    await Promise.all(legacy.map(name=>caches.delete(name)));
+  }
 }
 function list(session:Session){
   return oldQueue<Summary[]>((store,done)=>{

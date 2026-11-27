@@ -106,6 +106,44 @@ def _code_hash(code):
     return sha256(code.encode()).hexdigest()
 
 
+def _invite_employee(conn, code):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32}', code):
+        return None
+    row = conn.execute(
+        'SELECT employee_key FROM crm_registration_invites WHERE code_hash=? AND expires_at>? AND used_at IS NULL',
+        (_code_hash(code), datetime.now(timezone.utc).isoformat())).fetchone()
+    return row[0] if row else None
+
+
+def lookup_employee(body):
+    """Offer eligible names for an exact name search or an issued personal code."""
+    query = str(body.get('query') or '').strip()
+    code = str(body.get('code') or '').strip()
+    if len(query) > 120 or len(code) > 32:
+        raise ValueError('Проверьте ФИО или личный код регистрации.')
+    key = db._name_key(query)
+    words = key.split()
+    with db.connect() as conn:
+        paused = account_policy.device_confirmation_paused(conn)
+        invite = _invite_employee(conn, code) if paused else None
+        if paused and not invite:
+            raise ValueError('Проверьте личный код регистрации и срок его действия.')
+        if not paused and len(key) < 2:
+            raise ValueError('Введите фамилию и имя.')
+        with _registry(conn) as registry:
+            eligible = candidates(conn, registry)
+    matches = []
+    for row in eligible:
+        name = db._name_key(row['employee'])
+        if paused:
+            matched = name == invite
+        else:
+            matched = name == key or len(words) >= 2 and name.split()[:len(words)] == words
+        if matched:
+            matches.append(row['employee'])
+    return dict(ok=True, employees=sorted(set(matches), key=str.casefold)[:8])
+
+
 def submit(body, ip=''):
     role = body.get('role')
     name = ' '.join(str(body.get('employee') or '').split())
@@ -129,9 +167,7 @@ def submit(body, ip=''):
             paused = account_policy.device_confirmation_paused(conn)
             can_activate = paused
             if can_activate:
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',code) or not conn.execute(
-                        'SELECT 1 FROM crm_registration_invites WHERE code_hash=? AND employee_key=? AND expires_at>? AND used_at IS NULL',
-                        (_code_hash(code),db._name_key(name),datetime.now(timezone.utc).isoformat())).fetchone():
+                if _invite_employee(conn, code) != db._name_key(name):
                     raise ValueError('Код регистрации не подходит выбранному сотруднику или срок действия истёк.')
             device = body.get('device') if body.get('audience')=='crm-mobile' else None
             proof = body.get('pc_proof') if body.get('audience')=='crm-desktop' else None

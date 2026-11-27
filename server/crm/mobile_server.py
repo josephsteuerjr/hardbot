@@ -277,7 +277,8 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
             raise CRMError('Недопустимый размер запроса.','size',413)
         body=await request.json()
         if not isinstance(body,dict):raise CRMError('Ожидается заявка на регистрацию.','invalid',400)
-        return web.json_response(await backend.registration(body),status=201)
+        return web.json_response(await backend.registration(body),
+                                 status=200 if body.get('action')=='lookup-employee' else 201)
     async def resume(request):
         if backend.synthetic:
             raise CRMError('Перенос входа доступен в рабочей CRM.', 'synthetic', 403)

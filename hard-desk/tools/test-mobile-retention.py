@@ -28,13 +28,15 @@ output = args.output.resolve()
 output.mkdir(parents=True,exist_ok=True)
 ready = threading.Event()
 stop = threading.Event()
-state = {'online':True}
+state = {'online':True, 'sent':set()}
 
 
 class RetentionBackend(SyntheticBackend):
     async def request(self, session, method, action, body=None, query=None):
         if state.get('grant_revoked') and action == 'context':
             raise CRMError('Выбранное полномочие отозвано.', 'grant_revoked', 403)
+        if method == 'POST' and action == 'command' and body:
+            state['sent'].add(body.get('operation_id'))
         return await super().request(session, method, action, body, query)
 
 
@@ -101,6 +103,33 @@ def wait_for_owner(page,owner):
     raise AssertionError('The saved mobile identity did not start')
 
 
+def legacy_work(page, create=False):
+    return page.evaluate("""async create=>{
+      const db=await new Promise((resolve,reject)=>{
+        const request=indexedDB.open('hardbot',1);
+        request.onupgradeneeded=()=>{
+          for(const name of ['cards','kv','queue'])request.result.createObjectStore(name);
+        };
+        request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+      });
+      const tx=db.transaction(['cards','kv','queue'],create?'readwrite':'readonly');
+      const done=new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=reject;});
+      const counts=[];
+      for(const name of ['cards','kv','queue']){
+        const store=tx.objectStore(name);
+        if(create)store.put({fixture:true},'test');
+        const request=store.count();
+        request.onsuccess=()=>counts.push(request.result);
+      }
+      if(create){
+        localStorage.setItem('softdraft:123:abc','test');
+        localStorage.setItem('app_token','legacy-synthetic-login');
+      }
+      await done;db.close();
+      return {counts, draft:localStorage.getItem('softdraft:123:abc'), token:localStorage.getItem('app_token')};
+    }""",create)
+
+
 thread = threading.Thread(target=lambda:asyncio.run(serve()),daemon=True)
 thread.start()
 try:
@@ -124,6 +153,9 @@ try:
             assert page.evaluate('q=>crm.api("GET","work-portfolio",undefined,q).then(r=>r.ok)',query)
             assert inspect_cache(page)['activity']==last,'A background API read extended retention'
             page.evaluate('()=>crm.draft("retention-draft",{text:"Synthetic draft"})')
+            page.evaluate("""({cid,owner})=>crm.visitPhotoQueue('retention-photo',owner).stage(
+                cid,[new File(['test'],'fixture.png',{type:'image/png'})])""",dict(cid=cid,owner=owner))
+            assert legacy_work(page,True)['counts']==[1,1,1]
             page.evaluate('()=>crm.connect({action:"offline",value:true})')
             operation=str(uuid.uuid4())
             result=page.evaluate('body=>crm.command(body)',dict(schema_version=1,kind='note',operation_id=operation,
@@ -133,18 +165,28 @@ try:
             page.reload()
             wait_for_owner(page,owner)
             assert page.evaluate('q=>crm.api("GET","work-portfolio",undefined,q).then(r=>Boolean(r.ok&&r.stale))',query)
+            assert page.evaluate('()=>crm.draft("retention-draft").then(r=>r.data.text)')=='Synthetic draft'
+            assert page.evaluate('owner=>crm.visitPhotoQueue("retention-photo",owner).staged().then(x=>x.length)',owner)==1
+            assert page.evaluate('op=>crm.queue().then(r=>r.data.entries.some(e=>e.body.operation_id===op&&e.state==="pending"))',operation)
             change_activity(page,48*3600*1000+1)
             page.reload()
             wait_for_owner(page,owner)
             assert inspect_cache(page)['reads']==0
             assert not page.evaluate('q=>crm.api("GET","work-portfolio",undefined,q).then(r=>r.ok)',query)
-            assert page.evaluate('()=>crm.draft("retention-draft").then(r=>r.data.text)')=='Synthetic draft'
-            assert page.evaluate('op=>crm.queue().then(r=>r.data.entries.some(e=>e.body.operation_id===op&&e.state==="pending"))',operation)
+            assert page.evaluate('()=>crm.draft("retention-draft").then(r=>r.data)') is None
+            assert not page.evaluate('op=>crm.queue().then(r=>r.data.entries.some(e=>e.body.operation_id===op))',operation)
+            assert page.evaluate('owner=>crm.visitPhotoQueue("retention-photo",owner).staged().then(x=>x.length)',owner)==0
+            assert page.evaluate('()=>crm.state().then(s=>s.context.staff.length)')==0
+            assert legacy_work(page)=={'counts':[0,0,0], 'draft':None, 'token':'legacy-synthetic-login'}
             state['online']=True
             assert page.evaluate('()=>crm.connect({action:"refresh"}).then(r=>r.ok)')
             assert page.evaluate('q=>crm.api("GET","work-portfolio",undefined,q).then(r=>r.ok&&!r.stale)',query)
             assert any(c['name']==mobile_server.COOKIE and c['value']==cookie for c in context.cookies(url))
             assert page.evaluate('()=>crm.state().then(s=>s.owner)')==owner
+            page.keyboard.press('a')
+            assert page.evaluate('()=>crm.draft("fresh-work",{text:"After expiry"}).then(r=>r.ok)')
+            page.evaluate('()=>crm.queue("flush")')
+            assert operation not in state['sent']
             state['grant_revoked']=True
             with page.expect_response(lambda r:r.url.endswith('/mobile/boot') and r.status==403) as denied:
                 page.evaluate('()=>crm.connect({action:"refresh"})')
@@ -159,7 +201,7 @@ try:
             page.reload()
             wait_for_owner(page,owner)
             assert any(c['name']==mobile_server.COOKIE and c['value']==cookie for c in context.cookies(url))
-            assert page.evaluate('()=>crm.draft("retention-draft").then(r=>r.data.text)')=='Synthetic draft'
+            assert page.evaluate('()=>crm.draft("retention-draft").then(r=>r.data)') is None
             state['revoked']=True
             page.reload()
             page.get_by_text('Нужно войти снова',exact=True).wait_for()
@@ -168,9 +210,10 @@ try:
             page.locator('.mobile-connection-status strong').filter(has_text='Сервер временно недоступен').wait_for()
             assert page.evaluate('()=>crm.state().then(s=>s.owner)')==''
             (output/'RESULT.json').write_text(json.dumps({'engine':args.engine,'owner_retained':True,
-                'idle_cache_purged':True,'draft_and_queue_kept':True,'same_cookie_after_reconnect':True,
+                'idle_work_purged':True,'draft_photo_and_queue_purged':True,'legacy_work_purged':True,
+                'expired_queue_never_replayed':True,'same_cookie_after_reconnect':True,
                 'does_not_restore_confirmed_revocation':True,'grant_revocation_clears_previous_workspace':True},indent=2))
-            print(args.engine,'48h read retention, durable work and session PASS',flush=True)
+            print(args.engine,'48h local work erasure and retained login PASS',flush=True)
 finally:
     stop.set()
     thread.join(15)

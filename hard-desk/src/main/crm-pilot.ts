@@ -1028,7 +1028,7 @@ app
         writeSettings({crmConnection:undefined,crmLast:undefined,crmExplicitEntry:true});
         return {ok:true,data:{origin}};
       }
-      if(['account-registration-options','account-register'].includes(input?.action))
+      if(['account-registration-options','account-registration-lookup','account-register'].includes(input?.action))
         return accountAction(input.action,input);
       if (input?.action !== 'offline' && await analystRuntime.busy())
         throw Error('Дождитесь завершения текущей операции Аналитика перед сменой входа.');

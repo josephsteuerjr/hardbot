@@ -193,6 +193,9 @@ class SharedBackend:
                                       'X-CRM-Entry':'analyst' if session.get('entry_role',session['role'])=='analyst' else 'manager'}
     async def registration(self,body=None):
         if body is None:return await self.json(self.primary+'/api/account/crm-registration')
+        if body.get('action') == 'lookup-employee':
+            payload = dict(action='lookup-employee', query=body.get('query'), code=body.get('code'), audience='crm-mobile')
+            return await self.json(self.primary+'/api/account/crm-registration','POST',body=payload)
         payload={key:body.get(key) for key in ('role','employee','username','password','country','city','code')}
         payload.update(audience='crm-mobile',device=dict(kind='phone',fp=body.get('device_id'),
                                                         label=body.get('device_label','Мобильная CRM')))

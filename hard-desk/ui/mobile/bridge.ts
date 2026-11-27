@@ -4,6 +4,7 @@ import {mountFieldWorkspace} from './field-workspace';
 import {mountConnection} from './connection';
 import {MobileActivity} from './activity';
 import {grantLabel} from '../workspace/grant-label';
+import {clearLegacyWork} from './legacy-visits';
 type Reply={ok:boolean;status:number;data?:any;text?:string;stale?:string;cancelled?:boolean;retryAt?:number};
 type Entry={action:string;body:any;queued_at:string;state:'pending'|'attention'|'accepted';result?:any;error?:string;code?:string;sha256?:string;grant_id?:string|null;actor_uid?:string|number;access_model?:number;recover_legacy_receipt?:boolean};
 const cachedReadTimeout=3500,startupReadTimeout=10000;
@@ -14,8 +15,10 @@ const canonical=(v:any):string=>JSON.stringify(v,(_,x)=>x&&typeof x==='object'&&
 const background=(work:Promise<any>)=>{void work.catch(()=>emit({type:'storage-error',text:'Не удалось сохранить данные на телефоне. Оставьте окно открытым и повторите действие.'}));};
 let current:any=null,csrf='',offline=false,flushing:Promise<any>|null=null,liveTimer:ReturnType<typeof setTimeout>,polling=false;
 let expiryTimer:ReturnType<typeof setTimeout>;
-let cacheTimer:ReturnType<typeof setTimeout>;
-let cacheReady:Promise<void>|undefined;
+let retentionTimer:ReturnType<typeof setTimeout>;
+let retentionReady:Promise<void>|undefined;
+let retentionTouch:Promise<unknown>|undefined;
+let workingEpoch:number|undefined;
 let lastTouch=0;
 let queueRetryAt=0;
 let initializing:Promise<Reply>|null=null, legacyTried=false;
@@ -63,37 +66,75 @@ function renderGrantPicker(){
 let navigating=false,routeHandler:((route:any)=>Promise<void>)|undefined;
 window.addEventListener('popstate',()=>{
   const route=history.state?.crmMobile;
-  if(!route||route.owner!==current?.owner||!routeHandler)return;
+  if(!route||route.owner!==current?.owner||(route.workEpoch??0)!==workingEpoch||!routeHandler)return;
   navigating=true;background(routeHandler(route).finally(()=>{navigating=false;}));
 });
-const deviceScope='device';
+const {deviceScope}=vault;
 const channel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('crm-mobile-events'):null;
-const activity=new MobileActivity(api,async(action,body,owner)=>persistEntry(owner,action,body),()=>emit({type:'storage-error',text:'Не удалось сохранить активный интервал. Оставьте окно открытым и повторите подключение.'}));
+const activity=new MobileActivity(api,async(action,body,owner,epoch)=>persistEntry(owner,action,body,undefined,epoch),()=>emit({type:'storage-error',text:'Не удалось сохранить активный интервал. Оставьте окно открытым и повторите подключение.'}));
 const emit=(event:any,broadcast=false)=>{for(const fn of listeners)fn(event);if(broadcast)channel?.postMessage(event);};
 channel?.addEventListener('message',event=>{
-  if(event.data?.type==='workspace-revoked'){
+  if(event.data?.type==='work-expired')background(checkWorkRetention(false));
+  else if(event.data?.type==='workspace-revoked'){
     if(event.data.owner===current?.owner)closeWorkspace(event.data.owner);
   }else if(event.data?.owner===current?.owner)emit(event.data);
   else if(event.data?.type==='identity')background(initialize().then(()=>emit({type:'identity'})));
 });
-async function checkReadCache(touch:boolean){
-  const state=await vault.maintainReadCache(touch);
-  clearTimeout(cacheTimer);
-  if(state.deadline)cacheTimer=setTimeout(()=>background(checkReadCache(false)),Math.max(0,state.deadline-Date.now()));
-  if(state.cleared&&current?.owner){
+function loginOnly(session:any){
+  if(!session?.context)return session;
+  const {staff,cohorts,distribution,logistics_countries,...authority}=session.context;
+  return {...session,context:{...authority,staff:[],cohorts:[],logistics_countries:[]},login_only:true};
+}
+async function loadSavedSession(){
+  const saved=await vault.get(deviceScope,'last-state');
+  if(!saved?.owner)return saved;
+  const context=await vault.get(saved.owner,'session-context');
+  return context?{...saved,context}:loginOnly(saved);
+}
+async function saveSession(session:any,epoch:number|null){
+  await vault.put(deviceScope,'last-state',loginOnly(session));
+  if(session?.owner&&epoch!==null)await vault.put(session.owner,'session-context',session.context,epoch);
+}
+async function checkWorkRetention(touch:boolean){
+  const state=await vault.maintainWork(touch);
+  const changed=workingEpoch!==undefined&&workingEpoch!==state.epoch;
+  workingEpoch=state.epoch;
+  clearTimeout(retentionTimer);
+  if(state.deadline)retentionTimer=setTimeout(()=>background(checkWorkRetention(false)),Math.max(0,state.deadline-Date.now()));
+  if(changed){
+    history.replaceState(null,'',location.pathname+location.search);
+    current=loginOnly(current);
     navigationTarget='connection';
-    emit({type:'identity',owner:current.owner},true);
+    emit({type:'identity',owner:current?.owner});
+    channel?.postMessage({type:'work-expired'});
+  }
+  if(await vault.legacyCleanupPending()){
+    try{
+      await clearLegacyWork();
+      await vault.finishLegacyCleanup();
+    }catch{
+      emit({type:'storage-error',text:'Прежнее хранилище недоступно. При следующем открытии CRM повторит очистку.'});
+    }
+  }
+  return state;
+}
+async function initializeWorkRetention(){
+  const previous=await vault.get(deviceScope,'last-state');
+  const state=await checkWorkRetention(false);
+  if(previous?.owner&&!previous.login_only){
+    if(state.deadline)await vault.put(previous.owner,'session-context',previous.context,state.epoch);
+    await vault.update(deviceScope,'last-state',saved=>loginOnly(saved));
   }
 }
-function markReadCacheUse(event:Event){
+function markWorkUse(event:Event){
   if(document.hidden||!event.isTrusted)return;
   const now=Date.now();
   if(now>=lastTouch&&now-lastTouch<60_000)return;
   lastTouch=now;
-  background(checkReadCache(true));
+  retentionTouch=checkWorkRetention(true);background(retentionTouch);
 }
 for(const event of ['pointerdown','keydown','wheel'])
-  window.addEventListener(event,markReadCacheUse,{capture:true,passive:true});
+  window.addEventListener(event,markWorkUse,{capture:true,passive:true});
 function expireSession(){
   const expired=current;
   if(!expired?.owner||expired.expires_at>Date.now())return;
@@ -155,6 +196,8 @@ async function carryLegacyWork(previous:any,next:any){
     const sameRole=context.grants?.filter((grant:any)=>grant.role===prior.role)||[];
     if(!sameRole.some((grant:any)=>grant.grant_id===context.grant_id&&(grant.is_default||sameRole.length===1)))return;
   }
+  const epoch=await vault.workEpoch();
+  if(epoch===null)return;
   if(await vault.get(next.owner,'work-transfer'))return;
   const old:Entry[]=await vault.get(previous.owner,'queue')||[];
   if(old.some(entry=>entry.actor_uid!==undefined&&String(entry.actor_uid)!==String(context.actor_uid)))return;
@@ -171,18 +214,20 @@ async function carryLegacyWork(previous:any,next:any){
         grant_id:context.grant_id||null,recover_legacy_receipt:context.access_model===2&&entry.action==='command'});
     }
     return [...result.values()];
-  });
-  await vault.put(next.owner,'work-transfer',{source:previous.owner});
+  },epoch);
+  await vault.put(next.owner,'work-transfer',{source:previous.owner},epoch);
 }
 
 async function loadSession():Promise<Reply>{
   const previousOwner=current?.owner,previousScope=grantScope();
-  cacheReady??=checkReadCache(!document.hidden).catch(error=>{cacheReady=undefined;throw error;});
-  await cacheReady;
+  retentionReady??=initializeWorkRetention().catch(error=>{retentionReady=undefined;throw error;});
+  await retentionReady;
+  await checkWorkRetention(false);
   if(!await vault.get(deviceScope,'installation')){
     await vault.update(deviceScope,'installation',value=>value||crypto.randomUUID());
   }
-  const savedBefore=await vault.get(deviceScope,'last-state');
+  const savedBefore=await loadSavedSession();
+  const epoch=await vault.workEpoch();
   const checkedAt=Date.now();
   // Safari can report an online connection while the API is unreachable.
   const waitForBoot=savedBefore?.owner&&savedBefore.expires_at>checkedAt?cachedReadTimeout:startupReadTimeout;
@@ -214,10 +259,10 @@ async function loadSession():Promise<Reply>{
     }
     await carryLegacyWork(current||savedBefore,next);
     current=next;
-    await vault.put(deviceScope,'last-state',current);
+    await saveSession(current,epoch);
   }
   else if(response.status===0||response.status>=500){
-    const saved=await vault.get(deviceScope,'last-state');
+    const saved=await loadSavedSession();
     current=saved&&saved.expires_at>Date.now()&&saved.context?.source!=='legacy-analyst-web'&&
       !await vault.get(saved.owner,'workspace-revoked')?saved:null;
   }else if([401,410].includes(response.status)&&savedBefore?.owner){
@@ -231,8 +276,11 @@ async function loadSession():Promise<Reply>{
   else if(!current||current.context?.source==='legacy-analyst-web')await activity.stop();
   startPolling();return response;
 }
-async function api(method:string,action:string,body?:any,query?:any,recoverLegacyReceipt=false):Promise<Reply>{
+async function api(method:string,action:string,body?:any,query?:any,recoverLegacyReceipt=false,expectedEpoch?:number):Promise<Reply>{
   const owner=authority(),requestedGrant=grantId(),scope=current.context?.access_model===2?grantScope()+':':'',operation=current.context?.access_model===2?operationScope()+':':'',key='read:'+scope+action+':'+JSON.stringify(query||{});
+  const epoch=await vault.workEpoch();
+  if(expectedEpoch!==undefined&&expectedEpoch!==epoch)
+    return {ok:false,status:409,data:{error:'working_data_expired'}};
   const canReadCache=method==='GET'&&!onlineReads.has(action);
   const hasCachedRead=canReadCache&&await vault.get(owner,key).catch(()=>null);
   if(current?.owner!==owner)return {ok:false,status:401,text:'Вход изменился.'};
@@ -240,19 +288,21 @@ async function api(method:string,action:string,body?:any,query?:any,recoverLegac
   let exportKey='';
   if(method==='POST'&&action==='export'){
     const {operation_id,...selection}=body;exportKey='export-intent:'+operation+canonical(selection);
-    const prior=await vault.get(owner,exportKey);if(prior)body=prior;else await vault.put(owner,exportKey,body);
+    const prior=await vault.get(owner,exportKey);if(prior)body=prior;else if(epoch!==null)await vault.put(owner,exportKey,body,epoch);
   }
   const response=await request('api',{method,action,body:body||{},query:query||{},...(requestedGrant!==null?{grant_id:requestedGrant}:{}),
     ...(recoverLegacyReceipt?{recover_legacy_receipt:true}:{})},waitForRead);
-  if(exportKey){if(response.ok)await vault.put(owner,'export-key:'+operation+response.data.manifest.export_id,exportKey);else if([400,409,422].includes(response.status))await vault.put(owner,exportKey,null);}
+  if(exportKey&&epoch!==null){if(response.ok)await vault.put(owner,'export-key:'+operation+response.data.manifest.export_id,exportKey,epoch);else if([400,409,422].includes(response.status))await vault.put(owner,exportKey,null,epoch);}
   if(current?.owner!==owner)return {ok:false,status:401,text:'Вход изменился.'};
-  if(method==='GET'&&response.ok&&action!=='operator-status')await vault.put(owner,key,{at:new Date().toISOString(),data:response.data});
+  if(method==='GET'&&response.ok&&action!=='operator-status'&&epoch!==null)
+    await vault.put(owner,key,{at:new Date().toISOString(),data:response.data},epoch);
   if(canReadCache&&(response.status===0||response.status>=500)){
     const saved=await vault.get(owner,key);if(saved)return {ok:true,status:200,data:saved.data,stale:saved.at};
   }
   return response;
 }
 async function enqueue(action:string,body:any,expected?:string,sha256?:string){
+  await retentionTouch;
   const owner=authority(expected);return persistEntry(owner,action,body,sha256);
 }
 const entryMatchesGrant=(entry:Entry)=>{
@@ -260,14 +310,18 @@ const entryMatchesGrant=(entry:Entry)=>{
   if(context.access_model===2)return entry.access_model===2&&entry.grant_id===grantId(context)&&String(entry.actor_uid)===String(context.actor_uid);
   return entry.access_model!==2&&(entry.actor_uid===undefined||String(entry.actor_uid)===String(context.actor_uid));
 };
-async function persistEntry(owner:string,action:string,body:any,sha256?:string){
+async function persistEntry(owner:string,action:string,body:any,sha256?:string,epoch?:number){
   if(!body?.operation_id)throw Error('Не указан номер операции.');
   const binding={grant_id:grantId(),actor_uid:current?.context?.actor_uid,access_model:current?.context?.access_model===2?2:1};
-  await vault.update(owner,'queue',(rows:Entry[]|null)=>{
+  const stored=await vault.update(owner,'queue',(rows:Entry[]|null)=>{
     rows||=[];const prior=rows.find(r=>r.body.operation_id===body.operation_id);
     if(prior){if(canonical(prior.body)!==canonical(body)||prior.action!==action)throw Error('Номер операции уже связан с другими данными.');return rows;}
     return [...rows,{action,body,queued_at:new Date().toISOString(),state:'pending',sha256,...binding}];
-  });
+  },epoch);
+  if(!stored){
+    if(epoch!==undefined)return {ok:false,status:409,data:{error:'working_data_expired'}};
+    throw Error('Срок хранения работы на этом устройстве истёк. Откройте форму заново.');
+  }
   if(current?.owner===owner){emit({type:'queue',owner},true);background(flush());}return {ok:true,status:202,data:{operation_id:body.operation_id,state:'pending'}};
 }
 async function command(body:any,expected?:string){
@@ -281,9 +335,11 @@ async function flush(){
     expireSession();
     if(!current?.owner||offline||!navigator.onLine||queueRetryAt>Date.now())return;
     const owner=authority();if(!csrf){await initialize();if(current?.owner!==owner||!csrf)return;}
+    const epoch=await vault.workEpoch();
+    if(epoch===null)return;
     const rows:Entry[]=await vault.get(owner,'queue')||[];
     for(const entry of rows.filter(e=>e.state==='pending')){
-      if(current?.owner!==owner)break;
+      if(current?.owner!==owner||await vault.workEpoch()!==epoch)break;
       if(!entryMatchesGrant(entry))continue;
       if(entry.action==='command'&&entry.body.kind==='visit'&&entry.body.payload?.field_visit?.photos?.length){
         const ids=entry.body.payload.field_visit.photos;
@@ -295,8 +351,8 @@ async function flush(){
         if(latest.some(e=>e.action==='document'&&e.body.document_id===entry.body.payload.document_id&&e.state!=='accepted'))continue;
       }
       if(!entryMatchesGrant(entry))continue;
-      const response=await api('POST',entry.action,entry.body,undefined,entry.recover_legacy_receipt===true);
-      if(!response.status||response.status>=500||response.data?.error==='grant_changed'||[401,408,425,429].includes(response.status)){
+      const response=await api('POST',entry.action,entry.body,undefined,entry.recover_legacy_receipt===true,epoch);
+      if(!response.status||response.status>=500||['grant_changed','working_data_expired'].includes(response.data?.error)||[401,408,425,429].includes(response.status)){
         if([408,425,429,503].includes(response.status))queueRetryAt=Math.max(Date.now()+5000,response.retryAt||0);
         break;
       }
@@ -307,10 +363,10 @@ async function flush(){
         if(response.data?.document_id!==entry.body.document_id||response.data.contract_uuid!==entry.body.contract_uuid||
            response.data.sha256!==digest)break;
       }
-      await vault.update(owner,'queue',(latest:Entry[])=>latest.map(e=>e.body.operation_id!==entry.body.operation_id?e:{...e,state:response.ok?'accepted':'attention',result:response.data,error:response.ok?undefined:response.text,code:response.data?.error}));
+      await vault.update(owner,'queue',(latest:Entry[]|null)=>(latest||[]).map(e=>e.body.operation_id!==entry.body.operation_id?e:{...e,state:response.ok?'accepted':'attention',result:response.data,error:response.ok?undefined:response.text,code:response.data?.error}),epoch);
       emit({type:'queue',owner},true);
     }
-    if(current?.owner===owner&&!offline)await request('receipts',{action:'flush'});
+    if(current?.owner===owner&&!offline&&await vault.workEpoch()===epoch)await request('receipts',{action:'flush'});
   };
   flushing=(navigator.locks?navigator.locks.request('crm-mobile-send',run):run()).finally(()=>{flushing=null;});return flushing;
 }
@@ -329,7 +385,7 @@ async function queue(action?:string,id?:string,expected?:string){
 }
 function startPolling(){clearTimeout(liveTimer);liveTimer=setTimeout(async()=>{
   if(!polling&&current?.owner&&!document.hidden){polling=true;try{
-    const owner=current.owner;await flush();if(current?.owner!==owner)return;
+    const owner=current.owner,epoch=await vault.workEpoch();await flush();if(current?.owner!==owner)return;
     const cursor=await vault.get(owner,'live-cursor')||{assignments:0,facts:0};
     const response=await request('api',{method:'GET',action:'changes',query:cursor});
     if(current?.owner!==owner)return;
@@ -346,7 +402,7 @@ function startPolling(){clearTimeout(liveTimer);liveTimer=setTimeout(async()=>{
         }
         const before=grantScope();current.context=context.data;
         if(grantScope()!==before)await vault.clearReads(owner);
-        await vault.put(deviceScope,'last-state',current);
+        await saveSession(current,epoch);
       }
     }}
     emit({type:'live',connected:response.ok,dirty:!!response.data?.dirty,resync:!!response.data?.resync,as_of:response.data?.as_of||new Date().toISOString(),reason:response.ok?'':response.status===0?'offline':response.data?.error||'server'});
@@ -516,9 +572,9 @@ export const bridge:any={
     }
   },
   platform:'mobile',ready:initialize,
-  navigated:(route:any)=>{if(navigating||!current?.owner)return;const next={...route,owner:current.owner};if(canonical(history.state?.crmMobile)===canonical(next))return;const method=history.state?.crmMobile?.owner===current.owner?'pushState':'replaceState';history[method]({crmMobile:next},'',location.pathname+'#'+route.section+(route.person?'/'+route.person:''));},
+  navigated:(route:any)=>{if(navigating||!current?.owner)return;const next={...route,owner:current.owner,workEpoch:workingEpoch};if(canonical(history.state?.crmMobile)===canonical(next))return;const method=history.state?.crmMobile?.owner===current.owner?'pushState':'replaceState';history[method]({crmMobile:next},'',location.pathname+'#'+route.section+(route.person?'/'+route.person:''));},
   onNavigate:(handler:any)=>{routeHandler=handler;},
-  initialSection:()=>{const target=navigationTarget;navigationTarget='';initialPerson='';const route=history.state?.crmMobile;if(!target&&route&&current?.owner&&route.owner===current.owner){navigating=true;initialPerson=route.person||'';return route.section;}return target;},
+  initialSection:()=>{const target=navigationTarget;navigationTarget='';initialPerson='';const route=history.state?.crmMobile;if(!target&&route&&current?.owner&&route.owner===current.owner&&(route.workEpoch??0)===workingEpoch){navigating=true;initialPerson=route.person||'';return route.section;}return target;},
   initialPerson:()=>{navigating=false;const person=initialPerson;initialPerson='';return person;},
   state:async()=>{expireSession();return {owner:current?.owner||'',context:current?.context||null,version:'3.3.0-mobile.1',product:'Взыскание',offline:offline||!navigator.onLine,
     connection:{mode:current?.synthetic?'synthetic':current?'mobile':'unconfigured',role:current?.context?.role||'employee',server:location.origin,shared:!current?.synthetic},existingLogins:[],activity:activity.state()};},
@@ -527,7 +583,9 @@ export const bridge:any={
     if(!current?.owner&&value===undefined)return {ok:true,data:null};
     const owner=authority(expected),key='draft:'+name;
     if(value!==undefined){
-      await vault.put(owner,key,{draft_version:2,value});
+      await retentionTouch;authority(owner);
+      if(!await vault.put(owner,key,{draft_version:2,value}))
+        throw Error('Срок хранения работы на этом устройстве истёк. Откройте форму заново.');
       return {ok:true,data:value};
     }
     const saved=await vault.get(owner,key);
@@ -540,6 +598,8 @@ export const bridge:any={
   telemetry:async(event:any)=>current?api('POST','telemetry',event):{ok:true},
   connect:async(input:any)=>{
     if(input.action==='account-registration-options')return request('registration');
+    if(input.action==='account-registration-lookup')return request('registration',
+      {action:'lookup-employee',query:input.query,code:input.code});
     if(input.action==='refresh'){
       const before=current?.owner,scope=grantScope();
       const response=await initialize();connectionResponse=response;
@@ -559,7 +619,8 @@ export const bridge:any={
     if(response.ok){await initialize();navigationTarget=current?defaultSection():'connection';emit({type:'identity',owner:current?.owner},true);background(flush());}else renderGrantPicker();return response;
   },workbook,document:documentFile,visitPhoto:(contract:string,file:File,expected:string)=>queueFile(contract,file,authority(expected),true),admin,win:()=>{},
   visitPhotoQueue:(form:string,expected:string)=>({
-    stage:(contract:string,files:File[])=>{
+    stage:async(contract:string,files:File[])=>{
+      await retentionTouch;
       if(files.some(file=>!file.size||file.size>25*1024*1024))throw Error('Размер каждого фото должен быть от 1 байта до 25 МБ.');
       return vault.stagePhotoFiles(authority(expected),form,contract,files);
     },
@@ -582,5 +643,5 @@ export const bridge:any={
 };
 window.addEventListener('online',()=>{background(initialize().then(()=>flush()));});
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden)background(checkReadCache(true).then(()=>initialize()).then(()=>flush()));
+  if(!document.hidden)background(checkWorkRetention(false).then(()=>initialize()).then(()=>flush()));
 });

@@ -81,6 +81,8 @@ async function request(path:string,body?:unknown,credential?:Account){
 export async function accountAction(action:string,input:any){
   if(action==='account-register'||action==='account-login')await confirmRehearsal();
   if(action==='account-registration-options')return {ok:true,data:await request('/api/account/crm-registration')};
+  if(action==='account-registration-lookup')return {ok:true,data:await request('/api/account/crm-registration',
+    {action:'lookup-employee',query:input.query,code:input.code,audience:'crm-desktop'})};
   if(action==='account-register'){
     const username=String(input.username||'').trim().toLowerCase();
     const employee=String(input.employee||'').trim().replace(/\s+/g,' ');

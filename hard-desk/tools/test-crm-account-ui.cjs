@@ -27,7 +27,10 @@ app.whenReady().then(async()=>{
    await js(`(async()=>{window.signupOptions={ok:true,data:{
      republics:[{code:'tj',name:'Таджикистан',cities:['Душанбе']}],employee_confirmation_paused:true}};
     window.signup={platform:${JSON.stringify(platform)},state:async()=>({connection:{mode:'shared'}}),connect:async body=>{
-      calls.push(body);return body.action==='account-registration-options'?signupOptions:{ok:true,data:{pending:body.role!=='employee'}};}};
+      calls.push(body);
+      if(body.action==='account-registration-options')return signupOptions;
+      if(body.action==='account-registration-lookup')return {ok:true,data:{employees:['Synthetic Worker']}};
+      return {ok:true,data:{pending:body.role!=='employee'}};}};
     window.host=document.querySelector('#host');
     if(signup.platform==='mobile') await Mobile.mountConnection(host,signup,async()=>({ok:true,data:{}}));
     else Entry.mountAccount(host,signup,{},false,async()=>{});
@@ -35,9 +38,14 @@ app.whenReady().then(async()=>{
     window.form=panel.querySelector('form');window.control=name=>form.elements.namedItem(name);
     panel.open=true;panel.dispatchEvent(new Event('toggle'));})()`);
    assert.equal(await js('control("staff")===null'),true);
-   assert.equal(await js('control("employee").disabled'),false);
+   assert.equal(await js('control("employee").disabled'),true);
    assert.equal(await js('control("code").required && !control("code").disabled'),true);
-   await js(`control('employee').value='Synthetic Worker';control('code').value='fixture-code';
+   await js("control('code').value='fixture-code'; form.querySelector('[data-find-employee]').click();");
+   assert.equal(await js('calls.at(-1).action'),'account-registration-lookup');
+   assert.deepEqual(await js('Array.from(control("employee-choice").options,o=>o.value)'),['','Synthetic Worker']);
+   assert.equal(await js("form.querySelector('[type=submit]').disabled"),true);
+   await js(`control('employee-choice').value='Synthetic Worker';
+     control('employee-choice').dispatchEvent(new Event('change'));
      control('username').value='synthetic-employee';control('password').value='Personal123';form.requestSubmit();`);
    assert.equal(await js('calls.at(-1).employee'),'Synthetic Worker');
    assert.equal(await js(`host.querySelector('#account-login [name=username],#mobile-login [name=username]').value`),'synthetic-employee');
