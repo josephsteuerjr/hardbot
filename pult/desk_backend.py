@@ -300,7 +300,11 @@ class JobBusyError(RuntimeError):
     """Admission refused before a durable job or worker was created."""
 
 
-def start_job(kind: str, fn, *, request_id=None, fingerprint=None, before_start=None) -> str:
+class MailDeliveryFailed(RuntimeError):
+    pass
+
+
+def start_job(kind: str, fn, *, request_id=None, fingerprint=None, before_start=None, retry_failed=False) -> str:
     jid = str(request_id or uuid.uuid4().hex)
     if not 8 <= len(jid) <= 128 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in jid):
         raise ValueError("request_id")
@@ -310,7 +314,7 @@ def start_job(kind: str, fn, *, request_id=None, fingerprint=None, before_start=
            "started": time.time()}
     with _lock:
         previous = job_journal().load(jid, profile, fingerprint)
-        if previous:
+        if previous and (not retry_failed or previous.get('state') != 'failed'):
             return jid
         if _access_busy or _background_busy or any(j.get("state") == "running" for j in _jobs.values()):
             raise JobBusyError("Дождитесь завершения текущей операции.")
@@ -328,7 +332,7 @@ def start_job(kind: str, fn, *, request_id=None, fingerprint=None, before_start=
             job["state"] = completion_state(job['result']) if kind=='enr_apply' else 'done'
         except Exception as exc:  # noqa: BLE001
             from pult.core.exchange_state import ImportOutcomeUnknown
-            job["state"] = "uncertain" if kind == "mail" or isinstance(exc, ImportOutcomeUnknown) else "failed"
+            job["state"] = "failed" if isinstance(exc,MailDeliveryFailed) else "uncertain" if kind == "mail" or isinstance(exc, ImportOutcomeUnknown) else "failed"
             job["error"] = str(exc) or type(exc).__name__
             traceback.print_exc()
         finally:
@@ -457,6 +461,7 @@ def mail_send(book: str, *, manual: bool, display: bool = False, say=print, oper
         now = datetime.now()
         today = now.date()
         name = mailer.file_name(book, cfg, today)
+        outlook_started = False
         try:
             say(f"Беру книгу «{mailer.BOOKS[book]}» с сервера…")
             prof = _network_profile()
@@ -472,6 +477,7 @@ def mail_send(book: str, *, manual: bool, display: bool = False, say=print, oper
             except Exception:  # noqa: BLE001 — итоги в письме не главное
                 summary = []
             say("Передаю письмо в Outlook…")
+            outlook_started = True
             mailer.send_outlook(to, mailer.subject(book, cfg, today),
                                 mailer.body_html(book, cfg, today, summary, now),
                                 str(file), display=display, operation_id=operation_id)
@@ -480,6 +486,7 @@ def mail_send(book: str, *, manual: bool, display: bool = False, say=print, oper
                 _mail_save(mailer.remember(_mail_cfg(), book, ok=False, when=now, to=to,
                                            error=str(exc) or type(exc).__name__,
                                            file=name, manual=manual))
+            if not outlook_started:raise MailDeliveryFailed(str(exc)) from exc
             raise
         if not display:
             _mail_save(mailer.remember(_mail_cfg(), book, ok=True, when=now, to=to,
@@ -500,7 +507,7 @@ def _schedule_due_mail(now: datetime) -> None:
         identifier = "scheduled-" + hashlib.sha256((job_profile() + now.date().isoformat() + book).encode()).hexdigest()
         try:
             start_job("mail", lambda say, selected=book, oid=identifier: mail_send(selected, manual=False, say=say, operation_id=oid),
-                      request_id=identifier, fingerprint=identifier)
+                      request_id=identifier, fingerprint=identifier,retry_failed=True)
         except JobBusyError:
             # Another operation owns the sole worker; retry after it finishes.
             return

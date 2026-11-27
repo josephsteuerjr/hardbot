@@ -132,6 +132,22 @@ def test_uncertain_admitted_send_keeps_durable_id_without_retry(monkeypatch):
     assert attempted[0] == next(iter(journal.jobs))
 
 
+def test_failed_delivery_is_retried_with_the_same_operation_id(monkeypatch):
+    cfg, journal = _setup(monkeypatch)
+    attempted = []
+    def flaky_send(*args, **kwargs):
+        attempted.append(kwargs['operation_id'])
+        if len(attempted) == 1:raise backend.MailDeliveryFailed('synthetic transport failure')
+        backend._mail_save(mailer.remember(backend._mail_cfg(),'day',ok=True,when=NOW,to=['synthetic@example.invalid'],manual=False))
+    monkeypatch.setattr(backend,'mail_send',flaky_send)
+    backend._schedule_due_mail(NOW)
+    assert next(iter(journal.jobs.values()))[0]['state']=='failed'
+    backend._schedule_due_mail(NOW)
+    assert attempted[0] == attempted[1] == next(iter(journal.jobs))
+    assert next(iter(journal.jobs.values()))[0]['state']=='done'
+    assert mailer.due(cfg,NOW)==[]
+
+
 def test_crm_mail_preview_and_scheduler_share_the_durable_worker(monkeypatch, tmp_path):
     import pytest
 
