@@ -231,19 +231,22 @@ def approve(username, approver, ip=''):
             return None
         if row['status']!='awaiting':
             return {'ok':row['status']=='active','active':row['status']=='active'}
-        if row['role']=='manager':
+        reactivating = bool(conn.execute("SELECT 1 FROM account_approval_events WHERE account_id=? "
+                                         "AND action='account' AND decision='approved' LIMIT 1",(row['id'],)).fetchone())
+        if not reactivating and row['role']=='manager':
             label=country_scope.info(row['country'])['name']
             conn.execute('UPDATE managers SET cities=?,office_cities=?,direction=? WHERE telegram_id=?',
                          (json.dumps([label,row['city']] if row['city'] else [label]),json.dumps([row['city']] if row['city'] else []),
                           '' if row['city'] else row['country'],row['telegram_id']))
-        else:
+        elif not reactivating:
             conn.execute('INSERT INTO account_admin_grants(account_id,principal,granted_by,operation_id,at_utc,next_pc_allowed) '
-                         'VALUES(?,?,?,?,?,0)',(row['id'],f"crm-analyst:{row['id']}",'crm-registration',
-                                               f"registration:{row['id']}",datetime.now(timezone.utc).isoformat()))
+                         'VALUES(?,?,?,?,?,0) ON CONFLICT(account_id) DO NOTHING',
+                         (row['id'],f"crm-analyst:{row['id']}",'crm-registration',
+                          f"registration:{row['id']}",datetime.now(timezone.utc).isoformat()))
         result=accounts.approve_account(username,approver,_connection=conn,ip=ip)
         if not result.get('active'):
             raise ValueError(result.get('error') or 'Заявка не подтверждена.')
-        if row['device_id'] and not accounts.approve_device(row['device_id'],approver,_connection=conn,ip=ip).get('active'):
+        if not reactivating and row['device_id'] and not accounts.approve_device(row['device_id'],approver,_connection=conn,ip=ip).get('active'):
             raise ValueError('Устройство из заявки больше недоступно.')
     db.reset_role_caches()
     return result

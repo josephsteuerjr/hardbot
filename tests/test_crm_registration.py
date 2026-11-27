@@ -130,3 +130,15 @@ def test_privileged_registration_requires_admin_and_opens_only_requested_role(ow
     headers={'X-Pult-Token':new['token'],**({'X-CRM-Entry':'analyst'} if role=='analyst' else {})}
     assert http('GET','/api/crm-identity',headers=headers)[1]['subject']['type']==role
     assert http('POST','/admin/account_approve.json',{'username':profile},headers=headers)[0] in (401,403)
+
+    assert accounts.set_status(profile,'disabled','synthetic-owner')['ok']
+    assert accounts.set_status(profile,'active','synthetic-owner')['ok']
+    reentry=phone('reentry-'+role)
+    assert accounts.login(profile,PASSWORD,device=reentry,entrance='public',audience='crm-mobile')['action']=='ok_pending'
+    status,granted=http('POST','/admin/account_approve.json',{'username':profile},headers=admin)
+    assert status==200 and granted['active']
+    with db.connect() as conn:
+        device_id=conn.execute("SELECT id FROM account_devices WHERE account_id=(SELECT id FROM accounts WHERE username=?) "
+                               "AND fingerprint=? AND status='pending'",(profile,reentry['fp'])).fetchone()[0]
+    assert accounts.approve_device(device_id,'principal:synthetic-admin')['active']
+    assert accounts.login(profile,PASSWORD,device=reentry,entrance='public',audience='crm-mobile')['action']=='ok'
