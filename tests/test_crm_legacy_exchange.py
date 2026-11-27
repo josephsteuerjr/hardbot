@@ -209,7 +209,7 @@ def test_next_registry_cycle_adds_contract_and_updates_monthly_portfolio(crm_wor
     assert exchange.preview(exchange.capture(path))['monthly_totals'] == 0
     with storage.connect(readonly=True) as conn:
         row=conn.execute("SELECT t.amount,t.currency,a.employee_uuid FROM crm_monthly_totals t JOIN crm_assignments a USING(contract_uuid) JOIN crm_contracts c USING(contract_uuid) WHERE c.legacy_id='NEXT'").fetchone()
-        assert tuple(row)==('1250.50','RUB',crm_world['employee'])
+        assert (row['amount'],row['currency'],row['employee_uuid'])==('1250.50','RUB',crm_world['employee'])
         assert not conn.execute("SELECT 1 FROM crm_events WHERE kind IN ('call','visit','payment_confirmed')").fetchone()
 
 
