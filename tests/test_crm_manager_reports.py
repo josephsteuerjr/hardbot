@@ -1,9 +1,10 @@
 import json
 from dataclasses import replace
 from datetime import date
+from zoneinfo import ZoneInfo
 import pytest
 from crm import manager_reports,storage,assignments,three_hour
-from crm.contract import CRMError,now
+from crm.contract import CRMError,now,instant
 from test_crm_core import crm_world
 from test_crm_assignments import allocation_world,preview,apply
 
@@ -277,3 +278,24 @@ def test_manager_bound_by_primary_team_captures_reports_and_starts_bulk_jobs(crm
         assert manager_reports.tick({(p.actor_uid,p.grant_id):p})['blocked']==0
         if assignments.job(p,job_id=result['job_id'])['state']!='running':break
     assert assignments.job(p,job_id=result['job_id'])['state']=='completed'
+
+
+def test_country_three_hour_export_finds_snapshots_outside_the_country_zone(crm_world, monkeypatch):
+    from crm import report_presets
+
+    w=allocation_world(crm_world);manager=w['managers'][0]
+    # provision() gives every manager Europe/Samara while both countries are on +05:00.
+    assert manager.timezone=='Europe/Samara' and report_presets.COUNTRY_TIMEZONES['uz']=='Asia/Tashkent'
+    monkeypatch.setattr(three_hour,'country_scopes',lambda conn,p:{'uz':frozenset({w['employee']})})
+    slot=manager_reports.read(manager,country='uz')['snapshots'][0]['slot']
+    assert slot.endswith('+04:00')
+    # The quick export used to require the country offset in the stored slot and answered "no snapshot".
+    report=report_presets.latest_three_hours(manager,country='uz')
+    assert [cut['slot'] for cut in report['cuts']]==[slot] and report['sheets']
+    today=instant(report['cuts'][0]['as_of']).astimezone(ZoneInfo('Asia/Tashkent')).date().isoformat()
+    assert report_presets.latest_three_hours(manager,country='uz',day=today)['cuts'][0]['slot']==slot
+    with pytest.raises(CRMError) as missing:
+        report_presets.latest_three_hours(manager,country='uz',day='2000-01-01')
+    assert missing.value.code=='snapshot_missing'
+    downloaded=report_presets.download(manager,preset='three-hour',country='uz')
+    assert downloaded['filename'].endswith('.xlsx')

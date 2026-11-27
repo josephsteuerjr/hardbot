@@ -79,14 +79,21 @@ def latest_three_hours(principal, country='', day=None):
             key = manager_reports.scope_key(principal, code, members)
             sql = 'SELECT slot,report_json FROM crm_report_snapshots WHERE actor_uid=? AND scope_key=?'
             parameters = [principal.actor_uid, key]
-            if code:
-                local=instant(now()).astimezone(ZoneInfo(COUNTRY_TIMEZONES[code]))
-                sql += ' AND slot LIKE ?'
-                parameters.append('%'+local.isoformat()[-6:])
+            zone = ZoneInfo(COUNTRY_TIMEZONES[code]) if code else None
             if day:
+                first = date.fromisoformat(day)
+                # A slot is written in the zone of the manager who captured it, which need not be the
+                # country's zone. The day of a country is counted in the country's zone, so read a
+                # widened range and keep that calendar day.
+                low, high = ((first - timedelta(days=1), first + timedelta(days=2)) if zone
+                             else (first, first + timedelta(days=1)))
                 sql += ' AND slot>=? AND slot<?'
-                parameters.extend([day, day+'T~'])
-            row = conn.execute(sql+' ORDER BY captured_at DESC LIMIT 1', parameters).fetchone()
+                parameters.extend([low.isoformat(), high.isoformat() + 'T~'])
+            rows = conn.execute(sql + ' ORDER BY captured_at DESC LIMIT 400', parameters).fetchall()
+            if zone and day:
+                rows = [row for row in rows
+                        if instant(row['slot']).astimezone(zone).date().isoformat() == day]
+            row = rows[0] if rows else None
             label = info(code)['name'] if code else ''
             if not row:
                 raise CRMError(f'Пока нет сохранённого трёхчасового среза{f" · {label}" if label else ""}.',
