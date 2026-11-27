@@ -135,7 +135,7 @@ thread.start()
 try:
     assert ready.wait(20),'The isolated BFF did not start'
     with sync_playwright() as play:
-        with getattr(play,args.engine).launch() as browser:
+        with getattr(play,args.engine).launch(**({'executable_path':os.environ['PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH']} if os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH') else {})) as browser:
             context=browser.new_context(viewport={'width':393,'height':852},is_mobile=True,has_touch=True)
             page=context.new_page()
             url=state['url']
@@ -168,6 +168,12 @@ try:
             assert page.evaluate('()=>crm.draft("retention-draft").then(r=>r.data.text)')=='Synthetic draft'
             assert page.evaluate('owner=>crm.visitPhotoQueue("retention-photo",owner).staged().then(x=>x.length)',owner)==1
             assert page.evaluate('op=>crm.queue().then(r=>r.data.entries.some(e=>e.body.operation_id===op&&e.state==="pending"))',operation)
+            change_activity(page,-1000)
+            page.reload()
+            wait_for_owner(page,owner)
+            assert page.evaluate('()=>crm.draft("retention-draft").then(r=>r.data.text)')=='Synthetic draft'
+            assert page.evaluate('op=>crm.queue().then(r=>r.data.entries.some(e=>e.body.operation_id===op&&e.state==="pending"))',operation)
+            assert page.evaluate('owner=>crm.visitPhotoQueue("retention-photo",owner).staged().then(x=>x.length)',owner)==1
             change_activity(page,48*3600*1000+1)
             page.reload()
             wait_for_owner(page,owner)
@@ -210,6 +216,7 @@ try:
             page.locator('.mobile-connection-status strong').filter(has_text='Сервер временно недоступен').wait_for()
             assert page.evaluate('()=>crm.state().then(s=>s.owner)')==''
             (output/'RESULT.json').write_text(json.dumps({'engine':args.engine,'owner_retained':True,
+                'clock_rollback_preserved_work':True,
                 'idle_work_purged':True,'draft_photo_and_queue_purged':True,'legacy_work_purged':True,
                 'expired_queue_never_replayed':True,'same_cookie_after_reconnect':True,
                 'does_not_restore_confirmed_revocation':True,'grant_revocation_clears_previous_workspace':True},indent=2))

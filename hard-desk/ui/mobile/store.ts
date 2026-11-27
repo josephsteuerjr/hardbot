@@ -4,8 +4,8 @@ const WORK_ACTIVITY='read-cache-last-use';
 const WORK_EPOCH='work-retention-epoch';
 const LEGACY_CLEANUP='legacy-work-cleanup';
 const WORK_MS=48*60*60*1000;
-const deadlineFor=(last:number,now:number)=>Number.isFinite(last)&&last>0&&last<=now&&now-last<WORK_MS
-  ? last+WORK_MS : 0;
+const deadlineFor=(last:number,now:number)=>Number.isFinite(last)&&last>0&&(last>now||now-last<WORK_MS)
+  ? Math.min(last,now)+WORK_MS : 0;
 export const deviceScope='device';
 const loginNames=['installation','last-state'];
 const authRecord=(owner:string,name:string)=>name==='workspace-revoked'||owner===deviceScope&&loginNames.includes(name);
