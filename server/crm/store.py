@@ -348,8 +348,11 @@ def command(principal, body, *, origin="app", client_version=None):
         selected = body.get("contract_ids")
         if not isinstance(selected, list) or len(selected) > 100:
             raise CRMError("Выберите от 1 до 100 договоров без повторов.")
-        begin(conn, [storage.operation_lock(principal, operation),
-                     *("contract:" + cid for cid in selected if isinstance(cid, str))])
+        locks = [storage.operation_lock(principal, operation),
+                 *("contract:" + cid for cid in selected if isinstance(cid, str))]
+        if target == 'payment_confirmed':
+            locks.append('payment:' + str(payload['source']) + ':' + str(payload['source_id']))
+        begin(conn, locks)
         if principal.access_model == 2:
             principal = access.refresh_write(conn, principal)
         previous = replay(conn, principal, operation, body)
