@@ -16,7 +16,7 @@ const st = {
   imp: null as any, sel: new Set<string>(), comments: false, preview: null as any, applied: null as any,
   impQuery: "", impFilter: "all", impSort: "name", excludedIds: "",
   enr: null as any, matched: [] as any[], enrSel: new Set<string>(), since: "", until: "", check: null as any, decisions: {} as Record<string, string>, applyRes: null as any,
-  enrPeriodEdited: false, reviewPage: 0, replacingRun: '',
+  enrPeriodEdited: false, reviewPage: 0, replacingRun: '', scanError: '',
   cols: null as any, colDecisions: [] as any[], scan: null as any,
   expEmps: [] as any[], expSel: new Set<string>(), expSince: "", expUntil: "",
   rec: null as any, recEmp: "",
@@ -60,6 +60,7 @@ function updateEnrichmentStatus(): void {
   const op = deliveryOperation;
   let text: string;
   if (st.busy) text = st.progress;
+  else if (st.scanError) text = 'Проверка соответствий завершилась ошибкой.';
   else if (deliveryReadFailed) text = 'Состояние очереди недоступно. Повторяю проверку…';
   else if (!deliveryKnown) text = 'Проверяю состояние очереди…';
   else if (op?.processing) {
@@ -356,13 +357,18 @@ function conflictTable(list: any[], decide: boolean, labels: Record<string, stri
 
 async function scanEnrichment(root: HTMLElement) {
   const out = root.querySelector("#e-scan-out")!;
+  st.scanError = '';
   out.innerHTML = '<p class="muted">Проверяю: данные сервера + папки сотрудников…</p>';
-  const r = await job("/enr/preview", {}, (line) => {
-    out.innerHTML = `<p class="muted">${esc(line)}</p>`;
-  });
-  st.replacingRun = r.replaces || '';
-  st.scan = r; st.matched = r.matched; st.enrSel = new Set(r.matched.map((m: any) => m.key));
-  st.check = null; st.decisions = {}; st.reviewPage = 0; st.applyRes = null;
+  try {
+    const r = await job("/enr/preview", {}, (line) => {
+      out.innerHTML = `<p class="muted">${esc(line)}</p>`;
+    });
+    st.replacingRun = r.replaces || '';
+    st.scan = r; st.matched = r.matched; st.enrSel = new Set(r.matched.map((m: any) => m.key));
+    st.check = null; st.decisions = {}; st.reviewPage = 0; st.applyRes = null;
+  } catch (error) {
+    st.scanError = String((error as Error).message || error);
+  }
   if (activeRoot?.isConnected && st.tab === 'enrich') await draw(activeRoot);
 }
 
@@ -388,7 +394,7 @@ async function enrichTab(el: HTMLElement) {
       <span class="muted" style="font-size:13.5px">по</span><input class="input" id="e-until" value="${esc(st.until)}" placeholder="ДД.ММ.ГГГГ" style="width:130px">
       <button class="btn small" data-day="0">Сегодня</button><button class="btn small" data-day="1">Вчера</button>
       <button class="btn small" data-day="2">Позавчера</button><span class="muted" style="font-size:12.5px">пусто = без границы</span></div>
-    <div id="e-scan-out">${st.scan ? `${pairs(st.scan.pairs)}${st.scan.warning ? `<div class="notice" style="white-space:pre-line;margin-top:12px"><span class="grow">${esc(st.scan.warning)}</span></div>` : ""}` : ""}</div>
+    <div id="e-scan-out">${st.scanError ? `<p class="notice err" role="alert">${esc(st.scanError)}</p>` : ''}${st.scan ? `${pairs(st.scan.pairs)}${st.scan.warning ? `<div class="notice" style="white-space:pre-line;margin-top:12px"><span class="grow">${esc(st.scan.warning)}</span></div>` : ""}` : ""}</div>
     ${st.matched.length ? `<div class="toolbar"><span class="muted" style="font-size:13.5px">Кого обогащать:</span>
         <button class="btn small" data-esel="none">снять</button><button class="btn small" data-esel="all">все</button>
         <span class="spacer"></span><span class="muted" style="font-size:13px">отмечено ${n(st.enrSel.size)} из ${n(st.matched.length)}</span></div>
@@ -440,6 +446,7 @@ async function enrichTab(el: HTMLElement) {
     st.enr = await local("/enr/base", { path: p });
     if (st.enr.base !== e.base) {
       st.scan = null;
+      st.scanError = '';
       st.matched = [];
       st.enrSel.clear();
       clearReview();
@@ -612,7 +619,7 @@ async function draw(root: HTMLElement) {
   importStatus = undefined;
   deliveryKnown = false; deliveryReadFailed = false;
   const enrich = st.tab === 'enrich';
-  const header = document.querySelector<HTMLElement>('main > .workspace');
+  const header = document.querySelector<HTMLElement>('.pult-main > header.workspace');
   root.innerHTML = `${embeddedTab ? '' : `<div class="toolbar">${tabs()}</div>`}${enrich || st.tab === 'import' ? '' : '<p class="notice" data-registry-progress role="status" hidden></p>'}<div data-delivery-queue></div><div id="rtab"><div class="skeleton"></div></div>`;
   if (st.tab === 'import') importStatus = mountImportStatus(header || root, showProgress);
   if (enrich) {

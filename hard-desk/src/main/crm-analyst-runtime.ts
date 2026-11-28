@@ -58,7 +58,8 @@ export class AnalystRuntime{
   }
   private async start(subject:AnalystAuthority){
     if (!Number.isSafeInteger(subject.actor) || !subject.actor) throw Error('Не подтверждён вход Аналитика.');
-    const binding = JSON.stringify([subject.owner, subject.actor, subject.url, createHash('sha256').update(subject.token).digest('hex')]);
+    const grantId = subject.context.access_model === 2 ? subject.context.grant_id : undefined;
+    const binding = JSON.stringify([subject.owner, subject.actor, subject.url, grantId, createHash('sha256').update(subject.token).digest('hex')]);
     if(this.child&&this.port&&this.authority===binding)return;
     if(this.starting){await this.starting;if(!subject.current())throw Error('Вход Аналитика изменился.');if(this.authority===binding&&this.port)return;}
     if(this.child&&this.port){
@@ -82,7 +83,8 @@ export class AnalystRuntime{
           PYTHONIOENCODING:'utf-8',HARD_PULT_SETTINGS:join(folder,'backend-settings.json'),HARD_PULT_PROTECT_TOKENS:'1',
           HARD_CLIENT_VERSION:app.getVersion().split('-')[0],HARD_CLIENT_PRODUCT:'analyst'}});
       this.child=processChild;this.authority=binding;
-      processChild.stdin.end(JSON.stringify({actor:subject.actor,url:subject.url,token:subject.token,existing_profile:existingProfile,profile_url:subject.profileUrl})+'\n');
+      processChild.stdin.end(JSON.stringify({actor:subject.actor,url:subject.url,token:subject.token,
+        grant_id:grantId,existing_profile:existingProfile,profile_url:subject.profileUrl})+'\n');
       await new Promise<void>((ready,reject)=>{
         let output='',settled=false;const timer=setTimeout(()=>{processChild.kill();fail();},45000);
         const fail=()=>{if(!settled){settled=true;clearTimeout(timer);reject(Error('Движок Аналитика не запустился. Проверьте диагностику.'));}};

@@ -7,7 +7,7 @@ if(!process.versions.electron){
  async function mount(){const root=document.createElement('div');document.querySelector('#view').replaceChildren(root);await mountRegistryTools(root,'enrich')}
  window.__refresh=mount;window.__runJob=runJob;window.__testHard=hard;void mount();`;
  require(path.join(D,'node_modules/esbuild')).buildSync({stdin:{contents:code,resolveDir:D,loader:'ts'},bundle:true,format:'iife',outfile:path.join(LAB,'repro.js')});
- let html=fs.readFileSync(path.join(D,'out/ui/index.html'),'utf8').replace('src="app.js"','src="repro.js"').replace('href="app.css"',`href="${require('node:url').pathToFileURL(path.join(D,'out/ui/app.css')).href}"`);
+ let html=fs.readFileSync(path.join(D,'ui/crm-index.html'),'utf8').replace('src="app.js"','src="repro.js"').replace('href="app.css"',`href="${require('node:url').pathToFileURL(path.join(D,'out/ui/app.css')).href}"`);
  fs.writeFileSync(path.join(LAB,'index.html'),html);
  const py=spawn('python',['-X','utf8',path.join(__dirname,'test-enrichment-worker.py')],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,PYTHONIOENCODING:'utf-8',HARD_ENR_QA_ROOT:LAB}});let buf='',errors='';
  py.stderr.on('data',b=>errors+=b);py.stdout.on('data',b=>{buf+=b;const m=/ENR-FIXTURE (\d+)/.exec(buf);if(m&&!global.started){global.started=true;const env={...process.env,HARD_ENR_FIXTURE_PORT:m[1],HARD_ENR_QA_ROOT:LAB};delete env.ELECTRON_RUN_AS_NODE;
@@ -25,7 +25,7 @@ if(!process.versions.electron){
    const until=async c=>{for(let i=0;i<120;i++){if(await js(c))return;await nap(50)}throw Error('Timeout '+c)};
    await w.loadFile(path.join(LAB,'index.html'));await until('!!document.querySelector("[data-scan]")');
    await js(`window.hard.local('/scenario',{mode:${JSON.stringify(mode)}})`);
-   await until('document.querySelector("main > .workspace [data-registry-progress]")?.textContent.includes("26 из 58")');
+   await until('document.querySelector(".pult-main > header.workspace [data-registry-progress]")?.textContent.includes("26 из 58")');
    assert(await js('!document.querySelector("[data-queue-details]").open'));
    assert.equal(await js('document.querySelectorAll("[data-scan]").length'),1);
    await until('!document.querySelector("[data-scan]").disabled');
@@ -39,7 +39,17 @@ if(!process.versions.electron){
      await js(`document.querySelector('[data-day="${offset}"]').click()`);
      await until(`document.getElementById('e-since').value===${JSON.stringify(expected)} && document.getElementById('e-until').value===${JSON.stringify(expected)}`);
    }
+   if(mode==='refresh'){
+    await js('window.hard.local("/scenario",{mode:"scan-denied"})');
+    await js('document.querySelector("[data-scan]").click()');
+    await until('document.querySelector("#e-scan-out [role=alert]")?.textContent.includes("403")');
+    await js('window.__refresh()');
+    await until('document.querySelector("#e-scan-out [role=alert]")?.textContent.includes("403")');
+    assert(await js('!document.querySelector("[data-scan]").disabled'));
+    await js('window.hard.local("/scenario",{mode:"refresh"})');
+   }
    await js('document.querySelector("[data-scan]").click()');await until('!!document.querySelector("[data-check]")');
+   assert(await js('!document.querySelector("#e-scan-out [role=alert]")'));
    await js('document.querySelector("[data-check]").click()');await nap(400);
    if(mode==='refresh')await js('window.__refresh()');
    await js(`const page = document.querySelector('#view'); const spacer = document.createElement('div');

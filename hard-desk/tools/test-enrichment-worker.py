@@ -35,7 +35,10 @@ class Handler(BaseHTTPRequestHandler):
                     ]}
         elif self.path=='/enr/preview':
             assert not body.get('restart_from')
-            def preview(say):return {'pairs':[],'warning':'','replaces':'previous-batch','matched':[{'key':'synthetic','employee':'Тестовый сотрудник','note':'synthetic','profile':'hard'}]}
+            def preview(say):
+                if mode=='scan-denied':
+                    raise RuntimeError('Сервер ответил 403 на /admin/export.json')
+                return {'pairs':[],'warning':'','replaces':'previous-batch','matched':[{'key':'synthetic','employee':'Тестовый сотрудник','note':'synthetic','profile':'hard'}]}
             result={'job':backend.start_job('enr_preview',preview,request_id=body['request_id'],fingerprint='synthetic-preview')}
         elif self.path=='/enr/check':
             jid=backend.start_job('enr_check',work,request_id=body['request_id'],fingerprint='synthetic-check');ids.append(jid);result={'job':jid}

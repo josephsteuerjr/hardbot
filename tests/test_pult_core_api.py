@@ -61,6 +61,20 @@ def test_master_key_and_json_body_when_not_bound():
     assert opener.calls[0][1]["timeout"] == 20
 
 
+def test_confirmed_account_grant_reaches_registry_requests_and_downloads():
+    opener = _opener(lambda req, kw: b'{"ok": true}')
+    account = {"device_token": "account:synthetic-token", "grant_id": "owner-grant"}
+    api.request("https://h", "GET", "/admin/export.json", opener=opener, **account)
+    api.download("https://h", "/admin/stats_book.xlsx", opener=opener, **account)
+
+    for req, _ in opener.calls:
+        assert req.get_header("X-pult-token") == "synthetic-token"
+        assert req.get_header("X-crm-grant") == "owner-grant"
+
+    assert "X-CRM-Grant" not in api.auth_headers(device_token="account:synthetic-token")
+    assert "X-CRM-Grant" not in api.auth_headers(device_token="device-token", grant_id="owner-grant")
+
+
 def _http_error(code, payload=b""):
     return urllib.error.HTTPError("https://h/x", code, "msg", {}, io.BytesIO(payload))
 

@@ -23,7 +23,7 @@ class AccessRevoked(RuntimeError):
     """The server rejected an existing device credential, rather than a network failure."""
 
 
-def auth_headers(key: str = "", device_token: str = "") -> dict[str, str]:
+def auth_headers(key: str = "", device_token: str = "", *, grant_id: str | None = None) -> dict[str, str]:
     """Чем представляемся серверу.
 
     К токену обязательно прикладывается отпечаток машины: сервер сверяет его на
@@ -39,7 +39,10 @@ def auth_headers(key: str = "", device_token: str = "") -> dict[str, str]:
         version.update({'X-Work-Product': 'analyst', 'X-Client-Runtime': 'desktop'})
     if device_token:
         if device_token.startswith('account:'):
-            return {'X-Pult-Token':device_token[8:], **version}
+            headers = {'X-Pult-Token': device_token[8:], **version}
+            if grant_id:
+                headers['X-CRM-Grant'] = grant_id
+            return headers
         from .devices import device_fingerprint
         return {"X-Device-Token": device_token, "X-Device-Id": device_fingerprint(), **(version if desktop else {})}
     return {"X-Admin-Key": key, **version}
@@ -154,7 +157,7 @@ GZIP_BODY_FROM = 64 * 1024     # байт JSON, с которых тело за�
 
 def request(base_url: str, method: str, path: str, body: dict | None = None, *,
             key: str = "", device_token: str = "", timeout: float = 20,
-            opener=None):
+            opener=None, grant_id: str | None = None):
     """Один запрос к admin-API.
 
     401 — два разных текста (токен отозван / неверный ключ); 404 — «сервер
@@ -179,7 +182,7 @@ def request(base_url: str, method: str, path: str, body: dict | None = None, *,
     if gz:
         data = gzip.compress(data, 6)
     req = urllib.request.Request(url, data=data, method=method,
-                                 headers=auth_headers(key, device_token))
+                                 headers=auth_headers(key, device_token, grant_id=grant_id))
     if gz:
         req.add_header("Content-Encoding", "gzip")
     # Просим сжатие: контур компании опубликован через туннель, и несжатая
@@ -215,13 +218,13 @@ def request(base_url: str, method: str, path: str, body: dict | None = None, *,
 
 
 def download(base_url: str, path: str, *, device_token: str = "", timeout: float = 90,
-             opener=None) -> bytes:
+             opener=None, grant_id: str | None = None) -> bytes:
     """Файл с admin-API (книга Excel для рассылки): те же заголовки и та же
     проверка https, что у `request`, тело — байтами."""
     require_https(base_url)
     urlopen = opener or open_secure
     req = urllib.request.Request(base_url.strip().rstrip("/") + path, method="GET",
-                                 headers=auth_headers("", device_token))
+                                 headers=auth_headers("", device_token, grant_id=grant_id))
     try:
         with urlopen(req, timeout=timeout) as r:
             return r.read()

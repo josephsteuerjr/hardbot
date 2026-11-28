@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import copy
 import hashlib
+import re
 import secrets
 import sys
 if '--crm-device-fingerprint' in sys.argv:
@@ -60,6 +61,7 @@ _access_busy = False
 _background_busy = False
 _runtime_stop = None
 _runtime_url = None
+_runtime_grant = None
 
 
 @contextmanager
@@ -207,7 +209,7 @@ def admin(method: str, path: str, body=None, timeout: float = 30, key: str = "")
             raise ValueError("Выбрана папка завершённой проверки. Выберите рабочую папку личных книг.")
     try:
         return api_client.request(prof["url"], method, path, body, key=key, device_token=token,
-                                  timeout=timeout)
+                                  timeout=timeout, grant_id=_runtime_grant)
     except api_client.AccessRevoked:
         with _lock:
             if _profile().get('device_token') == token:
@@ -467,7 +469,7 @@ def mail_send(book: str, *, manual: bool, display: bool = False, say=print, oper
             prof = _network_profile()
             path = "/admin/stats_book.xlsx?" + urllib.parse.urlencode(mailer.query(book, cfg, today))
             blob = api_client.download(prof.get("url", ""), path,
-                                       device_token=prof.get("device_token", ""))
+                                       device_token=prof.get("device_token", ""), grant_id=_runtime_grant)
             folder = Path(tempfile.gettempdir()) / "Хард-рассылка"
             folder.mkdir(exist_ok=True)
             file = folder / name
@@ -654,7 +656,7 @@ def route(path: str, body: dict):
         prof = _network_profile()
         raw = api_client.download(prof.get('url', ''), '/admin/control/'+kind+'?'+
                                   urllib.parse.urlencode({'file':file}),
-                                  device_token=prof.get('device_token', ''), timeout=90)
+                                  device_token=prof.get('device_token', ''), timeout=90, grant_id=_runtime_grant)
         return {'src':'data:'+mime+';base64,'+base64.b64encode(raw).decode('ascii')}
     if path == "/fn":
         name = str(body.get("name") or "")
@@ -698,7 +700,7 @@ def route(path: str, body: dict):
 
 
 def main() -> None:
-    global _runtime_stop, _runtime_url
+    global _runtime_stop, _runtime_url, _runtime_grant
     runtime_lease=None
     if '--crm-analyst' in sys.argv:
         import os
@@ -714,6 +716,10 @@ def main() -> None:
             raise RuntimeError('Administrator profile belongs to another identity')
         if not isinstance(binding.get('token'),str) or not binding['token']:
             raise RuntimeError('Missing administrator credential')
+        grant_id = binding.get('grant_id')
+        if grant_id is not None and (not isinstance(grant_id, str) or not re.fullmatch('[A-Za-z0-9_-]{1,100}', grant_id)):
+            raise RuntimeError('Не подтверждено выбранное полномочие Аналитика')
+        _runtime_grant = grant_id
         api_client.require_https(binding['url'])
         if binding.get('existing_profile') is True:
             profile = _profile()
