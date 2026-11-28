@@ -66,8 +66,9 @@ def candidates(conn, registry):
 def _regions(conn):
     cities = {spec['code']: set() for spec in country_scope.COUNTRIES}
     for row in staff_roster.rows(conn):
+        if not row['direction']:continue
         for city in json.loads(row['offices']) or [row['office']]:
-            country = row['direction'] or country_scope.scope_country([city])
+            country = row['direction']
             if country in cities and city:
                 cities[country].add(city)
     for row in conn.execute('SELECT DISTINCT city FROM employee_city'):
@@ -99,6 +100,7 @@ def issue_employee_code(employee, *, hours=24):
         conn.execute('DELETE FROM crm_registration_invites WHERE employee_key=? OR expires_at<=?',(key,at.isoformat()))
         conn.execute('INSERT INTO crm_registration_invites VALUES(?,?,?,NULL)',
                      (_code_hash(code),key,(at+timedelta(hours=hours)).isoformat()))
+    db.audit_access(0,'crm_registration_code',key,f'hours={hours}')
     return code
 
 
@@ -155,6 +157,13 @@ def submit(body, ip=''):
         raise ValueError('Укажите фамилию и имя.')
     country, city, staff_id, products = '', '', '', []
     with db.connect() as conn:
+        existing=conn.execute('SELECT * FROM accounts WHERE username=?',(username,)).fetchone()
+        if existing:
+            expected='agent' if role=='employee' else role
+            if (existing['role']==expected and db._name_key(existing['employee'])==db._name_key(name)
+                    and accounts.verify_password(password,existing['password_hash'])):
+                return dict(ok=True,username=username,role=role,pending=existing['status']!='active')
+            raise ValueError('Логин уже существует. Восстановите доступ или войдите с ним.')
         conn.execute('BEGIN IMMEDIATE')
         if role=='employee':
             with _registry(conn) as registry:

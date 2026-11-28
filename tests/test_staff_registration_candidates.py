@@ -6,7 +6,7 @@ import db
 import employee_identity
 import staff_roster
 from fields import FIELDS
-from test_pc_first_accounts import world, http, identity, proof, PASSWORD, MANAGER
+from test_pc_first_accounts import world, http, identity, proof, staff_headers, PASSWORD, MANAGER
 
 
 def import_employee(name='New Employee', *, preview=False):
@@ -19,12 +19,12 @@ def import_employee(name='New Employee', *, preview=False):
 
 
 def test_import_updates_picker_without_replacing_zero_portfolio_roster(world):
-    assert 'New Employee' not in {r['employee'] for r in http('GET','/api/account/staff')[1]['employees']}
+    assert 'New Employee' not in {r['employee'] for r in http('GET','/api/account/staff',headers=staff_headers(world))[1]['employees']}
     import_employee(preview=True)
-    assert 'New Employee' not in {r['employee'] for r in http('GET','/api/account/staff')[1]['employees']}
+    assert 'New Employee' not in {r['employee'] for r in http('GET','/api/account/staff',headers=staff_headers(world))[1]['employees']}
     import_employee()
     import_employee()  # Idempotent import and repeated reads must not duplicate people.
-    status,body=http('GET','/api/account/staff')
+    status,body=http('GET','/api/account/staff',headers=staff_headers(world))
     assert status==200
     names=[r['employee'] for r in body['employees']]
     assert names.count('New Employee')==1 and 'Zero Portfolio' in names
@@ -63,7 +63,7 @@ def test_inactive_alias_and_product_label_never_create_another_candidate(world):
         c.execute('INSERT INTO employee_aliases(name,employee_id) VALUES(?,?)',('Retired Alias',eid))
         for i,name in enumerate(['Retired Employee','Retired Employee СОФТ','Retired Alias','Own Employee SOFT']):
             c.execute('INSERT INTO clients(contract_id,responsible_soft) VALUES(?,?)',('SYN-HIDDEN-'+str(i),name))
-    status,body=http('GET','/api/account/staff');assert status==200
+    status,body=http('GET','/api/account/staff',headers=staff_headers(world));assert status==200
     names={r['employee'] for r in body['employees']}
     assert not names & {'Retired Employee','Retired Employee СОФТ','Retired Alias','Own Employee SOFT'}
     assert 'Own Employee' in names and 'Zero Portfolio' in names
@@ -71,7 +71,7 @@ def test_inactive_alias_and_product_label_never_create_another_candidate(world):
 
 def test_privileged_portfolio_owner_cannot_self_register(world):
     import_employee('Synthetic Leader')
-    assert 'Synthetic Leader' not in {r['employee'] for r in http('GET','/api/account/staff')[1]['employees']}
+    assert 'Synthetic Leader' not in {r['employee'] for r in http('GET','/api/account/staff',headers=staff_headers(world))[1]['employees']}
     ident=identity()
     status,_=http('POST','/api/account/register',{'employee':'Synthetic Leader','username':'forged-leader',
         'password':PASSWORD,'pc_proof':proof(ident,'Synthetic Leader','forged-leader')})
@@ -105,7 +105,7 @@ def test_enrolled_person_alias_without_roster_is_not_offered_a_second_registrati
         c.execute('INSERT INTO employee_aliases(name,employee_id) VALUES(?,?)',('Legacy Alias',eid))
         c.execute("INSERT INTO clients(contract_id,responsible_soft) VALUES('SYN-ENROLLED','Legacy Alias')")
         c.execute("INSERT INTO clients(contract_id,responsible_soft) VALUES('SYN-ENROLLED-MAIN','Legacy Employee')")
-    status,body=http('GET','/api/account/staff');assert status==200
+    status,body=http('GET','/api/account/staff',headers=staff_headers(world));assert status==200
     assert 'Legacy Alias' not in {r['employee'] for r in body['employees']}
     assert [r['employee'] for r in body['employees']].count('Legacy Employee')==1
     with db.connect() as c:assert c.execute('SELECT count(*) FROM accounts').fetchone()[0]==1

@@ -80,6 +80,11 @@ async function rolesTab(root: HTMLElement) {
           toast(value ? `${emp}: норма ${value} в день` : `${emp}: норма общая`);
         } finally { plan.disabled = false; }
       }));
+      tr.querySelector<HTMLSelectElement>('[data-kind]')!.addEventListener('change', guard(async () => {
+        const kind=tr.querySelector<HTMLSelectElement>('[data-kind]')!.value;
+        await adm('POST','/admin/employee_kind.json',{employee:emp,kind});
+        toast(`${emp}: ${kind==='courier'?'Курьер ГПХ':'Выездник'}`);
+      }));
       tr.querySelector("[data-link]")!.addEventListener("click", guard(() =>
         issueLink({ employee: emp, kind: tr.querySelector<HTMLSelectElement>("[data-kind]")!.value })));
     }),

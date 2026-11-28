@@ -10,6 +10,7 @@ import staff_roster
 import team_work
 from test_manager_account_approval import world, call, register, login, MGR
 from test_manager_password_reset import activated
+from test_pc_first_accounts import identity, staff_headers
 
 BOARD = '/api/manager/employee_board'
 TASKS = '/api/manager/staff_tasks'
@@ -81,7 +82,7 @@ def test_remove_deletes_profile_revokes_devices_and_preserves_facts_tasks(world)
         assert c.execute('SELECT count(*) FROM staff_tasks WHERE id=?', (tid,)).fetchone()[0] == 1
         assert c.execute('SELECT count(*) FROM account_deletions').fetchone()[0] == 1
         assert c.execute('SELECT active FROM staff_roster r JOIN employee_identities i ON i.id=r.employee_id WHERE i.display_name=?', ('Foreign Employee',)).fetchone()[0] == 1
-    assert 'Own Employee' not in [x['employee'] for x in call('GET', '/api/account/staff')[1]['employees']]
+    assert 'Own Employee' not in [x['employee'] for x in call('GET', '/api/account/staff', staff_headers(identity()))[1]['employees']]
     assert post(BOARD, world, 'add', employee='Own Employee')[0] == 200
     assert call('GET', BOARD, world)[1]['employees'][0]['login_status'] == 'none'
     assert db.agent_device_check(token)[0] != 'ok'
@@ -124,7 +125,7 @@ def test_remove_from_board_keeps_account_devices_roster_portfolio_and_tasks(worl
     assert db.agent_device_check(token)[0] == 'ok'
     assert db.agent_device_check(phone['token'])[0] == 'ok'
     assert call('GET', '/api/staff_tasks', {'X-App-Token': token})[1]['tasks'][0]['id'] == tid
-    assert 'Own Employee' in [x['employee'] for x in call('GET', '/api/account/staff')[1]['employees']]
+    assert 'Own Employee' in [x['employee'] for x in call('GET', '/api/account/staff', staff_headers(identity()))[1]['employees']]
     assert post(BOARD, world, 'add', employee='Own Employee')[0] == 200
     assert call('GET', BOARD, world)[1]['employees'][0]['on_board']
     with db.connect() as c:

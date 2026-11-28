@@ -88,7 +88,7 @@ export async function mountAccessPreparation(root:HTMLElement,reload:()=>Promise
     const display_name=value('manager-name').trim();
     if(!await ask('Создать профиль',`Создать личный профиль ${display_name || managers.find((m:any)=>m.telegram_id===uid)?.name}? Области доступа сохранятся.`, 'Создать'))return;
     try{
-      const r=await adm('POST','/admin/account_action.json',{action:'create',uid,username,display_name});
+      const r=await adm('POST','/admin/account_action.json',{action:'create',uid,username,display_name,operation_id:crypto.randomUUID()});
       const b=document.createElement('button');b.className='btn primary';b.textContent='Сохранить личный файл';
       b.onclick=()=>void credentialFile(username,r.temporary_password,r.employee);section.querySelector('[data-create-file]')!.replaceChildren(b);
       await credentialFile(username,r.temporary_password,r.employee);

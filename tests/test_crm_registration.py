@@ -67,6 +67,20 @@ def test_public_options_hide_staff_and_submission_uses_current_assignments(world
                 device=phone('invalid'),audience='crm-mobile'))[0]==400
 
 
+def test_registration_replay_requires_the_same_person_and_creates_no_second_request(world):
+    assignments()
+    body=dict(role='employee',employee='Own Employee',username='replay-owner',password=PASSWORD,
+              pc_proof=proof(world,'Own Employee','replay-owner'),audience='crm-desktop')
+    assert http('POST',REGISTRATION,body)[0]==201
+    status,replayed=http('POST',REGISTRATION,body)
+    assert status==201 and replayed['pending']
+    assert http('POST',REGISTRATION,{**body,'employee':'Foreign Employee'})[0]==400
+    assert http('POST',REGISTRATION,{**body,'password':'Different123'})[0]==400
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM accounts WHERE username='replay-owner'").fetchone()[0]==1
+        assert conn.execute('SELECT COUNT(*) FROM crm_registration_requests').fetchone()[0]==1
+
+
 def test_employee_confirmation_pause_checks_code_device_and_expiration(world):
     assignments();pause(2)
     code=crm_registration.issue_employee_code('Own Employee')

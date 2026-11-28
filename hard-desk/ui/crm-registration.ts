@@ -69,7 +69,7 @@ export function mountRegistration(host:HTMLElement,crm:any){
       employeeChoice.append(...names.map(name=>new Option(name,name)));
       status.textContent=names.length?'Выберите своё ФИО.':'Сотрудник с действующим закреплением и без аккаунта не найден.';
       if(names.length)employeeChoice.focus();
-    }catch(error){if(version===searchVersion)status.textContent=(error as Error).message;}
+    }catch(error){if(version===searchVersion){status.textContent=(error as Error).message;await loadOptions();}}
     finally{if(version===searchVersion){searching=false;updateButtons();}}
   };
   for(const field of [search,code])field.onkeydown=event=>{
@@ -81,19 +81,20 @@ export function mountRegistration(host:HTMLElement,crm:any){
   }
   role.onchange=roleChanged;
   country.onchange=updateCities;
-  panel.addEventListener('toggle',async()=>{
-    if(!panel.open||loaded||loading)return;
+  const loadOptions=async()=>{
+    if(loading)return;
     loading=true;status.textContent='Загружаем настройки регистрации…';
     try{
       const reply=await crm.connect({action:'account-registration-options'});
       if(!reply.ok)throw Error(reply.text||'Регистрация временно недоступна.');
       republics=reply.data.republics;
       paused=reply.data.employee_confirmation_paused;
-      country.append(...republics.map(region=>new Option(region.name,region.code)));
+      country.replaceChildren(...republics.map(region=>new Option(region.name,region.code)));
       updateCities();loaded=true;roleChanged();
     }catch(error){status.textContent=(error as Error).message;}
     finally{loading=false;}
-  });
+  };
+  panel.addEventListener('toggle',()=>{if(panel.open)void loadOptions();});
   form.addEventListener('submit',async event=>{
     event.preventDefault();if(busy||!loaded)return;
     const data=Object.fromEntries(new FormData(form));
@@ -111,7 +112,7 @@ export function mountRegistration(host:HTMLElement,crm:any){
       form.reset();updateCities();busy=false;roleChanged();
       status.textContent=reply.data.pending?`Заявка отправлена. После подтверждения ${employee?'руководителем':'администратором'} войдите с вашим логином и паролем.`:
         'Регистрация завершена. Войдите с вашим логином и паролем.';
-    }catch(error){status.textContent=(error as Error).message;}
+    }catch(error){status.textContent=(error as Error).message;await loadOptions();}
     finally{busy=false;input('password').value='';updateButtons();}
   });
 }

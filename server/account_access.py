@@ -148,7 +148,10 @@ def cmd_entered(args: argparse.Namespace) -> int:
 def cmd_approve(args: argparse.Namespace) -> int:
     import crm_registration
     by=args.by or 'admin-cli'
-    result = crm_registration.approve(args.username,by) or accounts.approve_account(args.username,by=by)
+    try:result = crm_registration.approve(args.username,by) or accounts.approve_account(args.username,by=by)
+    except ValueError as exc:
+        _out('ОТКАЗ: '+str(exc))
+        return 1
     if not result.get("ok"):
         _out("ОТКАЗ: " + result.get("error", ""))
         return 1

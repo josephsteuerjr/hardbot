@@ -70,6 +70,18 @@ BEGIN
     IF account_role NOT IN ('employee','manager','analyst') OR actor <= 0 OR profile <= 0 THEN
         RAISE EXCEPTION 'Invalid registration identity';
     END IF;
+    IF zone NOT IN ('Asia/Dushanbe','Asia/Tashkent') THEN
+        RAISE EXCEPTION 'Invalid registration timezone';
+    END IF;
+    IF EXISTS(SELECT 1 FROM jsonb_array_elements_text(capabilities::jsonb) AS x(v)
+              WHERE x.v NOT IN ('call','visit','delivery','note','contact','promise','task','reported_payment','document',
+                                'correct','shift_correct','analytics','exchange','accounting','assign','logistics','access_manage')) THEN
+        RAISE EXCEPTION 'Invalid registration capabilities';
+    END IF;
+    IF account_role='employee' AND NOT EXISTS(SELECT 1 FROM crm_registry.staff_roster r
+                                               WHERE r.employee_id=identity_id AND r.active=1) THEN
+        RAISE EXCEPTION 'No enrolled active portfolio identity';
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtext('crm-registration'), hashtext(actor::text));
     IF account_role = 'employee' THEN
         staff_key := 'authority-staff:' || identity_id;

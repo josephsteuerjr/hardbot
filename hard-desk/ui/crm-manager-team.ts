@@ -132,6 +132,7 @@ export async function mountManagerTeam(host:HTMLElement,crm:any,context:any,vali
     };dialog.showModal();
   }
   function adminPassword(row:any){
+    const operationId=crypto.randomUUID();
     const dialog=document.createElement('dialog');
     dialog.innerHTML=`<form><h2>Сбросить пароль</h2><p>${esc(row.employee)} · ${esc(row.account.username)}</p><p>Текущие входы будут закрыты. Сотрудник получит временный пароль и сменит его при входе.</p><div data-issued></div><p role="status"></p><div class="actions"><button type="button">Закрыть</button><button type="submit">Сбросить пароль</button></div></form>`;
     host.append(dialog);
@@ -145,14 +146,24 @@ export async function mountManagerTeam(host:HTMLElement,crm:any,context:any,vali
       if(submit.disabled||!current())return;
       submit.disabled=true;
       try{
-        const result=await adminRequest('POST','/admin/account_action.json',{action:'reset',username:row.account.username});
+        const result=await adminRequest('POST','/admin/account_action.json',{action:'reset',username:row.account.username,operation_id:operationId});
         if(typeof result?.temporary_password!=='string')throw Error('Служба входа не вернула временный пароль.');
         if(!current()||!dialog.open)return;
         const issued=dialog.querySelector<HTMLElement>('[data-issued]')!;
-        issued.innerHTML='<label class="field">Временный пароль<input type="text" readonly autocomplete="off"></label>';
+        issued.innerHTML='<label class="field">Временный пароль<input type="text" readonly autocomplete="off"></label><button type="button" data-save-credential>Сохранить личный файл</button>';
         const input=issued.querySelector('input')!;
         input.value=result.temporary_password;
         input.select();
+        const save=issued.querySelector<HTMLButtonElement>('[data-save-credential]')!;
+        save.onclick=async()=>{
+          try{
+            const filename=`Вход — ${row.employee}.txt`;
+            const content=`${row.employee}\nВход в профиль\nhttps://hard.rimborso.ru\nЛогин: ${row.account.username}\nПароль: ${result.temporary_password}\n\nПри первом входе смените выданный пароль.\n`;
+            const saved=await crm.admin('saveText',[filename,content]);
+            if(!saved?.ok)throw Error(saved?.text||'Файл не сохранён.');
+            save.textContent='Личный файл сохранён';
+          }catch(error){message.textContent=(error as Error).message;}
+        };
         submit.hidden=true;
         await load(true).catch(error=>status(error.message));
       }catch(error){message.textContent=(error as Error).message;}
@@ -207,7 +218,8 @@ export async function mountManagerTeam(host:HTMLElement,crm:any,context:any,vali
       rows.push(...staff.filter(s=>!used.has(s.employee_uuid)&&!primaryNames.has(String(s.name||'').trim().toLocaleLowerCase())).map(s=>({key:'crm:'+s.employee_uuid,
         employee:s.name,role:s.role,crm:s,account:null,accountUnknown:!found})));
       rows.sort((a,b)=>a.employee.localeCompare(b.employee,'ru'));if(!rows.some(r=>r.key===selected))selected=rows[0]?.key||'';paint();
-      status(owner&&!found?'Не удалось получить административный список аккаунтов.':
+      status(staffResult.status==='rejected'?'Состав портфелей не обновлён: '+staffResult.reason.message:
+        owner&&!found?'Не удалось получить административный список аккаунтов.':
         teamResult.status==='rejected'?teamResult.reason.message:'Обновлено '+new Date().toLocaleTimeString('ru-RU'));
     }finally{if(n===generation)busy=false;}
   }

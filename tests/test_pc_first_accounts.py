@@ -39,6 +39,10 @@ def pc_login(username,ident):
         entrance='internal',audience='employee',pc_proof=proof(ident,'',username))
 
 
+def staff_headers(ident):
+    return {'X-PC-Proof':json.dumps(proof(ident,'','',''))}
+
+
 def http(method,path,body=None,headers=None):
     async def run():
         async with TestClient(TestServer(web.build_app(None))) as c:
@@ -111,7 +115,7 @@ def test_pc_first_no_phone_required_and_personal_observation_required(world):
 
 
 def test_zero_portfolio_roster_is_selectable_and_scoped(world):
-    rows=http('GET','/api/account/staff')[1]['employees']
+    rows=http('GET','/api/account/staff',headers=staff_headers(world))[1]['employees']
     assert 'Zero Portfolio' in {x['employee'] for x in rows}
     data,dev=approve_pc(world,'Zero Portfolio','zero-portfolio')
     assert data['role']=='agent'

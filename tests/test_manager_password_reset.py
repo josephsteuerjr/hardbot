@@ -153,6 +153,22 @@ def test_analyst_http_cannot_skip_root_owner_or_personal_password(world,monkeypa
         assert acc['status']=='awaiting' and acc['password_review_pending']
 
 
+def test_admin_reset_replay_returns_credential_without_replacing_a_later_personal_password(world,monkeypatch):
+    activated(world);headers=analyst_headers()
+    monkeypatch.setenv('ACCOUNT_CUTOVER_AT_UTC','2000-01-01T00:00:00Z')
+    body={'action':'reset','username':'self-own','operation_id':'admin-reset-replay-001'}
+    status,first=call('POST','/admin/account_action.json',headers,body)
+    assert status==200 and first['temporary_password'],first
+    assert accounts.change_password('self-own',first['temporary_password'],'Personal123')['ok']
+    status,replayed=call('POST','/admin/account_action.json',headers,body)
+    assert status==200 and replayed['temporary_password']==first['temporary_password']
+    with db.connect() as conn:
+        stored=conn.execute("SELECT password_hash FROM accounts WHERE username='self-own'").fetchone()[0]
+    assert accounts.verify_password('Personal123',stored)
+    assert not accounts.verify_password(first['temporary_password'],stored)
+    assert call('POST','/admin/account_action.json',headers,{**body,'username':'other-user'})[0]==409
+
+
 def test_analyst_http_still_cannot_approve_initial_staff_registration(world,monkeypatch):
     assert register()[0]==201
     headers=analyst_headers()

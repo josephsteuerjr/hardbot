@@ -5614,7 +5614,8 @@ async def _crm_account_registration(request):
         result=await asyncio.to_thread(crm_registration.options)
         return web.json_response(result,headers={'Cache-Control':'no-store'})
     body=await _json_object(request)
-    audience=(body or {}).get('audience')
+    if body is None:raise _json_error(web.HTTPBadRequest,'body')
+    audience=body.get('audience')
     option={'crm-mobile':'HARD_CRM_MOBILE','crm-desktop':'HARD_CRM_DESKTOP'}.get(audience) if isinstance(audience,str) else None
     if not option or os.getenv(option)!='1':
         raise _json_error(web.HTTPForbidden,'crm_registration_disabled')
@@ -5697,7 +5698,10 @@ async def _account_login(request: web.Request) -> web.Response:
             result["text"] = result.pop("error")
         if result['action']=='ok' and not result.get('must_change_password') and body.get('audience') in ('crm-desktop','crm-mobile'):
             import crm_registration
-            await asyncio.to_thread(crm_registration.project_verified_account,result['uid'])
+            try:await asyncio.to_thread(crm_registration.project_verified_account,result['uid'])
+            except Exception:
+                result['registry_pending']=True
+                result['text']='Вход подтверждён. Реестр CRM временно недоступен и будет синхронизирован при следующем входе.'
         await _observe_client_version(request, token=result['token'], login=True)
         return web.json_response(result)
     status = 429 if result.get("action") == "locked" else 409 if result.get("action") == "conflict" else 403
@@ -5881,6 +5885,37 @@ def _password_review_owner(principal):
         return accounts._owner_approver(conn, 'principal:'+principal)
 
 
+def _account_action_secret(action, username, operation_id):
+    if not operation_id:return secrets.token_urlsafe(18)+'9a'
+    secret=db.get_setting('account_action_secret')
+    if not secret:
+        secret=secrets.token_urlsafe(48);db.set_setting('account_action_secret',secret)
+    return hmac.new(secret.encode(),f'{action}:{username}:{operation_id}'.encode(),hashlib.sha256).hexdigest()[:36]+'a1'
+
+
+def _account_action_receipt(action, username, operation_id, params):
+    if not operation_id:return False
+    if not isinstance(operation_id,str) or not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}',operation_id):
+        raise _json_error(web.HTTPBadRequest,'operation_id')
+    key=f'account_action_receipt:{action}:{operation_id}'
+    fingerprint=hashlib.sha256(json.dumps(dict(username=username,params=params),ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    existing=db.get_setting(key)
+    if existing:
+        state,stored=existing.split(':',1)
+        if stored!=fingerprint:raise _json_error(web.HTTPConflict,'operation_id')
+        if state=='done':return True
+    else:db.set_setting(key,'pending:'+fingerprint)
+    return False
+
+
+def _account_action_receipt_done(action, operation_id):
+    if operation_id:
+        key=f'account_action_receipt:{action}:{operation_id}'
+        existing=db.get_setting(key)
+        if existing and existing.startswith('pending:'):
+            db.set_setting(key,'done:'+existing.split(':',1)[1])
+
+
 async def _admin_account_action(request):
     await asyncio.to_thread(_admin,request)
     body=await _json_object(request)
@@ -5903,14 +5938,30 @@ async def _admin_account_action(request):
     if action=='create':
         uid=body.get('uid')
         if type(uid) is not int or uid==ADMIN_ID: raise _json_error(web.HTTPBadRequest,'Выберите подтверждённого руководителя. Профиль владельца создаётся через root-доступ.')
-        issued_secret=str(body.get('password') or '') or secrets.token_urlsafe(18)+'9a'
-        result=await asyncio.to_thread(accounts.create_manager_account,uid,username,issued_secret,
-            display_name=str(body.get('display_name') or ''),by=by)
-        if result.get('ok'): result['temporary_password']=issued_secret
+        params=dict(uid=uid,display_name=str(body.get('display_name') or ''))
+        replayed=_account_action_receipt(action,username,body.get('operation_id'),params)
+        issued_secret=str(body.get('password') or '') or _account_action_secret(action,username,body.get('operation_id'))
+        if replayed:
+            with db.connect() as conn:account=conn.execute('SELECT employee FROM accounts WHERE username=?',(username,)).fetchone()
+            if not account:raise _json_error(web.HTTPConflict,'operation_id')
+            result=dict(ok=True,username=username,employee=account['employee'])
+        else:
+            result=await asyncio.to_thread(accounts.create_manager_account,uid,username,issued_secret,
+                display_name=params['display_name'],by=by)
+        if result.get('ok'):
+            _account_action_receipt_done(action,body.get('operation_id'))
+            result['temporary_password']=issued_secret
     elif action=='reset':
-        issued_secret=secrets.token_urlsafe(18)+'9a'
-        result=await asyncio.to_thread(accounts.set_password,username,issued_secret,by=by)
-        if result.get('ok'):result.update({'username':username,'temporary_password':issued_secret})
+        replayed=_account_action_receipt(action,username,body.get('operation_id'),{})
+        issued_secret=_account_action_secret(action,username,body.get('operation_id'))
+        if replayed:
+            with db.connect() as conn:exists=conn.execute('SELECT 1 FROM accounts WHERE username=?',(username,)).fetchone()
+            if not exists:raise _json_error(web.HTTPConflict,'operation_id')
+            result=dict(ok=True)
+        else:result=await asyncio.to_thread(accounts.set_password,username,issued_secret,by=by)
+        if result.get('ok'):
+            _account_action_receipt_done(action,body.get('operation_id'))
+            result.update({'username':username,'temporary_password':issued_secret})
     elif action=='delete':
         if body.get('confirm_username') != username or type(body.get('account_id')) is not int:
             raise _json_error(web.HTTPBadRequest,'Подтвердите логин и обновите список аккаунтов.')
@@ -7530,6 +7581,20 @@ async def _admin_employee_cities(request: web.Request) -> web.Response:
     })
 
 
+async def _admin_employee_kind(request):
+    await asyncio.to_thread(_admin,request)
+    body=await _json_object(request)
+    employee=str((body or {}).get('employee') or '').strip()
+    kind=str((body or {}).get('kind') or '')
+    if not employee or kind not in {'agent','courier'}:raise _json_error(web.HTTPBadRequest,'employee_kind')
+    with db.connect() as conn:
+        row=conn.execute('SELECT telegram_id FROM agent_bind WHERE employee=?',(employee,)).fetchone()
+        if not row:raise _json_error(web.HTTPNotFound,'employee')
+        conn.execute('UPDATE agent_bind SET kind=? WHERE employee=?',(kind,employee))
+    db.audit_access(0,'employee_kind',employee,kind)
+    return web.json_response({'ok':True,'employee':employee,'kind':kind})
+
+
 async def _admin_manager_save(request: web.Request) -> web.Response:
     """Создать/обновить руководителя: {telegram_id:int, name:str, cities:[str], employees:[str]}."""
     await asyncio.to_thread(_admin, request)
@@ -8181,6 +8246,7 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/admin/employee_cities.json", _admin_employee_cities)
     app.router.add_post("/admin/employee_cities.json", _admin_employee_cities)
     app.router.add_get("/admin/managers", _admin_managers)
+    app.router.add_post('/admin/employee_kind.json', _admin_employee_kind)
     app.router.add_post("/admin/manager", _admin_manager_save)
     app.router.add_post("/admin/manager_delete", _admin_manager_delete)
     app.router.add_get("/admin/digest_settings", _admin_digest_settings)
