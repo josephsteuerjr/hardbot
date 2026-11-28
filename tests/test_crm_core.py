@@ -250,13 +250,14 @@ def test_correction_can_itself_be_corrected(crm_world):
         correction_of=first['event_id'], reason='First correction',
         payload={'target_kind':'call','values':{'soft_comment':'First corrected'}},
         base_revisions={cid:{'call':1} for cid in w['contracts']}))
-    store.command(w['member'], dict(
+    corrected = store.command(w['member'], dict(
         schema_version=1, operation_id=str(uuid.uuid4()), kind='correction', contract_ids=w['contracts'],
         correction_of=correction['event_id'], reason='Second correction',
         payload={'target_kind':'call','values':{'soft_comment':'Second corrected'}},
         base_revisions={cid:{'call':2} for cid in w['contracts']}))
     with db.connect() as conn:
-        latest = conn.execute('SELECT payload_json,correction_of FROM crm_events ORDER BY rowid DESC LIMIT 1').fetchone()
+        latest = conn.execute('SELECT payload_json,correction_of FROM crm_events WHERE event_id=?',
+                              (corrected['event_id'],)).fetchone()
     assert latest['correction_of'] == correction['event_id']
     assert json.loads(latest['payload_json'])['values']['soft_comment'] == 'Second corrected'
 

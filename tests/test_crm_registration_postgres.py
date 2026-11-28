@@ -174,3 +174,16 @@ def test_approved_registration_opens_its_canonical_identity_and_requested_city(w
     assert current.employee_uuid==worker.employee_uuid and {'call','visit'} <= current.capabilities
     with storage.connect(readonly=True) as conn:
         assert conn.execute('SELECT active FROM crm_actor_links WHERE actor_uid=?',(reentered['uid'],)).fetchone()[0]
+
+    status,requested=http('POST',REGISTRATION,dict(role='analyst',employee='New Analyst',
+        username='crm-analyst',password=PASSWORD,audience='crm-mobile',device=phone('analyst')))
+    assert status==201 and requested['pending']
+    assert crm_registration.approve('crm-analyst','principal:synthetic-admin')['active']
+    status,analyst=http('POST','/api/account/login',dict(username='crm-analyst',password=PASSWORD,
+        audience='crm-mobile',device=phone('analyst')))
+    assert status==200 and analyst['action']=='ok'
+    with storage.Postgres(owner) as conn:
+        grants.upsert(conn,analyst['uid'],role='analyst',territory='self',capabilities=['analytics'],is_default=True)
+        grants.set_model(conn,analyst['uid'],2)
+    status,identity=http('GET','/api/crm-identity',headers={'X-Pult-Token':analyst['token'],'X-CRM-Entry':'analyst'})
+    assert status==200 and identity['subject']=={'type':'analyst','actor_uid':analyst['uid']}
