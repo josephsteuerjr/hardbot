@@ -32,6 +32,19 @@ def test_primary_package_reconciles_existing_crm_routes_and_modules(tmp_path):
     assert registration['crm_registration.py']['before_sha256']==registration['crm_registration.py']['after_sha256']
 
 
+def test_grants_bootstrap_creates_one_global_owner(crm_world):
+    from tools.crm_runtime import grants_bootstrap
+    actor=crm_world['member'].actor_uid
+    first=grants_bootstrap(actor)
+    assert first['created']
+    second=grants_bootstrap(actor)
+    assert second['grant_id']==first['grant_id'] and not second['created']
+    from crm import grants,storage
+    with storage.connect(readonly=True) as conn:
+        assert conn.execute("SELECT access_model FROM crm_actor_access WHERE actor_uid=?",(actor,)).fetchone()[0]==2
+        assert conn.execute("SELECT COUNT(*) FROM crm_grants WHERE actor_uid=? AND role='owner' AND revoked_at IS NULL",(actor,)).fetchone()[0]==1
+
+
 def test_restart_finishes_job_but_live_revocation_stops_each_pack(crm_world,monkeypatch):
     w,_=setup(crm_world,monkeypatch);p=w['managers'][0]
     primary_fence.activate(w['contracts']);monkeypatch.setattr(assignments,'MAX_SLOTS',1)

@@ -51,12 +51,30 @@ def rollback_schema_9(expected=None):
                 rollback_sha256=proof, applied=expected is not None)
 
 
+def grants_bootstrap(actor_uid):
+    from crm import access, grants
+    from crm.roles import GRANT_ROLE_CAPABILITIES
+    with storage.connect() as conn:
+        existing=conn.execute("SELECT grant_id FROM crm_grants WHERE actor_uid=? AND role='owner' AND territory='all' AND revoked_at IS NULL",(actor_uid,)).fetchone()
+        if existing:return dict(grant_id=existing[0],created=False)
+        legacy=access.from_uid(conn,actor_uid,owner=True)
+        grant=grants.upsert(conn,actor_uid,role='owner',territory='all',capabilities=GRANT_ROLE_CAPABILITIES['owner'],
+                            all_contracts=True,read_all_contracts=True,is_default=True,changed_by_uid=actor_uid)
+        grants.set_model(conn,actor_uid,2,changed_by_uid=actor_uid)
+        conn.commit()
+        return dict(grant_id=grant.grant_id,created=True,employee_uuid=legacy.employee_uuid)
+
+
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['migrate','rollback-schema-9','plan','activate','status','logistics-staff','contact-status'])
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['migrate','rollback-schema-9','plan','activate','status','logistics-staff','contact-status','grants-bootstrap'])
     parser.add_argument('--contracts',type=Path);parser.add_argument('--expected-sha256')
     parser.add_argument('--roster',type=Path)
     parser.add_argument('--evidence',type=Path)
+    parser.add_argument('--actor-uid',type=int)
     args=parser.parse_args()
+    if args.action=='grants-bootstrap':
+        if not args.actor_uid:parser.error('grants-bootstrap requires --actor-uid')
+        print(canonical(grants_bootstrap(args.actor_uid)));return
     if args.action=='contact-status':
         from crm import withdrawals
         if not args.evidence:
