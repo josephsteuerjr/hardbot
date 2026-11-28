@@ -343,6 +343,7 @@ def test_primary_admin_direct_calls_fail_closed_outside_scoped_routes(crm_world)
     grant = dict(role='analyst', telegram_id=actor['uid'])
     class Request(dict):pass
     request = Request()
+    request.method = 'GET'
     request.path='/admin/export.json';request.headers={}
     with pytest.raises(primary.web.HTTPForbidden):
         primary._enforce_model2_admin(request, grant)

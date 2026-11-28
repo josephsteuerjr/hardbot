@@ -181,24 +181,38 @@ def _apply_catching(grant_admin, principal, body):
         return exc
 
 
-@pytest.mark.skipif(not os.environ.get('HARD_CRM_TEST_GRANT_ADMIN_DSN_FILE'), reason='Requires the dedicated grant editor')
-def test_owner_grant_keeps_the_existing_manager_default(pg_world, monkeypatch, tmp_path):
+@pytest.fixture
+def grant_editor(pg_world, monkeypatch, tmp_path):
     from urllib.parse import urlencode, urlsplit, urlunsplit
 
-    from crm import grant_admin
-    from crm.roles import GRANT_ROLE_CAPABILITIES
-    from test_crm_grants import prepare_shared_person
-
-    _, authority = prepare_shared_person(pg_world)
+    dsn_file = os.environ.get('HARD_CRM_TEST_GRANT_ADMIN_DSN_FILE')
+    if not dsn_file:
+        pytest.skip('Requires the dedicated grant editor')
     with storage.connect() as conn:
         namespace = conn.execute('SELECT current_schema()').fetchone()[0]
         permissions = (Path(__file__).parents[1] / 'tools/crm_grant_admin_permissions.sql').read_text()
         conn.execute(permissions.replace('ON SCHEMA public ', f'ON SCHEMA {namespace} '))
-        legacy, entry, allowed = shared_auth._legacy_principal(conn, authority)
-    source = urlsplit(Path(os.environ['HARD_CRM_TEST_GRANT_ADMIN_DSN_FILE']).read_text().strip())
+    source = urlsplit(Path(dsn_file).read_text().strip())
     editor = tmp_path / 'editor-dsn'
     editor.write_text(urlunsplit(source._replace(query=urlencode({'options': '-csearch_path=' + namespace}))))
     monkeypatch.setenv('HARD_CRM_GRANT_ADMIN_DSN_FILE', str(editor))
+    return pg_world
+
+
+def test_last_owner_is_protected_under_grant_editor_role(grant_editor):
+    from test_crm_grant_admin import test_last_owner_grant_cannot_be_revoked_until_another_owner_exists
+
+    test_last_owner_grant_cannot_be_revoked_until_another_owner_exists(grant_editor)
+
+
+def test_owner_grant_keeps_the_existing_manager_default(grant_editor):
+    from crm import grant_admin
+    from crm.roles import GRANT_ROLE_CAPABILITIES
+    from test_crm_grants import prepare_shared_person
+
+    _, authority = prepare_shared_person(grant_editor)
+    with storage.connect() as conn:
+        legacy, entry, allowed = shared_auth._legacy_principal(conn, authority)
     with grant_admin._writer() as writer:
         assert writer.execute('SELECT current_user').fetchone()[0] == 'crm_access_admin'
         assert grants.backfill(writer, legacy, role=entry, allow_owner=allowed)['equivalent']

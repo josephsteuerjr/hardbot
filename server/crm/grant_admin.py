@@ -312,11 +312,23 @@ def _keep_last_owner(conn, actor_uid, current, normalized):
         return
     if any(item["role"] == "owner" for item in normalized):
         return
-    others = conn.execute(
-        "SELECT COUNT(*) FROM crm_grants WHERE role='owner' AND revoked_at IS NULL AND actor_uid<>?",
-        (actor_uid,),
-    ).fetchone()[0]
-    if not others:
+    at = now()
+    other_owner = conn.execute(
+        """SELECT 1
+           FROM crm_grants g
+           JOIN crm_actor_access a ON a.actor_uid=g.actor_uid
+           JOIN crm_actor_links l ON l.actor_uid=g.actor_uid
+           JOIN crm_employees e ON e.employee_uuid=l.employee_uuid
+           WHERE g.role='owner' AND g.territory='all' AND g.revoked_at IS NULL
+             AND g.actor_uid<>? AND a.access_model=? AND l.active=1 AND e.active=1
+             AND EXISTS (
+                 SELECT 1 FROM crm_memberships m WHERE m.employee_uuid=l.employee_uuid
+                   AND m.starts_at<=? AND (m.ends_at IS NULL OR m.ends_at>?)
+             )
+           LIMIT 1""",
+        (actor_uid, grants.GRANTS_MODEL, at, at),
+    ).fetchone()
+    if other_owner is None:
         raise _error(
             "Нельзя отозвать последнее полномочие владельца. Сначала выдайте его другому входу.",
             "last_owner",

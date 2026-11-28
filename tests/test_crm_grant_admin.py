@@ -502,9 +502,20 @@ def test_last_owner_grant_cannot_be_revoked_until_another_owner_exists(admin_wor
     with storage.connect(readonly=True) as conn:
         assert conn.execute("SELECT COUNT(*) FROM crm_grants WHERE role='owner' AND revoked_at IS NULL").fetchone()[0] == 1
         assert grants.model(conn, 999) == 2
-    # Another owner exists: stepping down is allowed and leaves this login a plain manager.
     _owner_login(admin_world, 998)
-    result = apply_preview(admin_world, _step_down_body(admin_world, owner, 999, 42), owner)
+    replacement = _step_down_body(admin_world, owner, 999, 42)
+    with storage.connect() as conn:
+        conn.execute("UPDATE crm_actor_links SET active=0 WHERE actor_uid=?", (998,))
+    with pytest.raises(CRMError) as denied:
+        apply_preview(admin_world, replacement, owner)
+    assert denied.value.code == "last_owner" and denied.value.status == 409
+    with pytest.raises(CRMError) as denied:
+        _step_down_body(admin_world, owner, 999, 43)
+    assert denied.value.code == "last_owner" and denied.value.status == 409
+    with storage.connect() as conn:
+        conn.execute("UPDATE crm_actor_links SET active=1 WHERE actor_uid=?", (998,))
+
+    result = apply_preview(admin_world, replacement, owner)
     assert result["status"] == "applied"
     assert {item["role"] for item in result["result_grants"]} == {"manager"}
     with storage.connect(readonly=True) as conn:
