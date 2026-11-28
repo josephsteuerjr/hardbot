@@ -379,7 +379,7 @@ async function transport(
     return { ok: false, status: 400, text: "Неизвестный запрос." };
   if (!["synthetic", "remote"].includes(config()?.mode || ""))
     return {ok: false, status: 401, text: "Введите логин и пароль для подключения к CRM."};
-  if (offline || !linkAvailable)
+  if (offline)
     return {
       ok: false,
       status: 0,
@@ -694,6 +694,8 @@ async function recoverExports() {
     for (const job of jobs.filter((v: any) => !v.completed)) {
       if (owner !== authority) return;
       if (!existsSync(job.path)) {
+        job.completed = true;
+        job.failed = true;
         recordError(job, "Файл выгрузки не найден. Исходный запрос сохранён.");
         continue;
       }
@@ -702,6 +704,8 @@ async function recoverExports() {
         path: job.path,
       });
       if (!result.ok) {
+        job.completed = true;
+        job.failed = true;
         recordError(job, result.text);
         continue;
       }

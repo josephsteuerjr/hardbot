@@ -31,6 +31,7 @@ export class WorkspacePoll {
   }
 
   wake() {
+    this.denied=false;
     clearTimeout(this.timer);
     this.schedule(0);
   }

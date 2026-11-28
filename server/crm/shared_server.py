@@ -25,6 +25,8 @@ def create_app(*, sessions=None):
             response = web.json_response(dict(error=exc.code, text=str(exc), details=exc.details), status=exc.status)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+        response.headers['Server'] = 'CRM'
         response.headers['X-CRM-Namespace'] = NAMESPACE
         return response
     app.middlewares.append(headers)

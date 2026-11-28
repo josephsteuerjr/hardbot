@@ -142,7 +142,7 @@ def install(app, host=None, *, authenticate=None):
             p = await authenticate(request) if authenticate is not None else await asyncio.to_thread(principal, request)
             action = request.match_info["action"]
             from . import logistics
-            if request.method == "GET":
+            if request.method in {"GET", "HEAD"}:
                 if action == "context":
                     result = await asyncio.to_thread(context, p, request.query.get("module"))
                 elif action == 'grant-catalog':

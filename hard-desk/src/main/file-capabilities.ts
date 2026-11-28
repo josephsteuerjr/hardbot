@@ -1,11 +1,20 @@
 /** Only files explicitly selected by this window or produced by an export. */
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, relative, resolve, sep } from "node:path";
 
 type Grant = { path: string; directory: boolean; write: boolean };
 const grants = new Map<number, Grant[]>();
 const canonical = (path: string): string => existsSync(path) ? realpathSync(path) : resolve(realpathSync(dirname(path)), path.split(/[\\/]/).pop()!);
-const inside = (base: string, path: string) => { const rel = relative(base, path); return !rel.startsWith(".." + sep) && rel !== ".." && !/^[A-Za-z]:/.test(rel); };
+const inside = (base: string, path: string) => {
+  if (base.startsWith('\\\\') || path.startsWith('\\\\')) {
+    const root = (value: string) => value.split(/[\\/]/).slice(0, 4).join('\\').toLocaleLowerCase();
+    if (root(base) !== root(path)) return false;
+  }
+  const rel = relative(base, path); return !rel.startsWith(".." + sep) && rel !== ".." && !/^[A-Za-z]:/.test(rel);
+};
+const writable = (path: string) => {
+  try { accessSync(path, constants.W_OK); return true; } catch { return false; }
+};
 
 export function grantFile(owner: number, path: string, write = false, directory = false): string {
   const value = canonical(path);
@@ -15,7 +24,7 @@ export function grantFile(owner: number, path: string, write = false, directory 
 
 export function selectedFile(owner: number, path: string, write = false): string {
   const value = canonical(path);
-  const allowed = (grants.get(owner) || []).some(g => (!write || g.write || g.directory) &&
+  const allowed = (grants.get(owner) || []).some(g => (!write || (g.write || g.directory) && writable(g.directory ? g.path : dirname(g.path))) &&
     (g.path === value || g.directory && inside(g.path, value)));
   if (!allowed) throw new Error("Выберите этот файл или папку штатной кнопкой перед операцией.");
   return value;
