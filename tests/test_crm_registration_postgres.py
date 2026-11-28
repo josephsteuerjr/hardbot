@@ -137,15 +137,16 @@ def test_approved_registration_opens_its_canonical_identity_and_requested_city(w
     with storage.Postgres(exchange) as conn:
         assert not conn.execute("SELECT has_table_privilege(current_user,'public.crm_actor_links','UPDATE')").fetchone()[0]
 
-    with db.connect() as primary:
-        primary.execute("UPDATE clients SET responsible_soft='Own Employee' WHERE contract_id='CRM-REG-001'")
+    with storage.Postgres(exchange) as registry:
+        registry.execute("UPDATE crm_registry.clients SET responsible_soft='Own Employee' WHERE contract_id='CRM-REG-001'")
+    crm_registration.project_verified_account(employee['uid'])
     worker=shared_auth.principal(dict(uid=employee['uid'],role='employee'))
     assert {'call','visit'} <= worker.capabilities
 
     with db.connect() as primary:
         primary.execute("UPDATE managers SET direction='uz',cities=?,office_cities=? WHERE telegram_id=?",
                         (json.dumps(['Узбекистан']),json.dumps(['Самарканд']),manager['uid']))
-        primary.execute("UPDATE staff_roster SET manager_uid=? WHERE employee_id=?",(manager['uid'],ids['Foreign Employee']))
+    crm_registration.project_verified_account(manager['uid'])
     supervisor=shared_auth.principal(dict(uid=manager['uid'],role='manager'))
     assert outside in supervisor.employee_scope
 

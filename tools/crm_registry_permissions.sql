@@ -120,6 +120,11 @@ BEGIN
         VALUES(member,person,'crm-cis',account_role,capabilities,zone,activated)
         ON CONFLICT(membership_id) DO UPDATE SET role=excluded.role,capabilities_json=excluded.capabilities_json,
             timezone=excluded.timezone,starts_at=excluded.starts_at,ends_at=NULL;
+    ELSE
+        UPDATE public.crm_memberships m SET capabilities_json=capabilities,timezone=zone
+        WHERE m.membership_id=member AND m.employee_uuid=person AND m.team_id='crm-cis'
+          AND m.role=account_role AND m.ends_at IS NULL
+          AND (m.capabilities_json,m.timezone) IS DISTINCT FROM (capabilities,zone);
     END IF;
     IF account_role = 'manager' THEN
         INSERT INTO crm_registry.registered_manager_areas(actor_uid,country,city)
@@ -145,10 +150,13 @@ DECLARE
 BEGIN
     IF actor <= 0 THEN RAISE EXCEPTION 'Invalid registration identity'; END IF;
     PERFORM pg_advisory_xact_lock(hashtext('crm-registration'), hashtext(actor::text));
-    SELECT l.employee_uuid INTO person FROM public.crm_actor_links l WHERE l.actor_uid=actor;
-    UPDATE public.crm_actor_links SET active=0 WHERE actor_uid=actor;
+    UPDATE public.crm_actor_links SET active=0
+    WHERE actor_uid=actor AND evidence='crm-registration' AND active=1
+    RETURNING employee_uuid INTO person;
+    IF person IS NULL THEN RETURN; END IF;
     UPDATE public.crm_memberships SET ends_at=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-    WHERE employee_uuid=person AND ends_at IS NULL;
+    WHERE employee_uuid=person AND ends_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM public.crm_actor_links l WHERE l.employee_uuid=person AND l.active=1);
     UPDATE public.crm_employees SET active=0 WHERE employee_uuid=person
       AND NOT EXISTS(SELECT 1 FROM public.crm_actor_links l WHERE l.employee_uuid=person AND l.actor_uid<>actor AND l.active=1);
     DELETE FROM crm_registry.registered_manager_areas WHERE actor_uid=actor;

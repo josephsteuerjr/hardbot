@@ -6222,9 +6222,12 @@ def _model2_admin_principal(request, grant):
 
 
 def _enforce_model2_admin(request, grant):
+    path=request.path
+    # The CRM service selects the workspace grant after verifying the device.
+    if request.method=='GET' and path in {'/api/crm-identity','/api/crm-mobile-session'}:
+        return
     principal=_model2_admin_principal(request,grant)
     if principal.access_model!=2 or principal.owner:return
-    path=request.path
     if path in {'/state','/busy','/admin/accounts.json'}:return
     if path.startswith('/mail/') and principal.role=='analyst' and principal.all_contracts and 'exchange' in principal.capabilities:
         return

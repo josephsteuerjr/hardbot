@@ -195,13 +195,13 @@ def _legacy_principal(conn, identity):
         all_contracts=bool(policy['all_contracts']) and role in {'manager','analyst'}
     logistics_caps = set(json.loads(membership['capabilities_json'])) & {'logistics'} if membership and membership['role'] in {'manager', 'owner'} else set()
     access_caps = {'access_manage'} if membership and membership['role'] == 'analyst' and 'access_manage' in json.loads(membership['capabilities_json']) else set()
-    registered_manager = role == 'manager' and conn.execute(
+    registered_manager = role in {'manager','observer'} and membership['role']=='manager' and conn.execute(
         "SELECT 1 FROM crm_employees WHERE employee_uuid=? AND source='crm-registration'",(result.employee_uuid,)).fetchone()
     if registered_manager:
         employees = access.registered_manager_staff(conn, result)
         all_contracts = False
     primary_scope = _primary_manager_scope(conn, identity, result.employee_uuid)
-    if primary_scope is not None and role == 'manager':
+    if primary_scope is not None and (role == 'manager' or registered_manager):
         employees = employees & primary_scope if policy or registered_manager else primary_scope
         all_contracts = False
     legacy = replace(result, role=role, capabilities=(result.capabilities & ROLE_CAPABILITIES[role]) | logistics_caps | access_caps,

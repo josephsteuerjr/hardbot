@@ -290,27 +290,30 @@ def project_verified_account(actor):
     from crm.contract import canonical, identifier, now
     from crm.roles import ROLE_CAPABILITIES
 
+    query=('SELECT a.id,a.employee,a.role,a.telegram_id,r.staff_id,r.country,r.city '
+           'FROM accounts a JOIN crm_registration_requests r ON r.account_id=a.id '
+           "WHERE a.telegram_id=? AND a.status='active'")
     with db.connect() as primary:
-        row=primary.execute('SELECT a.id,a.employee,a.role,a.telegram_id,r.staff_id,r.country,r.city,r.products '
-            'FROM accounts a JOIN crm_registration_requests r ON r.account_id=a.id '
-            "WHERE a.telegram_id=? AND a.status='active'",(actor,)).fetchone()
+        if primary.execute(query,(actor,)).fetchone() is None:return
+        # Serialize with disable/delete before reading the projection again.
+        primary.execute('BEGIN IMMEDIATE')
+        row=primary.execute(query,(actor,)).fetchone()
         if row is None:return
-        role='employee' if row['role']=='agent' else row['role']
+        role={'agent':'employee','full':'manager','security':'manager'}.get(row['role'],row['role'])
         capabilities=set(ROLE_CAPABILITIES[role])
         if role=='employee':
             products=_current_products(primary,row)
             if 'soft' not in products:capabilities.discard('call')
             if 'hard' not in products:capabilities.discard('visit')
         country,city=_manager_area(primary,row) if role=='manager' else (row['country'],row['city'])
-    stable=f"crm-registration:{row['id']}"
-    at=now()
-    with db.registry_connect() as registry:
-        registry.execute('SELECT crm_registry.project_registration(?,?,?,?,?,?,?,?,?,?,?,?)',
-            (actor,row['id'],identifier('employee',stable),identifier('membership',stable),role,row['employee'],
-             row['staff_id'],country,city,canonical(sorted(capabilities)),
-             'Asia/Dushanbe' if country=='tj' else 'Asia/Tashkent',at))
-    with db.connect() as primary:
-        primary.execute('UPDATE crm_registration_requests SET projected_at=? WHERE account_id=?',
+        stable=f"crm-registration:{row['id']}"
+        at=now()
+        with db.registry_connect() as registry:
+            registry.execute('SELECT crm_registry.project_registration(?,?,?,?,?,?,?,?,?,?,?,?)',
+                (actor,row['id'],identifier('employee',stable),identifier('membership',stable),role,row['employee'],
+                 row['staff_id'],country,city,canonical(sorted(capabilities)),
+                 'Asia/Dushanbe' if country=='tj' else 'Asia/Tashkent',at))
+        primary.execute('UPDATE crm_registration_requests SET projected_at=? WHERE account_id=? AND projected_at IS NULL',
                         (at,row['id']))
 
 
