@@ -82,7 +82,10 @@ def deliver(path, employees, *, limit=100, after_sqlite_commit=None):
             if conflicts:
                 receipt=dict(event_id=eid,state='needs_review',conflicts=conflicts)
             else:
-                receipt=_sqlite(path,event,payload,rows,expected,employee[0],membership[0])
+                try:
+                    receipt=_sqlite(path,event,payload,rows,expected,employee[0],membership[0])
+                except (CRMError,ValueError,TypeError,KeyError) as error:
+                    receipt=dict(event_id=eid,state='needs_review',conflicts=[dict(reason='event_rejected',text=str(error))])
                 if after_sqlite_commit:after_sqlite_commit(receipt)
             conn.execute('INSERT INTO crm_legacy_exports VALUES(?,?,?,?)',(eid,receipt['state'],canonical(receipt),now()))
             results.append(receipt)

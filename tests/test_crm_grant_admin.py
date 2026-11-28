@@ -294,6 +294,7 @@ def test_analyst_needs_separate_access_manage_and_stays_in_own_area(admin_world)
     assert receipt["policy_revision"] == 2
     listed = grant_admin.list_state(admin)
     assert {item["actor_uid"] for item in listed["actors"]} == {101, 303}
+    assert next(item for item in listed["actors"] if item["actor_uid"]==101)["history"]
     with pytest.raises(CRMError) as exc:
         preview(world, 0, [grant()], number=2, actor_uid=202, admin=admin)
     assert exc.value.code == "grant_escalation"

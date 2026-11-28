@@ -412,7 +412,8 @@ def receipt(principal, body):
         "cells",
     }:
         raise CRMError("Неизвестные поля квитанции.")
-    identifier = operation_id(body.get("receipt_id"))
+    base_identifier = operation_id(body.get("receipt_id"))
+    identifier = base_identifier + (':grant:' + principal.grant_id if principal.grant_id else '')
     at = now()
     if not isinstance(body.get("file_sha256"), str) or not re.fullmatch(
         "[a-f0-9]{64}", body["file_sha256"]

@@ -557,6 +557,9 @@ def list_state(principal):
                 except CRMError as exc:
                     manageable = False
                     reason = str(exc)
+            history=[dict(change) for change in conn.execute(
+                'SELECT action,before_json,after_json,changed_at,revision FROM crm_grant_changes '
+                'WHERE actor_uid=? ORDER BY revision DESC,change_id DESC LIMIT 100',(actor['actor_uid'],))]
             actors.append(
                 dict(
                     actor_uid=actor["actor_uid"],
@@ -567,6 +570,7 @@ def list_state(principal):
                     access_model=access_model,
                     base_revision=revision,
                     grants=[grant.to_dict() for grant in current],
+                    history=history,
                     manageable=manageable,
                     reason=reason,
                 )
