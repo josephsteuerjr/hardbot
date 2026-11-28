@@ -117,7 +117,7 @@ worker.start()
 try:
     assert ready.wait(20), "Isolated mobile BFF did not start"
     with sync_playwright() as playwright:
-        browser = getattr(playwright, args.engine).launch()
+        browser = getattr(playwright, args.engine).launch(**({'executable_path': os.environ['PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH']} if os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH') else {}))
         context = browser.new_context(viewport={"width": 393, "height": 852}, is_mobile=True, has_touch=True)
         page = context.new_page()
         page.goto(state["url"], wait_until="domcontentloaded")

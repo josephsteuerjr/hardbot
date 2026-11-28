@@ -911,8 +911,9 @@ app
           if(!owner||!currentContext)throw new Error('Сначала подтвердите вход в CRM.');
           const authority=owner;
           queue.enqueue(authority,body,'shift',currentContext);
-          void queue.flush(authority,send,()=>owner,()=>currentContext);
-          return {ok:true,status:202,data:{operation_id:body.operation_id,state:'pending'}};
+          await queue.flush(authority,send,()=>owner,()=>currentContext);
+          const saved=queue.queueState(authority).entries.find(entry=>entry.body.operation_id===body.operation_id);
+          return {ok:true,status:202,data:{operation_id:body.operation_id,state:saved?.state||'pending',error:saved?.error}};
         }
         const authority = owner,
           result = await send(method, action, body, query);

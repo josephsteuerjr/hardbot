@@ -161,6 +161,8 @@ try:
             result=page.evaluate('body=>crm.command(body)',dict(schema_version=1,kind='note',operation_id=operation,
                 contract_ids=[cid],payload={'text':'Synthetic pending note'}))
             assert result['ok']
+            offline_shift=page.evaluate('body=>crm.api("POST","shift",body)',dict(operation_id=str(uuid.uuid4()),action='start'))
+            assert offline_shift['ok'] and offline_shift['data']['state']=='pending'
             state['online']=False
             page.reload()
             wait_for_owner(page,owner)
@@ -193,6 +195,8 @@ try:
             assert page.evaluate('()=>crm.draft("fresh-work",{text:"After expiry"}).then(r=>r.ok)')
             page.evaluate('()=>crm.queue("flush")')
             assert operation not in state['sent']
+            online_shift=page.evaluate('body=>crm.api("POST","shift",body)',dict(operation_id=str(uuid.uuid4()),action='start'))
+            assert online_shift['ok'] and online_shift['data']['state']=='accepted',online_shift
             state['grant_revoked']=True
             with page.expect_response(lambda r:r.url.endswith('/mobile/boot') and r.status==403) as denied:
                 page.evaluate('()=>crm.connect({action:"refresh"})')
@@ -219,6 +223,7 @@ try:
                 'clock_rollback_preserved_work':True,
                 'idle_work_purged':True,'draft_photo_and_queue_purged':True,'legacy_work_purged':True,
                 'expired_queue_never_replayed':True,'same_cookie_after_reconnect':True,
+                'offline_and_online_shifts_use_queue':True,
                 'does_not_restore_confirmed_revocation':True,'grant_revocation_clears_previous_workspace':True},indent=2))
             print(args.engine,'48h local work erasure and retained login PASS',flush=True)
 finally:

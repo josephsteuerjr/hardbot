@@ -49,7 +49,7 @@ thread=threading.Thread(target=lambda:asyncio.run(serve()));thread.start()
 try:
  while 'url' not in state:time.sleep(.1)
  with sync_playwright() as pw:
-  engine=args.engine;browser=getattr(pw,engine).launch();ctx=browser.new_context(viewport={'width':393,'height':852},is_mobile=True,has_touch=True);p=ctx.new_page();p.goto(state['url']);p.locator('[data-mobile-role=employee]').click();p.locator('[data-person]').first.wait_for();until(p,'()=>!!navigator.serviceWorker.controller')
+  engine=args.engine;browser=getattr(pw,engine).launch(**({'executable_path':os.environ['PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH']} if os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH') else {}));ctx=browser.new_context(viewport={'width':393,'height':852},is_mobile=True,has_touch=True);p=ctx.new_page();p.goto(state['url']);p.locator('[data-mobile-role=employee]').click();p.locator('[data-person]').first.wait_for();until(p,'()=>!!navigator.serviceWorker.controller')
   person=p.locator('[data-person]').first.get_attribute('data-person');p.locator('[data-person]').first.click();p.locator('[data-action=call]').click();p.locator('#v-soft_comment').fill('Draft retained across mobile update')
   owner=p.evaluate('()=>crm.state().then(s=>s.owner)');cid=p.evaluate('(person)=>crm.api("GET","card",undefined,{person_uuid:person}).then(r=>r.data.contracts[0].contract_uuid)',person)
   p.evaluate('()=>crm.connect({action:"offline",value:true})');op=str(uuid.uuid4());p.evaluate('({cid,op})=>crm.command({schema_version:1,operation_id:op,kind:"note",contract_ids:[cid],payload:{text:"Update pending"}})',dict(cid=cid,op=op))
@@ -58,7 +58,10 @@ try:
   shutil.copytree(args.assets,assets,dirs_exist_ok=True)
   p.bring_to_front()
   p.evaluate('()=>window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}))')
-  until(p,'(version)=>navigator.serviceWorker.getRegistration().then(r=>r?.active?.scriptURL.endsWith("/sw-"+version+".js"))',version)
+  try:until(p,'(version)=>navigator.serviceWorker.getRegistration().then(r=>r?.active?.scriptURL.endsWith("/sw-"+version+".js"))',version)
+  except AssertionError:
+   save('worker-failure.json',p.evaluate('''async()=>{const r=await navigator.serviceWorker.getRegistration();const describe=w=>w?{script:w.scriptURL,state:w.state}:null;return {active:describe(r?.active),waiting:describe(r?.waiting),installing:describe(r?.installing),build:document.querySelector('meta[name=crm-build]')?.content};}'''))
+   raise
   assert p.locator('#v-soft_comment').input_value()=='Draft retained across mobile update'
   assert p.locator('meta[name=crm-build]').get_attribute('content')==previous
   assert second.locator('#v-soft_comment').input_value()=='Other open form stays intact'

@@ -595,7 +595,7 @@ def job_step(principal, body):
         storage.begin(conn)
         try:principal=authorize(conn,principal,write=True)
         except CRMError as error:
-            if error.status==403:
+            if error.code=='distribution_unavailable':
                 state=_job(conn,principal,body['job_id'])
                 if state['state']=='running':
                     conn.execute("UPDATE crm_assignment_packs SET state='cancelled' WHERE job_id=? AND state='pending'",(state['job_id'],))

@@ -304,6 +304,7 @@ async function syncCurrentView(force=false) {
     if(othersOpen)document.querySelector('[data-other-saves]')?.setAttribute('open','');
     scroller.scrollTop=scroll;
   }else if(section==='tasks' && !$<HTMLDialogElement>('dialog').open){await tasksPage();}
+  else if(section==='shift'){await shift();}
   else if(section==='queue'){await queuePage();}
 }
 const telemetry = (event_type: string, feature: string, extra: any = {}) => {
@@ -1766,7 +1767,7 @@ async function shift() {
         ...(current ? { shift_id: current.shift_id, revision: current.revision } : {}),
       }};
       const result=await crm.api('POST','shift',intent.body);
-      if(!result.ok)throw Error(result.text||result.data?.text||'Не удалось сохранить действие смены.');
+      if(!result.ok||result.data?.state==='attention')throw Error(result.data?.error||result.text||result.data?.text||'Не удалось сохранить действие смены.');
       intent=undefined;
       if(result.data?.state==='pending')notice(`Действие сохранено ${savedOn}. Ожидается подтверждение сервера.`,'status');
       await shift();
