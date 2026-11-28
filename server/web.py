@@ -348,7 +348,7 @@ def _manager_gate(request: web.Request) -> tuple[int, dict, list[str]]:
             with db.connect() as _conn:
                 _principal = _conn.execute("SELECT role, telegram_id FROM accounts WHERE id=?",
                                            (dev["account_id"],)).fetchone()
-            if (not _principal or _principal["role"] not in ("manager", "security", "full")
+            if (not _principal or _principal["role"] not in ("manager", "security", "full", "analyst")
                     or int(_principal["telegram_id"] or 0) != uid):
                 raise _json_error(web.HTTPForbidden, "account_role")
             gate, _gate_employee = _accounts.device_gate_by_token(
@@ -368,10 +368,16 @@ def _manager_gate(request: web.Request) -> tuple[int, dict, list[str]]:
     mgr = digest_data.manager_scope(uid, is_owner=(uid == ADMIN_ID))
     if mgr is None:
         raise web.HTTPForbidden(text="not a manager")
-    if ptok and dev["account_id"] and (
-            ("full" if uid == ADMIN_ID else db.manager_role(mgr.get("role"))) != _principal["role"]):
-        raise _json_error(web.HTTPForbidden, "account_role")
+    scoped = _model2_manager_access(request,_principal,mgr) if ptok and dev['account_id'] else None
+    if scoped:
+        grant_principal, team = scoped
+    else:
+        if ptok and dev["account_id"] and (_principal['role']=='analyst' or
+                ("full" if uid == ADMIN_ID else db.manager_role(mgr.get("role"))) != _principal["role"]):
+            raise _json_error(web.HTTPForbidden, "account_role")
+        team = digest_data.sorted_employees(mgr)
     caps = db.manager_caps(mgr.get("role"), is_owner=(uid == ADMIN_ID))
+    if scoped:caps['team_links']=True
     # «Только чтение» — про ручки руководителя; отметка обзвона в «Контроле» —
     # работа самого безопасника.
     if not caps["team_links"] and request.path.startswith("/api/manager/") and (
@@ -379,7 +385,7 @@ def _manager_gate(request: web.Request) -> tuple[int, dict, list[str]]:
         raise _json_error(web.HTTPForbidden, "read_only")
     if request.path.startswith("/api/control/") and not caps["control"]:
         raise _json_error(web.HTTPForbidden, "no_control")
-    return uid, mgr, digest_data.sorted_employees(mgr)
+    return uid, mgr, team
 
 
 # Чтение, которое безопаснику всё равно не положено: ссылки входа команды.
@@ -6183,6 +6189,22 @@ def _scope_actor_uids(principal):
         return {row[0] for row in conn.execute(
             f'SELECT actor_uid FROM crm_actor_links WHERE active=1 AND employee_uuid IN ({placeholders})',
             tuple(sorted(principal.employee_scope)))}
+
+
+def _model2_manager_access(request, account, mgr):
+    principal=_model2_admin_principal(request,account)
+    if principal.access_model!=2:return None
+    if principal.role not in {'manager','owner'}:
+        raise _json_error(web.HTTPForbidden,'account_role')
+    if principal.all_contracts:return principal,digest_data.sorted_employees(mgr)
+    from crm import storage
+    if not principal.employee_scope:return principal,[]
+    placeholders=','.join('?' for _ in principal.employee_scope)
+    with storage.connect(readonly=True) as conn:
+        names=[row[0] for row in conn.execute(
+            f'SELECT name FROM crm_employees WHERE active=1 AND employee_uuid IN ({placeholders})',
+            tuple(sorted(principal.employee_scope)))]
+    return principal,names
 
 
 def _admin(request: web.Request) -> None:

@@ -314,6 +314,25 @@ def test_revoke_role_only_keeps_other_role_and_other_actor(crm_world):
         shared_auth.principal(manager_actor)
 
 
+def test_analyst_account_can_use_only_its_manager_grant_for_team_access(crm_world):
+    import web as primary
+    _, actor = prepare_shared_person(crm_world)
+    with storage.connect() as conn:
+        manager = grants.upsert(conn, actor['uid'], role='manager', territory='employees',
+                      employees=[crm_world['employee']], capabilities={'assign'}, is_default=True)
+        grants.set_model(conn, actor['uid'], 2)
+    class Request(dict):pass
+    request=Request();request.headers={'X-CRM-Grant':manager.grant_id}
+    account=dict(role='analyst',telegram_id=actor['uid'])
+    scoped,team=primary._model2_manager_access(request,account,{'role':'manager'})
+    assert scoped.role=='manager' and team==['Employee']
+    with storage.connect() as conn:
+        observer=grants.upsert(conn, actor['uid'], role='observer', territory='all', capabilities={'analytics'}, is_default=True)
+    request.headers={'X-CRM-Grant':observer.grant_id}
+    with pytest.raises(primary.web.HTTPForbidden):
+        primary._model2_manager_access(request,account,{'role':'manager'})
+
+
 def test_primary_admin_direct_calls_fail_closed_outside_scoped_routes(crm_world):
     import web as primary
     _, actor = prepare_shared_person(crm_world)
