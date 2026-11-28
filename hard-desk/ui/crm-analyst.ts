@@ -32,11 +32,12 @@ export async function mountAnalyst(host:HTMLElement,group:string,crm:any,valid:(
     if(value?.ok===false&&value.text&&!value.error){if(action==='local')return {...value,error:value.text};throw Error(value.text);}
     return value;
   };
+  let shellState: Awaited<ReturnType<typeof request>>;
   const restoreBridge=setEmbeddedBridge({local:(path,body)=>request('local',path,body),
     pick:(kind,opts)=>request('pick',kind,opts),copy:text=>request('copy',text),
     saveText:(name,content)=>request('saveText',name,content),xlsx:(name,headers,rows)=>request('xlsx',name,headers,rows),
     open:file=>request('open',file),autostart:on=>request('autostart',on),
-    state:()=>request('state'),win:action=>crm.win(action)});
+    state:async()=>shellState ?? (shellState=await request('state')),win:action=>crm.win(action)});
   const closePanel=()=>{
     const dialog=panel;
     if(dialog?.querySelector('[data-saving="1"]'))return;

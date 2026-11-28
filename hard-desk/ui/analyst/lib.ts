@@ -8,7 +8,9 @@ type Link = { level: "live" | "warn" | "off" | "busy"; text: string };
 const listeners = new Set<(s: Link) => void>();
 export function onAdminLink(fn: (s: Link) => void): void { listeners.add(fn); }
 
-export class Fail extends Error {}
+export class Fail extends Error {
+  constructor(message:string, readonly status?:number) { super(message); }
+}
 
 export async function adm<T = any>(method: string, path: string, body?: unknown, timeout = 30): Promise<T> {
   for (const fn of listeners) fn({ level: "busy", text: "Обновляю…" });
@@ -30,7 +32,7 @@ export async function fn<T = any>(name: string, ...args: unknown[]): Promise<T> 
 
 export async function local<T = any>(path: string, body: unknown = {}): Promise<T> {
   const r = await hard.local(path, body);
-  if (!r.ok) throw new Fail(r.error || path);
+  if (!r.ok) throw new Fail(r.error || path, r.status);
   return r.data as T;
 }
 
@@ -50,18 +52,24 @@ export async function runJob(path: string, body: unknown, log?: (s: string) => v
     if(!/Ответ на операцию потерян|Питон-сторона.*не отвечает/i.test(message))throw new Fail(message);
     log?.(`Проверяю состояние операции №${id} после потери ответа…`);
   }
+  let pollDelay = 700;
   for (;;) {
-    await new Promise(r => setTimeout(r, 700));
+    await new Promise(r => setTimeout(r, pollDelay));
     let j: any;
     try {
       j = await local(path === "/mail/send" ? "/mail/job" : "/job", { id });
     } catch (error) {
       const message = String((error as Error).message || error);
-      if (/нет такой задачи|задача не найдена|ID задачи относится|другому контуру|другому.*запросу|раздел закрыт|полномочи|вход изменился/i.test(message))
+      const status = error instanceof Fail ? error.status : undefined;
+      const temporary = status === 0 || (status !== undefined && status >= 500);
+      const terminal = /нет такой задачи|задача не найдена|ID задачи относится|другому контуру|другому.*запросу|раздел закрыт|вход.*изменился/i.test(message);
+      if (status === 401 || status === 403 || terminal || (!temporary && /полномочи/i.test(message)))
         throw new Fail(`Операция №${id}: ${message}. Сверьте журнал задач перед повторным запуском.`);
+      pollDelay = Math.min(pollDelay * 2, 5000);
       log?.(`Восстанавливаю связь с операцией №${id}. Повторный запуск не выполняется.`);
       continue;
     }
+    pollDelay = 700;
     if (!j || !["running", "done", "waiting", "attention", "failed", "uncertain"].includes(j.state)) {
       log?.(`Проверяю подтверждение операции №${id}…`);
       continue;

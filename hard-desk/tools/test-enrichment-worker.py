@@ -45,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=='/job':
             polls+=1
             if mode=='poll' and len(ids) and body['id']==ids[-1] and polls==2:
-                self.reply({'ok':False,'error':'Synthetic interrupted local response'},status=503);return
+                self.reply({'ok':False,'status':503,'error':'Сервер не подтвердил полномочия администрирования.'},status=503);return
             result=backend.job_state(body['id'])
         elif self.path=='/inspect':result={'jobs':[backend.job_state(x) for x in ids]}
         else:result={}

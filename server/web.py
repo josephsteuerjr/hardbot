@@ -7186,7 +7186,8 @@ async def _admin_export_json(request: web.Request) -> web.Response:
             {"error": "фильтры сотрудников и дат доступны только для mode=full"},
             status=409,
         )
-    try:
+
+    def build_body():
         rows = (
             db.registry_rows(
                 employees=employees or None,
@@ -7195,10 +7196,7 @@ async def _admin_export_json(request: web.Request) -> web.Response:
             )
             if full else db.enrichment_rows()
         )
-    except ValueError as exc:
-        return web.json_response({"error": str(exc)}, status=409)
-    return web.json_response(
-        {
+        return json.dumps({
             "data_exchange_contract": DATA_EXCHANGE_CONTRACT,
             "fields": db.export_schema(),
             "rows": rows,
@@ -7209,9 +7207,13 @@ async def _admin_export_json(request: web.Request) -> web.Response:
                 "visit_to": visit_to,
                 "rows": len(rows),
             },
-        },
-        headers=_NO_STORE,
-    )
+        }).encode("utf-8")
+
+    try:
+        body = await asyncio.to_thread(build_body)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=409)
+    return web.Response(body=body, content_type="application/json", charset="utf-8", headers=_NO_STORE)
 
 
 async def _admin_enrichment_ledger(request: web.Request) -> web.Response:

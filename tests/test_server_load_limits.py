@@ -460,6 +460,25 @@ def test_admin_json_exports_forbid_caching(monkeypatch):
         assert resp.headers["Cache-Control"] == "no-store", path
 
 
+@pytest.mark.parametrize("full", [False, True])
+def test_json_export_keeps_identity_requests_responsive(monkeypatch, full):
+    monkeypatch.setattr(web, "_admin", lambda _r: None)
+    loop_thread = threading.get_ident()
+
+    def rows(**filters):
+        assert threading.get_ident() != loop_thread
+        assert filters == ({"employees": ["A"], "visit_from": "", "visit_to": ""} if full else {})
+        return [{"contract_id": "A"}]
+
+    monkeypatch.setattr(db, "registry_rows" if full else "enrichment_rows", rows)
+    monkeypatch.setattr(db, "export_schema", lambda: ["contract_id"])
+    path = "/admin/export.json" + ("?mode=full&employee=A" if full else "")
+    response = asyncio.run(web._admin_export_json(make_mocked_request("GET", path)))
+    payload = json.loads(response.body)
+    assert response.status == 200 and payload["selection"]["rows"] == 1
+    assert payload["rows"] == [{"contract_id": "A"}]
+
+
 # --- догон фото: листание папок не в цикле ---------------------------------------------
 def test_late_photo_poll_lists_folders_off_the_loop(monkeypatch):
     _seed_person("LIM-PH")

@@ -546,6 +546,8 @@ const analystRuntime=new AnalystRuntime({home:data,window:()=>win,synthetic:demo
     const recent=allowRecentCheck && adminContextCheck?.generation===authorityGeneration &&
       performance.now()-adminContextCheck.at<10_000;
     const result = recent ? {ok:true,status:200,data:currentContext} : await send('GET','context');
+    if (!result.ok && (result.status === 0 || result.status >= 500))
+      throw Object.assign(Error('Служба проверки доступа временно недоступна.'),{status:result.status});
     if (!result.ok || !nativeCapability(result.data,'admin') || result.data.employee_uuid !== employee || !valid()
       || (result.data.access_model ?? 1) !== model || result.data.grant_id !== grant
       || (previousActor !== undefined && result.data.actor_uid !== previousActor))
