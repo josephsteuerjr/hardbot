@@ -189,7 +189,7 @@ def test_sequential_results_from_one_clock_keep_latest_status_and_comment(crm_wo
     first_clock,second_clock=clock(),clock()
     def record(point,elapsed,comment,status,revision):
         body=call_body(w,values={'soft_comment':comment,'soft_call_status':status})
-        body.update(clock={**point,'elapsed_ms':elapsed},base_revisions={c:{'call':revision} for c in w['contracts']})
+        body.update(clock={**point,'elapsed_ms':elapsed*1000},base_revisions={c:{'call':revision} for c in w['contracts']})
         result=store.command(p,body)
         assert store.command(p,body)==result
         return result['projection_status']
