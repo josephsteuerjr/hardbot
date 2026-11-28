@@ -62,7 +62,7 @@ class Sessions:
             if replaces:
                 if not conn.execute('SELECT 1 FROM sessions WHERE id=?',(replaces,)).fetchone():
                     raise CRMError('Подключение уже изменилось. Обновите страницу.','session',409)
-                conn.execute('INSERT OR IGNORE INTO ended_sessions(id) VALUES(?)',(replaces,))
+                conn.execute('INSERT OR IGNORE INTO ended_sessions(id,created_at) VALUES(?,?)',(replaces,time.time()))
                 conn.execute('DELETE FROM sessions WHERE id=?',(replaces,))
             conn.execute('INSERT OR REPLACE INTO sessions VALUES(?,?,?)',(sid,sealed,value['expires_at']/1000))
         return sid

@@ -260,3 +260,7 @@ def test_operation_id_replays_the_same_request_without_a_duplicate(monkeypatch,t
     assert len(list((tmp_path/'requests').glob('*.json')))==1
     status,conflict=_call('POST','/ops/run.json',headers=headers,json_body={**body,'action':'restart'})
     assert status==400 and len(list((tmp_path/'requests').glob('*.json')))==1
+    (tmp_path/'requests'/f"{first['id']}.json").unlink()
+    status,completed=_call('POST','/ops/run.json',headers=headers,json_body=body)
+    assert status==200 and completed['id']==first['id']
+    assert not list((tmp_path/'requests').glob('*.json'))

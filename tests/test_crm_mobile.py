@@ -66,12 +66,19 @@ def test_session_transaction_releases_its_database_handle(tmp_path):
     with pytest.raises(sqlite3.ProgrammingError):
         conn.execute('SELECT 1')
 
-def test_finished_session_cannot_be_revived_by_a_late_request(tmp_path):
+@pytest.mark.parametrize('replaced', [False, True])
+def test_finished_session_cannot_be_revived_by_a_late_request(tmp_path,replaced):
     store=Sessions(tmp_path,os.urandom(32));state=dict(expires_at=int((time.time()+60)*1000),csrf='synthetic')
-    sid=store.write(state);late=store.read(sid);store.forget(sid)
+    sid=store.write(state);late=store.read(sid)
+    if replaced:
+        active=store.write(state,replaces=sid)
+    else:
+        store.forget(sid)
+        active=store.write(state)
+    store.cleanup()
     with pytest.raises(CRMError) as denied:store.write(late,sid)
     assert denied.value.status==401 and store.read(sid) is None
-    assert store.read(store.write(state))==state
+    assert store.read(active)==state
 
 def test_cookie_csrf_origin_and_client_role_cannot_elevate(tmp_path):
     async def run():

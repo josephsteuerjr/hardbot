@@ -97,16 +97,12 @@ def validate(action: str, params: dict | None) -> dict:
 def submit(action: str, params: dict | None = None, *, who: str = "", operation_id: str | None = None) -> str:
     """Положить заявку и вернуть её идентификатор."""
     clean = validate(action, params)
-    if operation_id is not None and not re.fullmatch(r'[A-Za-z0-9_-]{8,64}',operation_id):
+    if operation_id is not None and (not isinstance(operation_id, str)
+            or not re.fullmatch(r'[A-Za-z0-9_-]{8,64}', operation_id)):
         raise ValueError('некорректный operation_id')
     request_id = operation_id or secrets.token_urlsafe(12)
-    requests = ops_dir() / "requests"
-    previous = requests / f"{request_id}.json"
-    if previous.is_file():
-        old=json.loads(previous.read_text(encoding='utf-8'))
-        if old.get('action')!=action or old.get('params')!=clean:
-            raise ValueError('operation_id уже использован с другими параметрами')
-        return request_id
+    root = ops_dir()
+    filename = f"{request_id}.json"
     payload = {
         "schema": "hard.ops.request.v1",
         "id": request_id,
@@ -115,11 +111,43 @@ def submit(action: str, params: dict | None = None, *, who: str = "", operation_
         "who": str(who or "")[:80],
         "created_at": _now(),
     }
-    requests.mkdir(parents=True, exist_ok=True)
-    tmp = requests / f".{request_id}.part"
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    # Переименование атомарно: помощник никогда не увидит недописанный файл.
-    tmp.replace(requests / f"{request_id}.json")
+    def publish():
+        requests = root / "requests"
+        requests.mkdir(parents=True, exist_ok=True)
+        tmp = requests / f".{request_id}.part"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(requests / filename)
+
+    if operation_id is None:
+        publish()
+        return request_id
+
+    # The agent removes a request after execution. Keep its input so replays
+    # still resolve to the same result even after it leaves the queue.
+    import db
+    key = f'ops_request:{request_id}'
+    fields = ('action', 'params', 'who')
+    binding = json.dumps({field: payload[field] for field in fields}, sort_keys=True)
+    with db.connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        prior = conn.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+        if prior:
+            if prior[0] != binding:
+                raise ValueError('operation_id уже использован с другими параметрами')
+            return request_id
+        for phase in ('requests', 'running'):
+            try:
+                queued = json.loads((root / phase / filename).read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                continue
+            if any(queued.get(field) != payload[field] for field in fields):
+                raise ValueError('operation_id уже использован с другими параметрами')
+            break
+        else:
+            if (root / 'results' / filename).exists():
+                raise ValueError('Операция уже обработана. Проверьте её результат.')
+            publish()
+        conn.execute('INSERT INTO settings(key,value) VALUES(?,?)', (key, binding))
     return request_id
 
 
