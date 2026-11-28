@@ -170,8 +170,10 @@ def read(p, *, snapshot_id=None, day=None, country='', options=None):
         rows=conn.execute('SELECT snapshot_id,slot,captured_at,report_json FROM crm_report_snapshots '
             'WHERE actor_uid=? AND scope_key=? AND slot>=? AND slot<? ORDER BY captured_at',
             (p.actor_uid,key,selected_day,selected_day+'T~')).fetchall()
+        latest={}
+        for row in rows:latest[row['slot']]=row
         history=[dict(snapshot_id=r['snapshot_id'],slot=r['slot'],captured_at=r['captured_at'],
-                      sheets=snapshot_summary(json.loads(r['report_json'])['sheets'])) for r in rows]
+                      sheets=snapshot_summary(json.loads(r['report_json'])['sheets'])) for r in latest.values()]
     return dict(report=report,snapshots=history,selected_snapshot=snapshot_id,day=selected_day,
                 schedule_hours=3,history_policy='captured_only',country=country)
 

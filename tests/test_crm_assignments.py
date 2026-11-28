@@ -238,6 +238,20 @@ def test_large_job_fixed_selection_replay_restart_and_cancel(crm_world):
     with storage.connect() as c:assert c.execute('SELECT COUNT(*) FROM crm_assignment_changes').fetchone()[0]==200
 
 
+def test_revoked_job_cancels_only_for_its_owner(crm_world):
+    w=allocation_world(crm_world);expand(w)
+    prepared=preview(w,works=['call','visit'],selection=dict(kind='filter',filters={},part='whole'))
+    result,_=apply(w,prepared);job=result['job_id'];step=dict(schema_version=1,job_id=job,pack_index=0)
+    owner,foreign=(replace(manager,capabilities=manager.capabilities-{'assign'}) for manager in w['managers'])
+    with pytest.raises(CRMError) as denied:assignments.job_step(foreign,step)
+    assert denied.value.status==404 and assignments.job(w['managers'][0],job_id=job)['state']=='running'
+    stopped=assignments.job_step(owner,step)
+    assert stopped['state']=='cancelled' and stopped['pending_slots']==0
+    assert stopped['cancelled_slots']==stopped['total_slots']
+    with storage.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM crm_assignment_packs WHERE job_id=? AND state='pending'",(job,)).fetchone()[0]==0
+
+
 def test_job_conflicting_pack_does_not_undo_or_poison_other_packs(crm_world):
     w=allocation_world(crm_world);expand(w)
     p=preview(w,works=['call','visit'],selection=dict(kind='filter',filters={},part='whole'))

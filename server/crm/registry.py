@@ -125,7 +125,7 @@ def source_details(conn, row, *, originals=None, totals=None):
                 extras.append(dict(key='extra_'+digest(identity)[:24],title=title,value=value,present=True))
     for total in totals:
         title=total['source_column'] or (total['month']+' · Поступления по реестру')
-        if not SENSITIVE.search(title) and not any(extra['title']==title for extra in extras):
+        if not SENSITIVE.search(title):
             extras.append(dict(key='monthly_'+total['month'],title=title,value=total['amount'],currency=total['currency'],present=True))
     current = json.loads(row['fields_json'])
     # A native change makes a field available even if absent in the initial row.

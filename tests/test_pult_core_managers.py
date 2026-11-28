@@ -55,9 +55,9 @@ def test_manager_row_shows_direction_instead_of_frozen_count():
     row = mg.manager_row({"telegram_id": 1, "name": "Лисов", "cities": [],
                           "employees": [], "direction": "all"})
     assert row["employees"] == "направление: СНГ (все сотрудники)"
-    row = mg.manager_row({"telegram_id": 2, "name": "Х", "cities": ["Худжанд"],
+    row = mg.manager_row({"telegram_id": 2, "name": "Х", "office_cities": ["Худжанд"],
                           "employees": ["А", "Б"], "direction": ""})
-    assert row["employees"] == "сотрудников: 2" and row["cities"] == "Худжанд"
+    assert row["employees"] == "офис: Худжанд + 2 поимённо" and row["cities"] == "Худжанд"
 
 
 def test_direction_note_explains_that_checkboxes_are_not_needed():

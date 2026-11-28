@@ -82,8 +82,6 @@ def _territory_sql(principal, *, managed='mc'):
                'AND territory.employee_uuid IN (' + employees + ') '
                'AND territory.starts_at<=? AND (territory.ends_at IS NULL OR territory.ends_at>?))')
     staff = sorted(principal.employee_scope)
-    if not primary_bounded:
-        return ' AND ' + current, [*staff, at, at]
     vacant = ('EXISTS(SELECT 1 FROM crm_assignment_heads h '
               'WHERE h.contract_uuid=' + managed + '.contract_uuid '
               'AND h.capability=' + managed + '.capability AND h.employee_uuid IS NULL '
@@ -595,7 +593,16 @@ def job_step(principal, body):
     at=now()
     with storage.connect() as conn:
         storage.begin(conn)
-        principal=authorize(conn,principal,write=True)
+        try:principal=authorize(conn,principal,write=True)
+        except CRMError as error:
+            if error.status==403:
+                state=_job(conn,principal,body['job_id'])
+                if state['state']=='running':
+                    conn.execute("UPDATE crm_assignment_packs SET state='cancelled' WHERE job_id=? AND state='pending'",(state['job_id'],))
+                    conn.execute("UPDATE crm_assignment_jobs SET state='cancelled',cancelled_slots=?,updated_at=? WHERE job_id=? AND actor_uid=?",
+                        (state['pending_slots'],at,state['job_id'],principal.actor_uid))
+                return _job(conn,principal,state['job_id'])
+            raise
         state=_job(conn,principal,body['job_id'])
         if body['pack_index']>state['next_pack']:raise CRMError('Нарушен порядок пакетов.','pack_out_of_order',409)
         if state['state']!='running' or body['pack_index']<state['next_pack']:

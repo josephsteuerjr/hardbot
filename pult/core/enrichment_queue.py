@@ -437,18 +437,17 @@ class Service:
             # An absent row cannot receive values, but must not block the
             # existing rows. Retain the exact source and the excluded IDs;
             # neither a fabricated row nor a delivery entry is created.
+            item['missing']=list(preview['missing'])
             item.setdefault('omissions',[]).extend(dict(
                 contract_id=cid,reason='absent_from_book',
                 source_sha256=run['source_sha256'],
                 book_sha256=preview['file_sha256'],at=time.time())
                 for cid in preview['missing'])
-            item.pop('missing',None)
             self.store.save_book(run['id'],item)
             job=self.effective_job(inputs['jobs'][item['ordinal']],item)
             preview=enrich.preview_many([job],inputs['fields'],since=inputs['since'],until=inputs['until'],ledger=ledger)[0]
             if preview.get('error') or preview.get('missing'):
                 self._attention(run,item,preview.get('error') or 'Состав книги изменился во время проверки; повторите проверку.');return
-        item.pop('missing',None)
         approved={en.conflict_key(row):row for row in item.get('approved',[])}
         decisions={};unreviewed=[]
         ordinary,office=en.collect_conflicts([preview])

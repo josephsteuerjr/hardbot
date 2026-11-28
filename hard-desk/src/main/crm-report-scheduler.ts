@@ -15,7 +15,7 @@ export class ThreeHourReports {
     const identity=this.deps.identity();if(!identity?.allowed)return;
     const owner=identity.owner;
     const valid=()=>this.deps.identity()?.owner===owner;
-    const slot=new Date(Math.floor(at.getTime()/10800000)*10800000).toISOString();
+    const slot=new Date(Math.floor((at.getTime()-at.getTimezoneOffset()*60000)/10800000)*10800000).toISOString();
     let state=this.deps.load(owner) || {};
     if(state.slot===slot&&state.receipt)return;
     // Resume a captured source/file before moving to the next interval.

@@ -1417,6 +1417,8 @@ async function actionForm(kind: string, original: any, viewGeneration:number, co
   const statusInput = kind === 'call' ? $<HTMLSelectElement>('v-soft_call_status') : kind === 'visit' ? $<HTMLSelectElement>('v-call_status') : undefined;
   if (kind==='call' && !saved)
     $<HTMLInputElement>('v-soft_comm_date').value = new Date().toLocaleDateString('en-CA',{timeZone:context.timezone || 'Europe/Samara'});
+  if (kind==='visit' && !saved)
+    $<HTMLInputElement>('v-visit_date').value = new Date().toLocaleDateString('en-CA',{timeZone:context.timezone || 'Europe/Samara'});
   const moneyAction = () => {
     const status = statusInput?.value.trim().toLocaleLowerCase('ru').replace(/ sms$/, '');
     const next = status === 'оплачен' ? 'reported_payment' : status === 'обещает оплатить' ? 'promise' : '';

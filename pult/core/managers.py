@@ -244,7 +244,7 @@ def manager_row(m: dict) -> dict:
         employees = f"сотрудников: {len(m.get('employees') or [])}"
     return {
         "name": m.get("name") or "без имени",
-        "cities": " · ".join(m.get("cities") or []) or "—",
+        "cities": " · ".join(m.get("office_cities") or []) or "—",
         "employees": employees,
         "tid": str(m["telegram_id"]),
         "mismatch": bool(int(m.get("spelling_mismatch") or 0)),

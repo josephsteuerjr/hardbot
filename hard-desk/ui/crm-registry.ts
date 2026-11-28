@@ -527,7 +527,7 @@ export async function mountRegistry(host:HTMLElement, crm:any, isCurrent:()=>boo
     for(const row of data.rows){
       const fresh:any=latest.get(row.contract_uuid);
       row.writable_fields=fresh?.writable_fields||[];
-      if(fresh){row.fields=fresh.fields;row.revisions=fresh.revisions;}
+      if(fresh){row.fields=fresh.fields;row.revisions=fresh.revisions;snapshots.set(row.contract_uuid,row);}
       scroll.querySelectorAll<HTMLElement>(`[data-row="${row.contract_uuid}"] [data-cell]`).forEach(cell=>{
         const key=cell.dataset.field!,field=data.columns.find((f:any)=>f.key===key);
         const writable=row.writable_fields.includes(key);

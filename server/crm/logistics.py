@@ -102,7 +102,7 @@ def roster(conn, country):
     try:
         geography = team_territories.staff(owner, employees, shared=bool(os.environ.get('HARD_CRM_PRIMARY_DB')))
     except Exception:
-        geography = {}
+        raise CRMError('Не удалось определить территорию сотрудников.','territory_unavailable',503)
     at = now()
     for row in employees:
         person = geography.get(row['employee_uuid'])
