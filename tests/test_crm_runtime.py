@@ -108,9 +108,15 @@ def test_report_uses_fresh_team_at_next_slot_without_polling_idle_credentials(cr
 
 
 def test_background_credentials_keep_each_grant_separate(crm_world,monkeypatch):
-    monkeypatch.setattr(runtime.manager_reports,'pending',lambda conn:[{'actor_uid':303}])
+    from crm import grants
+    monkeypatch.setattr(grants,'model',lambda conn,actor:2)
+    monkeypatch.setattr(runtime.manager_reports,'pending',lambda conn,*,include_reports=True:[
+        {'actor_uid':303,'authority_json':json.dumps({'grant_id':g,'access_model':2})}
+        for g in ('grant-a','grant-b')] if include_reports else [])
     runtime.remember(303,'sealed-grant-a','grant-a')
     runtime.remember(303,'sealed-grant-b','grant-b')
+    runtime.remember(303,'unrelated-grant','grant-c')
+    assert runtime.credentials(include_reports=False)==[]
     items=runtime.credentials()
     assert {(item['grant_id'],item['sealed']) for item in items}=={
         ('grant-a','sealed-grant-a'),('grant-b','sealed-grant-b')}
@@ -121,7 +127,7 @@ def test_background_credentials_keep_each_grant_separate(crm_world,monkeypatch):
             return SimpleNamespace(grant_id='grant-a' if sealed=='sealed-grant-a' else 'grant-b')
 
     seen={}
-    monkeypatch.setattr(runtime.manager_reports,'tick',lambda verified:seen.update(verified=verified) or {'completed':0,'blocked':0})
+    monkeypatch.setattr(runtime.manager_reports,'tick',lambda verified,**kw:seen.update(verified=verified) or {'completed':0,'blocked':0})
     monkeypatch.setattr(runtime.primary_fence,'project_pending',lambda:{'ready':True})
     asyncio.run(runtime.tick(Sessions()))
     assert set(seen['verified'])=={(303,'grant-a'),(303,'grant-b')}

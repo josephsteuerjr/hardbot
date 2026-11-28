@@ -178,11 +178,11 @@ def read(p, *, snapshot_id=None, day=None, country='', options=None):
                 schedule_hours=3,history_policy='captured_only',country=country)
 
 
-def pending(conn):
+def pending(conn, *, include_reports=True):
     """Do not poll primary credentials for completed jobs or a captured slot."""
     work=[]
     for row in conn.execute("SELECT a.* FROM crm_background_authorities a LEFT JOIN crm_assignment_jobs j ON a.work_id='assignment:' || j.job_id "
-                            "WHERE a.kind='report' OR j.state='running'"):
+                            "WHERE (a.kind='report' AND ?=1) OR j.state='running'", (int(include_reports),)):
         item=dict(row)
         if item['kind']=='report':
             value=json.loads(item['authority_json'])
@@ -193,7 +193,7 @@ def pending(conn):
     return work
 
 
-def tick(verified=None):
+def tick(verified=None, *, include_reports=True):
     """One bounded pass. Job commit/step owns the exclusive DB transaction.
 
     Multiple API processes may race; unique slots and idempotent packs serialize
@@ -205,7 +205,7 @@ def tick(verified=None):
         if not mode or mode[0] not in {'isolated','cutover'}:return
         shared=storage.postgres_enabled() or mode[0]=='cutover'
         if shared and verified is None:return
-        work=pending(conn)
+        work=pending(conn, include_reports=include_reports)
     completed=0;blocked=0
     for item in work:
         try:

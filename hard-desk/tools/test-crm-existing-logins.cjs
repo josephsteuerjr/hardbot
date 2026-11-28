@@ -84,6 +84,14 @@ check('Entry discovery exposes only labels and availability',()=>{
   assert.equal(requests[0].init.headers['X-Pult-Token'],undefined);
   assert.equal(requests[0].url,login.PILOT_BASE+'/auth/exchange');
   assert.equal(requests[0].init.redirect,'error');
+  const settingsPath=path.join(profile('soft'),'settings.json');
+  const settings=JSON.parse(fs.readFileSync(settingsPath,'utf8'));
+  fs.writeFileSync(settingsPath, JSON.stringify({...settings,crmLast:{role:'employee'}}));
+  await sessions.pilotCredential(undefined,false,'soft');
+  assert.equal(requests.length,1,'Recording the workspace must preserve the field session');
+  fs.writeFileSync(settingsPath, JSON.stringify({...settings,fieldServer:'https://untrusted.invalid'}));
+  await assert.rejects(()=>sessions.pilotCredential(undefined,false,'soft'),e=>e.code==='authority_mismatch');
+  fs.writeFileSync(settingsPath, JSON.stringify(settings));
   checks.push('Parallel employee connection exchanges once using the pinned employee gate');
   const sessionFile=path.join(qa,'crm-shared-session.bin'),before=hash(sessionFile);
   remoteEmployee='22222222-2222-4222-8222-222222222222';

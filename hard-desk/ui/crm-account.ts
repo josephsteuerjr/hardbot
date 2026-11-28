@@ -16,7 +16,7 @@ export function mountAccount(host:HTMLElement,crm:any,account:any,connected:bool
   let busy=false;
   const run=async(action:string,body:any={})=>{
     if(busy)return;busy=true;
-    host.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);
+    host.querySelectorAll<HTMLButtonElement>('#account-login button,#account-password button,#account-status,#account-logout').forEach(b=>b.disabled=true);
     const message=host.querySelector<HTMLElement>('#account-message')!;message.textContent='Проверяем вход…';
     try{
       const result=await crm.connect({action,...body});
@@ -24,9 +24,10 @@ export function mountAccount(host:HTMLElement,crm:any,account:any,connected:bool
         if(result.error==='grant_required'||result.details?.grants){await refresh(action);return;}
         throw Error(result.text||'Не удалось подтвердить вход. Повторите попытку.');
       }
+      host.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(e=>e.value='');
       await refresh(action);
     }catch(e){message.textContent=(e as Error).message;}
-    finally{busy=false;host.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(e=>e.value='');host.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=false);}
+    finally{busy=false;host.querySelectorAll<HTMLButtonElement>('#account-login button,#account-password button,#account-status,#account-logout').forEach(b=>b.disabled=false);}
   };
   host.querySelector<HTMLFormElement>('#account-login')?.addEventListener('submit',e=>{
     e.preventDefault();const values=new FormData(e.currentTarget as HTMLFormElement);

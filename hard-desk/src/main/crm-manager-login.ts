@@ -88,7 +88,8 @@ export function readExistingManagerSession(profile = managerProfile(), unprotect
   } catch {
     throw new ManagerLoginError('windows_login_unavailable', 'Windows не подтвердил сохранённый вход. Откройте исходную программу под тем же пользователем Windows.');
   } finally { key?.fill(0); }
-  if (!settingsRaw.equals(checkedFile(profile, 'settings.json', 1024 * 1024)) ||
+  const currentServer = JSON.parse(checkedFile(profile, 'settings.json', 1024 * 1024).toString('utf8'))[serverKey];
+  if (currentServer !== settings[serverKey] ||
       !blob.equals(checkedFile(profile, keyName, 16384)) ||
       (stateRaw && !stateRaw.equals(checkedFile(profile, 'Local State', 16 * 1024 * 1024)))) {
     throw new ManagerLoginError('login_changed', 'Вход Руководителя изменился во время проверки. Повторите подключение.');
@@ -111,10 +112,11 @@ export function entryFingerprint(source: EntrySource): string {
   if (source === 'manager') return managerFingerprint();
   const profile = entryProfile(source);
   if (source === 'analyst') return analystCredentials(profile).fingerprint;
-  const hash = createHash('sha256').update(source);
-  for (const name of ['settings.json', 'field.key'])
-    hash.update(checkedFile(profile, name, 1024 * 1024));
-  return hash.digest('hex');
+  const settings = JSON.parse(checkedFile(profile, 'settings.json', 1024 * 1024).toString('utf8'));
+  if (!trustedAuthority(settings.fieldServer))
+    throw new ManagerLoginError('authority_mismatch', 'Сохранённый вход относится к другому серверу.');
+  return createHash('sha256').update(JSON.stringify([source, new URL(settings.fieldServer).origin]))
+    .update(checkedFile(profile, 'field.key', 16384)).digest('hex');
 }
 function analystRecord(profile: string): {raw: Buffer; record: any} {
   const raw = checkedFile(profile, 'backend-settings.json', 1024 * 1024);

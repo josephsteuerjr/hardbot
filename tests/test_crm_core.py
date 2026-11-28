@@ -180,6 +180,31 @@ def test_stale_offline_action_keeps_history_and_fresh_projection(crm_world):
     assert all(r["fields"]["soft_comment"] == "Fresh" for r in card["contracts"])
 
 
+def test_sequential_results_from_one_clock_keep_latest_status_and_comment(crm_world):
+    w=crm_world
+    p=w['member']
+    def clock():
+        point=store.anchor(p,str(uuid.uuid4()))
+        return {key:point[key] for key in ('anchor_id','installation_id')}
+    first_clock,second_clock=clock(),clock()
+    def record(point,elapsed,comment,status,revision):
+        body=call_body(w,values={'soft_comment':comment,'soft_call_status':status})
+        body.update(clock={**point,'elapsed_ms':elapsed},base_revisions={c:{'call':revision} for c in w['contracts']})
+        result=store.command(p,body)
+        assert store.command(p,body)==result
+        return result['projection_status']
+    assert record(first_clock,0,'first','Нет контакта',0)=='applied'
+    assert record(first_clock,20,'second','Обещает оплатить',0)=='applied'
+    assert record(first_clock,5,'late','Нет контакта',0)=='needs_review'
+    assert record(second_clock,50,'parallel','Нет контакта',0)=='needs_review'
+    assert all((r['fields']['soft_comment'],r['fields']['soft_call_status'])==('second','Обещает оплатить')
+               for r in store.card(p,w['person'])['contracts'])
+    assert record(second_clock,70,'other session','Нет контакта',2)=='applied'
+    assert record(first_clock,80,'outdated','Обещает оплатить',0)=='needs_review'
+    assert record(first_clock,90,'fresh','Оплачен',3)=='applied'
+    assert record(first_clock,100,'older draft','Нет контакта',0)=='needs_review'
+
+
 def test_unauthorized_contract_never_enters_journal(crm_world):
     w = crm_world
     with pytest.raises(CRMError) as error:

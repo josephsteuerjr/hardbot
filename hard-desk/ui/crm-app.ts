@@ -1277,14 +1277,22 @@ async function submitCommand(raw: any,expectedOwner=state.owner) {
 async function action(kind: string, original?: any, contractHint?:string) {
   if(formOpening || $<HTMLDialogElement>('dialog').open)return;
   formOpening=true;
-  try {await actionForm(kind,original,renderGeneration,contractHint);}
+  const generation=renderGeneration, person=activePerson, authority=state.owner;
+  try {
+    if ((kind==='call' || kind==='visit') && person && !state.offline) {
+      const fresh=await crm.api('GET','card',undefined,{person_uuid:person});
+      if(generation!==renderGeneration || person!==activePerson || authority!==state.owner)return;
+      if(fresh.ok && !fresh.stale)card=fresh.data;
+      else if(!fresh.ok && fresh.status>0 && fresh.status<500)throw Error(fresh.text||'Не удалось открыть карточку.');
+    }
+    await actionForm(kind,original,generation,contractHint);
+  }
   finally {formOpening=false;if(cardRefreshPending && !$<HTMLDialogElement>('dialog').open)scheduleSync();}
 }
 async function actionForm(kind: string, original: any, viewGeneration:number, contractHint?:string) {
   const expectedOwner=state.owner;
   const formAPI={draft:(key:string,value?:any)=>crm.draft(key,value,expectedOwner),command:(body:any)=>crm.command(body,expectedOwner),document:(contract:string)=>crm.document(contract,undefined,expectedOwner)};
 
-  const formRevisions=structuredClone(card.contracts.map((c:any)=>[c.contract_uuid,c.revisions]));
   const target = kind === "correction" ? original.kind : kind;
   telemetry("workflow_started", target);
   const dialog = $<HTMLDialogElement>("dialog");
@@ -1342,6 +1350,7 @@ async function actionForm(kind: string, original: any, viewGeneration:number, co
     kind +
     (original ? ":" + original.event_id : kind==='visit' && contractHint ? ":" + contractHint : "");
   const saved = (await formAPI.draft(draftKey)).data;
+  const formRevisions=saved?.base_revisions ?? Object.fromEntries(card.contracts.map((c:any)=>[c.contract_uuid,{...c.revisions}]));
   // A form owns its script snapshot. Reopening the same draft or opening
   // the inline panel again must not switch text during the call.
   let callScript: any = saved?.script_snapshot ?? (kind === 'call' && cardScript?.script ? structuredClone(cardScript) : null);
@@ -1454,6 +1463,7 @@ async function actionForm(kind: string, original: any, viewGeneration:number, co
     await draftWrites;
   };
   const capture = ():any => ({
+    base_revisions:formRevisions,
     ...(evidence?{field_visit:evidence.draft()}:{}),
     contract_ids: needsContractSelection ? selectedIds : Array.from(dialog.querySelectorAll<HTMLInputElement>("input[name=contracts]:checked")).map((el) => el.value),
     clear: Array.from(dialog.querySelectorAll<HTMLInputElement>("[data-clear]:checked")).map((el) => el.dataset.clear),
@@ -1563,9 +1573,7 @@ async function actionForm(kind: string, original: any, viewGeneration:number, co
         kind,
         contract_ids,
         payload,
-        base_revisions: Object.fromEntries(
-          formRevisions,
-        ),
+        base_revisions: formRevisions,
       };
       if (kind === "correction") {
         raw.correction_of = original.event_id;

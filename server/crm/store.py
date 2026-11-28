@@ -484,6 +484,14 @@ def command(principal, body, *, origin="app", client_version=None):
                 payload["entity_id"] = str(uuid.uuid4())
         happened, quality = event_time(conn, principal, body, received)
         event = str(uuid.uuid4())
+        # A second result from the same open Windows form/workspace can arrive
+        # before the card has seen the acknowledgement for its preceding result.
+        # Only an uninterrupted sequence under one verified clock anchor can
+        # advance its own call/visit fields. Other writers break the sequence.
+        stream = None
+        if origin == 'app' and kind in {'call', 'visit'} and quality == 'anchored' and not payload.get('clear'):
+            stream = digest([principal.actor_uid, principal.grant_id, kind, body['clock']['anchor_id']])
+            payload['result_stream'] = stream
         groups = {group(k) for k in payload["values"]}
         expected = body.get("base_revisions") or {}
         if not isinstance(expected, dict):
@@ -493,9 +501,13 @@ def command(principal, body, *, origin="app", client_version=None):
             revisions = json.loads(row["revisions_json"])
             provenance = json.loads(row["provenance_json"])
             for field_group in groups:
-                if expected.get(row["contract_uuid"], {}).get(
-                    field_group
-                ) != revisions.get(field_group, 0):
+                base = expected.get(row["contract_uuid"], {}).get(field_group)
+                revision = revisions.get(field_group, 0)
+                previous = provenance.get(field_group, {})
+                successor = (stream is not None and field_group == kind and previous.get('stream') == stream
+                             and type(base) is int and previous['stream_base'] <= base < revision
+                             and previous['occurred_at'] < happened)
+                if base != revision and not successor:
                     conflicts.append(
                         dict(
                             contract_uuid=row["contract_uuid"],
@@ -566,7 +578,7 @@ def command(principal, body, *, origin="app", client_version=None):
         conn.execute("INSERT INTO crm_outbox(event_id) VALUES(?)", (event,))
         if not conflicts:
             for row in rows:
-                project(conn, row, payload["values"], event, happened, origin)
+                project(conn, row, payload["values"], event, happened, origin, stream=stream)
             if target in {
                 "promise",
                 "task",
@@ -694,6 +706,7 @@ def rebuild(principal):
                         event["event_id"],
                         event["occurred_at"],
                         event["origin"],
+                        stream=payload.get('result_stream') if kind in {'call','visit'} else None,
                     )
             if target in {
                 "promise",
@@ -750,16 +763,20 @@ def rebuild(principal):
         return dict(ok=True, events=count)
 
 
-def project(conn, row, values, event, happened, origin):
+def project(conn, row, values, event, happened, origin, *, stream=None):
     current = json.loads(row["fields_json"])
     revisions = json.loads(row["revisions_json"])
     provenance = json.loads(row["provenance_json"])
     current.update(values)
     for field_group in {group(key) for key in values}:
+        prior = provenance.get(field_group, {})
         revisions[field_group] = revisions.get(field_group, 0) + 1
         provenance[field_group] = dict(
             event_id=event, occurred_at=happened, origin=origin
         )
+        if stream and field_group in {'call','visit'}:
+            provenance[field_group].update(stream=stream, stream_base=(
+                prior['stream_base'] if prior.get('stream') == stream else revisions[field_group] - 1))
     for key in values:
         provenance.setdefault("_fields", {})[key] = dict(
             event_id=event, occurred_at=happened, origin=origin

@@ -25,9 +25,16 @@ def remember(actor_uid,sealed,grant_id=None):
             (actor_uid,payload,now()))
 
 
-def credentials():
+def credentials(*, include_reports=True):
     with storage.connect(readonly=True) as conn:
-        actors=sorted({r['actor_uid'] for r in manager_reports.pending(conn)})
+        from . import grants
+        required=set()
+        for job in manager_reports.pending(conn, include_reports=include_reports):
+            authority=json.loads(job['authority_json'])
+            actor=job['actor_uid']
+            if authority.get('access_model',1)==grants.model(conn,actor):
+                required.add((actor,authority.get('grant_id')))
+        actors=sorted({actor for actor,_ in required})
         result=[]
         for start in range(0,len(actors),200):
             batch=actors[start:start+200]
@@ -39,7 +46,8 @@ def credentials():
                 except (ValueError,TypeError):
                     slots={'':row['sealed']}
                 for grant_id,sealed in slots.items():
-                    result.append(dict(actor_uid=row['actor_uid'],grant_id=grant_id or None,sealed=sealed))
+                    if (row['actor_uid'],grant_id or None) in required:
+                        result.append(dict(actor_uid=row['actor_uid'],grant_id=grant_id or None,sealed=sealed))
         return result
 
 
@@ -50,7 +58,7 @@ def status(ok,code,detail,worker='scheduler'):
             (worker,now(),int(ok),code,canonical(detail)))
 
 
-async def tick(sessions):
+async def tick(sessions, *, include_reports=True):
     verified={};denied=[];slots=asyncio.Semaphore(4)
     async def verify(item):
         async with slots:
@@ -58,8 +66,8 @@ async def tick(sessions):
                 principal=await sessions.background_principal(item['sealed'])
                 verified[(item['actor_uid'],principal.grant_id)]=principal
             except CRMError:denied.append((item['actor_uid'],item.get('grant_id')))
-    await asyncio.gather(*(verify(item) for item in await asyncio.to_thread(credentials)))
-    work=await asyncio.to_thread(manager_reports.tick,verified)
+    await asyncio.gather(*(verify(item) for item in await asyncio.to_thread(credentials,include_reports=include_reports)))
+    work=await asyncio.to_thread(manager_reports.tick,verified,include_reports=include_reports)
     projection=await asyncio.to_thread(primary_fence.project_pending)
     def mode():
         with storage.connect(readonly=True) as conn:
@@ -74,10 +82,14 @@ async def tick(sessions):
 
 
 async def serve_operations(sessions,interval):
+    next_reports=0
     while True:
         busy=False
         try:
-            result=await tick(sessions)
+            clock=asyncio.get_running_loop().time
+            due=clock()>=next_reports
+            if due:next_reports=clock()+60
+            result=await tick(sessions,include_reports=due)
             busy=bool(result['work'].get('completed') or result['projection'].get('projected') or result['source_conflicts'])
         except asyncio.CancelledError:raise
         except Exception as exc:

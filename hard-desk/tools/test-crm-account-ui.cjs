@@ -12,7 +12,7 @@ app.whenReady().then(async()=>{
   await js(`window.calls=[];window.refreshes=0;window.answer={ok:false,text:'Нет связи. Повторите вход.'};window.draw=(account={})=>Entry.mountAccount(document.querySelector('#host'),{connect:async body=>{calls.push(body);return answer}},account,false,async()=>{refreshes++});draw();`);
   await js(`document.querySelector('[name=username]').value='worker';document.querySelector('[name=password]').value='Temporary123';document.querySelector('form').requestSubmit();`);
   assert.equal(await js(`document.querySelector('#account-message').textContent`),'Нет связи. Повторите вход.');
-  assert.equal(await js(`document.querySelector('[name=password]').value`),'');
+  assert.equal(await js(`document.querySelector('[name=password]').value`),'Temporary123');
   assert.equal(await js(`document.querySelector('[name=username]').value`),'worker');
   assert.equal(await js('calls[0].action'),'account-login');
   await js(`draw({available:true,username:'worker',pending:true,must_change_password:true});document.querySelector('[name=current]').value='Temporary123';document.querySelector('[name=new]').value='Personal123';document.querySelector('[name=repeat]').value='Different123';document.querySelector('form').requestSubmit();`);

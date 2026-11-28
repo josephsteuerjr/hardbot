@@ -148,6 +148,7 @@ function authorityChanged(): queue.Result {
 }
 
 function forgetAuthority(message: string) {
+  const hadWorkspace = !!owner || !!currentContext;
   checkingSavedWorkspace = true;
   authorityGeneration++;
   live.stop();
@@ -158,7 +159,7 @@ function forgetAuthority(message: string) {
   // A known revocation must not become an offline login after a later outage.
   // Owner-scoped pending operations remain protected in their original files.
   writeSettings({crmLast: undefined});
-  notifyChanged('identity');
+  if (hadWorkspace) notifyChanged('identity');
 }
 
 function requireFreshAccountLogin(fingerprint:string|undefined,status:number) {
@@ -1063,8 +1064,8 @@ app
         const fingerprint=savedAccountFingerprint();
         try{await pilotCredential(undefined,true,'crm',input.grant_id,undefined,!input.grant_id);}
         catch(error){
-          if(requireFreshAccountLogin(fingerprint,Number((error as any)?.status)))
-            return {ok:true,data:{pending:true}};
+          if (requireFreshAccountLogin(fingerprint,Number((error as any)?.status)))
+            throw new Error(connectionNotice);
           throw error;
         }
         checkingSavedWorkspace = false;
