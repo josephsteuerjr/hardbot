@@ -480,7 +480,7 @@ async function managerAccess(method:string,body:any,query:any):Promise<queue.Res
     }else requireScopedManagerMutation(currentContext,resource,body?.payload,undefined);
     const result=await local('manager-access',body,query,method);
     if(!result.ok)return result;
-    return {...result,data:resource==='team'?filterScopedManagerTeam(currentContext,result.data):resource==='plan'?filterScopedManagerPlan(currentContext,result.data):result.data};
+    return {...result,data:['team','roster','entered'].includes(resource)?filterScopedManagerTeam(currentContext,result.data):resource==='plan'?filterScopedManagerPlan(currentContext,result.data):result.data};
   }
   if(!shared()||!['manager','analyst','crm'].includes(entrySource()))
     return {ok:false,status:403,text:'Для управления входами нужно подтверждённое подключение к рабочему месту.'};
@@ -506,7 +506,7 @@ async function managerAccess(method:string,body:any,query:any):Promise<queue.Res
     const response=await fetchBuffered((u,i)=>net.fetch(u,i),primaryOrigin()+'/api/manager/'+route[1],
       {method,headers,body:method==='POST'?JSON.stringify(body?.payload||{}):undefined},15000);
     const value=await response.json();
-    const scoped=resource==='team'?filterScopedManagerTeam(currentContext,value):resource==='plan'?filterScopedManagerPlan(currentContext,value):value;
+    const scoped=['team','roster','entered'].includes(resource)?filterScopedManagerTeam(currentContext,value):resource==='plan'?filterScopedManagerPlan(currentContext,value):value;
     return {ok:response.ok&&scoped.ok!==false,status:response.status,data:scoped,text:scoped.message||scoped.text||scoped.error};
   }catch{return {ok:false,status:0,text:'Не удалось подтвердить результат в службе входа. Не повторяйте изменение с новым ID.'};}
 }

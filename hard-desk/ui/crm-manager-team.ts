@@ -203,7 +203,8 @@ export async function mountManagerTeam(host:HTMLElement,crm:any,context:any,vali
         rows.push({key:'account:'+account.id,employee:account.employee,office:account.office,role:accountRole(account,person),
           crm:person,account,adminAccount:true});
       }
-      rows.push(...staff.filter(s=>!used.has(s.employee_uuid)).map(s=>({key:'crm:'+s.employee_uuid,
+      const primaryNames=new Set(rows.map(row=>String(row.employee||'').trim().toLocaleLowerCase()));
+      rows.push(...staff.filter(s=>!used.has(s.employee_uuid)&&!primaryNames.has(String(s.name||'').trim().toLocaleLowerCase())).map(s=>({key:'crm:'+s.employee_uuid,
         employee:s.name,role:s.role,crm:s,account:null,accountUnknown:!found})));
       rows.sort((a,b)=>a.employee.localeCompare(b.employee,'ru'));if(!rows.some(r=>r.key===selected))selected=rows[0]?.key||'';paint();
       status(owner&&!found?'Не удалось получить административный список аккаунтов.':
