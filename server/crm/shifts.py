@@ -131,6 +131,7 @@ def command(principal, body):
                 "SELECT * FROM crm_shifts WHERE shift_id=?", (identifier,)
             ).fetchone()
         )
+        result.update(operation_id=operation,status='accepted')
         store.acknowledge(conn, principal, operation, body, result, at)
         conn.commit()
         return result

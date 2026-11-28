@@ -907,6 +907,13 @@ app
       async (method: string, action: string, body: any, query: any) => {
         if (action === "command" || action === "receipt" || action === 'registry-edit' || method==='POST' && action==='active-time')
           throw new Error("Используйте защищённую очередь.");
+        if(method==='POST'&&action==='shift'){
+          if(!owner||!currentContext)throw new Error('Сначала подтвердите вход в CRM.');
+          const authority=owner;
+          queue.enqueue(authority,body,'shift',currentContext);
+          void queue.flush(authority,send,()=>owner,()=>currentContext);
+          return {ok:true,status:202,data:{operation_id:body.operation_id,state:'pending'}};
+        }
         const authority = owner,
           result = await send(method, action, body, query);
         if (authority !== owner && result.ok)

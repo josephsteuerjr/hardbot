@@ -313,6 +313,7 @@ async function api(method:string,action:string,body?:any,query?:any,recoverLegac
     const {operation_id,...selection}=body;exportKey='export-intent:'+operation+canonical(selection);
     const prior=await vault.get(owner,exportKey);if(prior)body=prior;else if(epoch!==null)await vault.put(owner,exportKey,body,epoch);
   }
+  if(method==='POST'&&action==='shift')return enqueue('shift',body,owner);
   const response=await request('api',{method,action,body:body||{},query:query||{},...(requestedGrant!==null?{grant_id:requestedGrant}:{}),
     ...(recoverLegacyReceipt?{recover_legacy_receipt:true}:{})},waitForRead);
   if(exportKey&&epoch!==null){if(response.ok)await vault.put(owner,'export-key:'+operation+response.data.manifest.export_id,exportKey,epoch);else if([400,409,422].includes(response.status))await vault.put(owner,exportKey,null,epoch);}

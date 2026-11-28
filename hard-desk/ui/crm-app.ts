@@ -1241,13 +1241,14 @@ async function renderCard() {
     );
     document.querySelectorAll<HTMLButtonElement>("[data-complete]").forEach(
       (b) =>
-        (b.onclick = () => {
+        (b.onclick = async () => {
           const e = rows.find((v: any) => v.entity_id === b.dataset.complete);
-          void submitCommand({
+          b.disabled=true;
+          try{await submitCommand({
             kind: "task_complete",
             contract_ids: [e.contract_uuid],
             payload: { entity_id: e.entity_id, entity_revision: e.revision },
-          });
+          });}catch(error){notice((error as Error).message);b.disabled=false;}
         }),
     );
   }
@@ -1753,15 +1754,24 @@ async function shift() {
           `<tr><td>${esc(s.workday)}</td><td>${date(s.starts_at)}</td><td>${s.unclosed ? "Не закрыта" : date(s.ends_at)}</td><td>${Math.floor(s.break_seconds / 60)} мин.</td><td>${Math.floor(s.declared_seconds / 3600)} ч. ${Math.floor(s.declared_seconds / 60) % 60} мин.</td></tr>`,
       ),
     );
+  let sending=false,intent:any;
   const send = async (action: string) => {
-    await request("POST", "shift", {
-      operation_id: crypto.randomUUID(),
-      action,
-      ...(current
-        ? { shift_id: current.shift_id, revision: current.revision }
-        : {}),
-    });
-    await shift();
+    if(sending)return;
+    sending=true;
+    const controls=[$('shift-start'),$('shift-pause'),$('shift-finish')].filter(Boolean) as HTMLButtonElement[];
+    controls.forEach(button=>button.disabled=true);
+    try{
+      if(!intent||intent.body.action!==action)intent={body:{
+        operation_id: crypto.randomUUID(),action,
+        ...(current ? { shift_id: current.shift_id, revision: current.revision } : {}),
+      }};
+      const result=await crm.api('POST','shift',intent.body);
+      if(!result.ok)throw Error(result.text||result.data?.text||'Не удалось сохранить действие смены.');
+      intent=undefined;
+      if(result.data?.state==='pending')notice(`Действие сохранено ${savedOn}. Ожидается подтверждение сервера.`,'status');
+      await shift();
+    }catch(error){controls.forEach(button=>button.disabled=false);throw error;}
+    finally{sending=false;}
   };
   bind("shift-start", () => send("start"));
   bind("shift-pause", () =>

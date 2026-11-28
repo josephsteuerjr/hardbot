@@ -141,6 +141,7 @@ def test_shift_server_clock_transitions_retry_and_foreign_access(crm_world):
     w = crm_world
     body = dict(operation_id=str(uuid.uuid4()), action="start")
     first = shifts.command(w["member"], body)
+    assert first["operation_id"] == body["operation_id"] and first["status"] == "accepted"
     assert shifts.command(w["member"], body) == first
     with pytest.raises(CRMError):
         shifts.command(

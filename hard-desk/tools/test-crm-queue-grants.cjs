@@ -48,6 +48,13 @@ const send=async(method,action,payload)=>{
   queue.carryLegacyWork(old,next,newBinding);
   assert.equal(queue.queueState(next).entries.length,1);
   assert.equal(queue.queueState(next).entries[0].state,'accepted');
+  const shift={operation_id:crypto.randomUUID(),action:'start'};
+  queue.enqueue(next,shift,'shift',newBinding);
+  await queue.flush(next,async(method,action,payload)=>{
+    assert.equal(action,'shift');assert.equal(payload.operation_id,shift.operation_id);
+    return {ok:true,status:200,data:{operation_id:payload.operation_id,status:'accepted',shift_id:'synthetic-shift'}};
+  },()=>next,()=>newBinding);
+  assert.equal(queue.queueState(next).entries.find(entry=>entry.body.operation_id===shift.operation_id).state,'accepted');
   console.log(JSON.stringify({passed:true,defaultSwitchBlocked:true,exactGrantAccepted:true,unboundEntryBlocked:true,
-    migratedDraft:true,legacyOperationIdRetained:true,additionalContextRequests:0}));
+    migratedDraft:true,legacyOperationIdRetained:true,shiftQueued:true,additionalContextRequests:0}));
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

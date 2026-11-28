@@ -29,7 +29,7 @@ export type Transport = (
 ) => Promise<Result>;
 export type AuthorityBinding = {actor_uid?: number|string; access_model?: number; grant_id?: string|null; bound_commands?: boolean; recover_legacy_receipt?: boolean};
 type Entry = AuthorityBinding & {
-  action?: "command" | "receipt" | "registry-edit" | "active-time";
+  action?: "command" | "receipt" | "registry-edit" | "active-time" | "shift";
   body: any;
   queued_at: string;
   state: "pending" | "attention" | "accepted";
@@ -217,7 +217,7 @@ export function mergeBusinessQueues(queue:Business,previous:Business):Business{
 export function enqueue(
   owner: string,
   body: any,
-  action: "command" | "receipt" | "registry-edit" | "active-time" = "command",
+  action: "command" | "receipt" | "registry-edit" | "active-time" | "shift" = "command",
   authority?: AuthorityBinding,
 ) {
   if (
