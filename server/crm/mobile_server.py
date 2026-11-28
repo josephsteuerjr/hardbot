@@ -36,6 +36,10 @@ class Sessions:
             conn.executescript('CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,sealed BLOB NOT NULL,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS ended_sessions(id TEXT PRIMARY KEY,sealed BLOB); CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,owner TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL); CREATE TABLE IF NOT EXISTS downloads(id TEXT PRIMARY KEY,owner TEXT NOT NULL,sealed BLOB NOT NULL);')
             if 'sealed' not in {row[1] for row in conn.execute('PRAGMA table_info(ended_sessions)')}:
                 conn.execute('ALTER TABLE ended_sessions ADD COLUMN sealed BLOB')
+            for table in ('ended_sessions','files','downloads'):
+                if 'created_at' not in {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}:
+                    conn.execute(f'ALTER TABLE {table} ADD COLUMN created_at REAL DEFAULT 0')
+                    conn.execute(f'UPDATE {table} SET created_at=? WHERE created_at=0',(time.time(),))
     @contextmanager
     def connect(self):
         with closing(sqlite3.connect(self.path,timeout=15)) as conn, conn:
@@ -65,7 +69,7 @@ class Sessions:
     def forget(self,sid,*,retain=False):
         with self.connect() as conn:
             row=conn.execute('SELECT sealed FROM sessions WHERE id=?',(sid,)).fetchone()
-            conn.execute('INSERT OR REPLACE INTO ended_sessions(id,sealed) VALUES(?,?)',(sid,row['sealed'] if retain and row else None))
+            conn.execute('INSERT OR REPLACE INTO ended_sessions(id,sealed,created_at) VALUES(?,?,?)',(sid,row['sealed'] if retain and row else None,time.time()))
             conn.execute('DELETE FROM sessions WHERE id=?',(sid,))
     def pending_logouts(self):
         from cryptography.exceptions import InvalidTag
@@ -77,6 +81,16 @@ class Sessions:
         return result
     def logout_done(self,sid):
         with self.connect() as conn:conn.execute('UPDATE ended_sessions SET sealed=NULL WHERE id=?',(sid,))
+    def cleanup(self):
+        cutoff=time.time()
+        with self.connect() as conn:
+            conn.execute('DELETE FROM sessions WHERE expires<?',(cutoff,))
+            conn.execute('DELETE FROM ended_sessions WHERE created_at<?',(cutoff-30*86400,))
+            for row in conn.execute('SELECT id,path FROM files WHERE created_at<?',(cutoff-7*86400,)).fetchall():
+                path=Path(row['path']).resolve()
+                if path.is_relative_to(self.home/'files'):path.unlink(missing_ok=True)
+                conn.execute('DELETE FROM files WHERE id=?',(row['id'],))
+            conn.execute('DELETE FROM downloads WHERE created_at<?',(cutoff-30*86400,))
     def job(self,owner,identifier,value=None):
         with self.connect() as conn:
             old=conn.execute('SELECT * FROM downloads WHERE id=?',(identifier,)).fetchone()
@@ -85,7 +99,7 @@ class Sessions:
                 if not old:return None
                 sealed=old['sealed'];return json.loads(self.cipher.decrypt(sealed[:12],sealed[12:],('download:'+identifier).encode()))
             nonce=os.urandom(12);sealed=nonce+self.cipher.encrypt(nonce,json.dumps(value,ensure_ascii=False).encode(),('download:'+identifier).encode())
-            conn.execute('INSERT OR REPLACE INTO downloads VALUES(?,?,?)',(identifier,owner,sealed))
+            conn.execute('INSERT OR REPLACE INTO downloads(id,owner,sealed,created_at) VALUES(?,?,?,?)',(identifier,owner,sealed,time.time()))
     def jobs(self,owner):
         with self.connect() as conn:ids=[row[0] for row in conn.execute('SELECT id FROM downloads WHERE owner=?',(owner,))]
         return [(identifier,self.job(owner,identifier)) for identifier in ids]
@@ -94,7 +108,7 @@ class Sessions:
         name=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',name) or 'Файл.xlsx'
         identifier=str(uuid.uuid4());fid='mobile-file:'+identifier+'-'+name;folder=self.home/'files'/hashlib.sha256(owner.encode()).hexdigest()[:32];folder.mkdir(parents=True,exist_ok=True)
         path=folder/(identifier.replace('-','')+'-'+Path(name).stem[:24]+Path(name).suffix)
-        with self.connect() as conn:conn.execute('INSERT INTO files VALUES(?,?,?,?)',(fid,owner,str(path),name))
+        with self.connect() as conn:conn.execute('INSERT INTO files(id,owner,path,name,created_at) VALUES(?,?,?,?,?)',(fid,owner,str(path),name,time.time()))
         return fid,path,name
     def file(self,owner,fid):
         with self.connect() as conn:row=conn.execute('SELECT * FROM files WHERE id=? AND owner=?',(fid,owner)).fetchone()
@@ -112,7 +126,7 @@ class Sessions:
             prior=conn.execute('SELECT id FROM files WHERE owner=? AND path=?',(owner,str(path))).fetchone()
             if prior:return prior['id']
             fid='mobile-file:'+str(uuid.uuid4())+'-'+path.name
-            conn.execute('INSERT INTO files VALUES(?,?,?,?)',(fid,owner,str(path),path.name))
+            conn.execute('INSERT INTO files(id,owner,path,name,created_at) VALUES(?,?,?,?,?)',(fid,owner,str(path),path.name,time.time()))
         return fid
     def translate(self,owner,value,*,admin_route=False):
         if isinstance(value,dict):
@@ -143,7 +157,7 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         if not path.exists():path.write_bytes(os.urandom(32))
         key=path.read_bytes()
     if not re.fullmatch(r'/[a-zA-Z0-9_/-]+/',prefix):raise RuntimeError('Explicit absolute mobile prefix required')
-    sessions=Sessions(home,key,source_roots);app=web.Application(client_max_size=128*1024*1024)
+    sessions=Sessions(home,key,source_roots);sessions.cleanup();app=web.Application(client_max_size=128*1024*1024)
     app['mobile_sessions']=sessions;app['mobile_backend']=backend
 
     @web.middleware
@@ -392,13 +406,18 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
         if request.content_length and request.content_length>64*1024*1024:raise CRMError('Файл больше 64 МБ.','size',413)
         name=unquote(request.headers.get('X-CRM-Filename','Файл.xlsx'));fid,path,name=sessions.reserve(session['owner'],name)
         size=0
-        with path.open('xb') as out:
-            async for chunk in request.content.iter_chunked(1024*1024):
-                size+=len(chunk)
-                if size>64*1024*1024:raise CRMError('Файл больше 64 МБ.','size',413)
-                out.write(chunk)
-            out.flush();os.fsync(out.fileno())
-        return web.json_response(dict(file=fid,name=name,bytes=size))
+        try:
+            with path.open('xb') as out:
+                async for chunk in request.content.iter_chunked(1024*1024):
+                    size+=len(chunk)
+                    if size>64*1024*1024:raise CRMError('Файл больше 64 МБ.','size',413)
+                    out.write(chunk)
+                out.flush();os.fsync(out.fileno())
+            return web.json_response(dict(file=fid,name=name,bytes=size))
+        except Exception:
+            path.unlink(missing_ok=True)
+            with sessions.connect() as conn:conn.execute('DELETE FROM files WHERE id=?',(fid,))
+            raise
     async def file(request):
         session=await authorize(request);path,name=sessions.file(session['owner'],request.match_info['id'])
         if not path.is_file():raise CRMError('Файл ещё не готов.','file_missing',404)
@@ -610,6 +629,7 @@ def create_app(backend,home,*,key=None,public_origin=None,source_roots=(),prefix
                         await backend.logout(session);sessions.logout_done(sid)
                     except (CRMError,aiohttp.ClientError,asyncio.TimeoutError,OSError):pass
                 await asyncio.sleep(10)
+                sessions.cleanup()
         await backend.start()
         retries=asyncio.create_task(retry_logouts())
         try:yield
@@ -648,6 +668,12 @@ if __name__=='__main__':
     if args.assets:
         ASSETS=Path(args.assets).resolve()
         if not (ASSETS/'index.html').is_file() or not (ASSETS/'BUILD.json').is_file():parser.error('--assets must name a complete mobile build')
+        version=json.loads((ASSETS/'BUILD.json').read_text(encoding='utf-8'))['version']
+        if f'meta name="crm-build" content="{version}"' not in (ASSETS/'index.html').read_text(encoding='utf-8'):
+            parser.error('The mobile index and BUILD.json versions differ')
+        if not (ASSETS/f'sw-{version}.js').is_file() or (ASSETS/'sw.js').read_bytes()!=(ASSETS/f'sw-{version}.js').read_bytes():
+            parser.error('The mobile service worker and BUILD.json versions differ')
+    elif not args.demo_home:parser.error('Shared mode requires an explicit current --assets build')
     if args.demo_home:
         if args.primary or args.crm or args.native_executor:parser.error('Synthetic mode cannot use shared services')
         backend=SyntheticBackend(home/'synthetic')

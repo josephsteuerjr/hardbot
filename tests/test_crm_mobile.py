@@ -23,6 +23,42 @@ def test_server_posix_export_is_returned_as_a_owned_download_handle(tmp_path):
     assert store.file(owner,value['path'])[0]==path
 
 
+def test_mobile_storage_migration_does_not_expire_existing_receipts_and_files(tmp_path):
+    path=tmp_path/'mobile-sessions.sqlite3'
+    with sqlite3.connect(path) as conn:
+        conn.executescript('CREATE TABLE sessions(id TEXT PRIMARY KEY,sealed BLOB NOT NULL,expires REAL NOT NULL);'
+                           'CREATE TABLE ended_sessions(id TEXT PRIMARY KEY,sealed BLOB);'
+                           'CREATE TABLE files(id TEXT PRIMARY KEY,owner TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL);'
+                           'CREATE TABLE downloads(id TEXT PRIMARY KEY,owner TEXT NOT NULL,sealed BLOB NOT NULL);')
+        conn.execute("INSERT INTO ended_sessions VALUES('legacy-logout',X'00')")
+        conn.execute("INSERT INTO downloads VALUES('legacy-download','owner',X'00')")
+    file=tmp_path/'files'/'legacy'/'report.xlsx';file.parent.mkdir(parents=True);file.write_bytes(b'old')
+    with sqlite3.connect(path) as conn:conn.execute('INSERT INTO files VALUES(?,?,?,?)',('legacy-file','owner',str(file),'report.xlsx'))
+    store=Sessions(tmp_path,os.urandom(32));store.cleanup()
+    with store.connect() as conn:
+        assert conn.execute('SELECT created_at>0 FROM ended_sessions').fetchone()[0]
+        assert conn.execute('SELECT created_at>0 FROM downloads').fetchone()[0]
+        assert conn.execute('SELECT created_at>0 FROM files').fetchone()[0]
+    assert file.exists()
+
+
+def test_mobile_storage_cleanup_removes_expired_sessions_and_old_files(tmp_path):
+    store=Sessions(tmp_path,os.urandom(32));owner='mobile:old'
+    sid=store.write(dict(csrf='old',expires_at=int((time.time()-1)*1000)))
+    assert store.read(sid) is None
+    store.forget(sid,retain=True)
+    with store.connect() as conn:
+        conn.execute('UPDATE ended_sessions SET created_at=?',(time.time()-31*86400,))
+    fid,path,name=store.reserve(owner,'old.xlsx');path.write_bytes(b'old')
+    with store.connect() as conn:conn.execute('UPDATE files SET created_at=?',(time.time()-8*86400,))
+    store.cleanup()
+    with store.connect() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]==0
+        assert conn.execute('SELECT COUNT(*) FROM ended_sessions').fetchone()[0]==0
+        assert conn.execute('SELECT COUNT(*) FROM files').fetchone()[0]==0
+    assert not path.exists()
+
+
 def test_session_transaction_releases_its_database_handle(tmp_path):
     store=Sessions(tmp_path,os.urandom(32))
     with store.connect() as conn:

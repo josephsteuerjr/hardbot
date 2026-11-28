@@ -161,7 +161,7 @@ function scheduleSessionExpiry(){
   expiryTimer=setTimeout(scheduleSessionExpiry,Math.min(remaining,2_147_483_647));
 }
 function authority(expected?:string){expireSession();if(!current?.owner||expected&&expected!==current.owner)throw Error('Вход изменился. Ввод сохранён у исходного сотрудника.');return current.owner;}
-async function revoke(status:number,expected=current?.owner){if(status===401&&expected&&current?.owner===expected){await vault.update(deviceScope,'last-state',saved=>saved?.owner===expected?null:saved);if(current?.owner!==expected)return;current=null;changesPoll.stop();background(activity.stop());emit({type:'identity'});}}
+async function revoke(status:number,expected=current?.owner,code=''){if((status===401||code==='manager_required')&&expected&&current?.owner===expected){await vault.update(deviceScope,'last-state',saved=>saved?.owner===expected?null:saved);if(current?.owner!==expected)return;current=null;changesPoll.stop();background(activity.stop());emit({type:'identity'});}}
 function closeWorkspace(owner:string,duringBoot=false){
   if(current?.owner!==owner)return;
   current=null;clearTimeout(expiryTimer);changesPoll.stop();navigationTarget='connection';
@@ -188,8 +188,8 @@ async function request(path:string,body?:any,timeout=120000):Promise<Reply>{
       (['grant_revoked','grant_required'].includes(data.error)&&
        (path==='boot'||path==='api'&&body?.action!=='grant')?startedOwner:null);
     if(typeof revokedOwner==='string'&&revokedOwner)await revokeWorkspace(revokedOwner,path==='boot');
-    await revoke(response.status,startedOwner);
-    if(response.status===403&&data.error==='csrf'){csrf='';return {ok:false,status:0,text:'Подключение обновляется. Исходная операция остаётся в очереди.'};}
+    await revoke(response.status,startedOwner,data.error);
+    if(response.status===403&&data.error==='csrf'){csrf='';return {ok:false,status:0,data,text:'Подключение обновляется. Исходная операция остаётся в очереди.'};}
     const text=typeof data.text==='string'&&!/^[a-z0-9_-]+$/i.test(data.text)?data.text:undefined;
     const delay=response.headers.get('Retry-After');
     const retryAt=delay?(/^\d+$/.test(delay)?Date.now()+Number(delay)*1000:Date.parse(delay)):undefined;
@@ -661,7 +661,9 @@ export const bridge:any={
     const device_id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(installation)))).map(v=>v.toString(16).padStart(2,'0')).join('');
     if(input.action==='account-register')return request('registration',{...input,device_id,device_label:navigator.userAgent.slice(0,120)});
     if(input.action==='login'||input.action==='logout')legacyTried=true;
-    const response=input.action==='grant'?await request('api',{method:'POST',action:'grant',body:{grant_id:input.grant_id}}):await request(input.action==='logout'?'logout':input.action==='password'?'password':'login',{...input,device_id,device_label:navigator.userAgent.slice(0,120)});
+    const attempt=()=>input.action==='grant'?request('api',{method:'POST',action:'grant',body:{grant_id:input.grant_id}}):request(input.action==='logout'?'logout':input.action==='password'?'password':'login',{...input,device_id,device_label:navigator.userAgent.slice(0,120)});
+    let response=await attempt();
+    if(response.data?.error==='csrf'){await initialize();response=await attempt();}
     connectionResponse=response;
     if(response.ok){checkingSavedWorkspace=false;await initialize();navigationTarget=current?defaultSection():'connection';emit({type:'identity',owner:current?.owner},true);background(flush());}else renderGrantPicker();return response;
   },workbook,document:documentFile,visitPhoto:(contract:string,file:File,expected:string)=>queueFile(contract,file,authority(expected),true),admin,win:()=>{},

@@ -9,7 +9,8 @@ export function mobileUpdates(){
  const scope=new URL('./',document.baseURI).href;
  const workerURL=(build:string)=>new URL('./sw-'+build+'.js',scope).href;
  const options:RegistrationOptions={scope,updateViaCache:'none'};
- const busy=()=>[...document.querySelectorAll('dialog[open], [data-saving="1"], form input:not([type=search]), form textarea, textarea:focus, input:focus:not([type=search]), [contenteditable=true]:focus')].some(el=>el.getClientRects().length);
+ const busy=()=>[...document.querySelectorAll('dialog[open], [data-saving="1"], form input:not([type=search]), form textarea, textarea:focus, input:focus:not([type=search]), [contenteditable=true]:focus')]
+  .some(el=>el.getClientRects().length&&(!el.matches('#mobile-login input')||Boolean((el as HTMLInputElement).value)));
  const version=(worker:ServiceWorker)=>new Promise<string>((resolve,reject)=>{
   const channel=new MessageChannel(),timer=setTimeout(()=>{channel.port1.close();reject(Error('worker unavailable'));},3000);
   channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();resolve(e.data?.version);};worker.postMessage({type:'GET_VERSION'},[channel.port2]);

@@ -75,6 +75,7 @@ export async function settled(){
   if(failedWrite)throw Error("Сохранение не подтверждено. Оставьте приложение открытым и повторите сохранение.");
 }
 function trackWrite<T>(work:Promise<T>){
+  if(!writes.size)failedWrite=false;
   writes.add(work);
   void work.then(()=>writes.delete(work),()=>{writes.delete(work);failedWrite=true;});
   return work;
