@@ -1,5 +1,7 @@
 # CRM СНГ — следующая передача Кодексу
 
+Исторический документ. Текущее состояние проекта — в [PROJECT_MEMORY.md](../../../PROJECT_MEMORY.md).
+
 Дата: 25.11.2026. Ветка: `feat/crm-grants-codex-20261125`, HEAD `ca93ddc`.
 
 Работаем над ошибками и доведением существующей ветки, а не над новой архитектурой. Нужно реализовывать и проверять, а не только ревьюировать.
@@ -63,7 +65,7 @@ Feature включает эти исправления через merge `41c42a6
   - `test_two_manager_sessions_share_data_preserve_authors_and_obey_revocation`;
   - `test_server_overview_stays_outside_normal_manager_scope`.
 
-Подробности и предыдущая история — `docs/CRM_CODEX_HANDOFF.md`.
+Подробности и предыдущая история — `docs/archive/2026-11-25-grants/CRM_CODEX_HANDOFF.md`.
 
 Production, рабочие БД и каналы обновлений не менялись после hotfix. Feature EXE не опубликован.
 
