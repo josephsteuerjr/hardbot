@@ -83,7 +83,7 @@ Telegram/Qt/Rust остаются совместимыми старыми пут
 | Electron UI | `hard-desk/ui/app.ts`, `ui/views/misc.ts`, `ui/analyst/` |
 | Установщик / обновления / подпись | `hard-desk/src/setup/`, `hard-desk/tools/`, `src/main/release-public-key.json` |
 | Локальный backend аналитика, API/Excel | `pult/`, `hard-desk/tools/build-backend.py` |
-| Старые клиенты руководителя | `pult_ruk/`, `hard-pult/` |
+| Старые клиенты руководителя | `pult_ruk/`, `legacy/manager-rust/` |
 | Цикл личных книг и общего реестра | `registry_cycle/` |
 | Контракт обмена | `server/exchange_contract.py`, `server/data_exchange_contract.json`, `pult/enrich.py` |
 | Отчёты и рабочие дни | `server/digest_data.py`, `stats_book.py`, `workday.py` |

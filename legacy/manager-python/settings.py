@@ -24,7 +24,7 @@ import base64
 import copy
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent
+from . import APP_DIR
 SETTINGS_PATH = APP_DIR / "настройки пульта руководителя.json"
 
 # Ключи файла:

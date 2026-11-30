@@ -146,6 +146,9 @@ deploy/offline/out/
 
 # Rust-каркас пульта руководителя: сборка и локальные настройки
 hard-pult/target/
+legacy/manager-rust/target/
+legacy/manager-rust/hard-pult.exe
+legacy/manager-rust/настройки пульта руководителя.json
 # токен руководителя — как настройки пульта аналитика, вне git
 pult_ruk/настройки пульта руководителя.json
 # то же у exe: он пишет настройки рядом с собой, а СБОРКА.md кладёт его в hard-pult/

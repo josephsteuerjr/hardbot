@@ -1,6 +1,6 @@
 """Замер импорта реестра на синтетике: где уходит время и сколько байт летит.
 
-    python bench/import_bench.py --rows 50000
+    python legacy/excel-exchange-benchmarks/import_bench.py --rows 50000
 
 Ничего не трогает, кроме временной папки: своя база, свой синтетический
 реестр (ФИО и номера выдуманы). Этапы:
@@ -21,7 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def main() -> None:

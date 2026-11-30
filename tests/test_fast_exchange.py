@@ -2,7 +2,7 @@
 
 Без Excel: запись через COM, «лишние» цифры, способ «local» с заглушкой Excel
 (книга — байты на диске, «сохранение» дописывает метку), гонки на замене,
-сжатие тела запроса пульта. Сравнение с живым Excel — bench/enrich_ab.py.
+сжатие тела запроса пульта. Сравнение с живым Excel — legacy/excel-exchange-benchmarks/enrich_ab.py.
 """
 from __future__ import annotations
 

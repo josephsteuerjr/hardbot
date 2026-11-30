@@ -1,6 +1,6 @@
 """Замер Excel: книга с шары против локальной копии. Шару ТОЛЬКО читаем.
 
-    python bench/excel_bench.py --books 4 --cells 400
+    python legacy/excel-exchange-benchmarks/excel_bench.py --books 4 --cells 400
 
 По каждой книге:
   share_open_ro — открыть с шары только на чтение + прочитать лист + закрыть;
@@ -21,7 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MAIN = ROOT.parent / "Бот для выездников"
 
 

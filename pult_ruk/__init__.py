@@ -20,4 +20,10 @@
 Запуск: «Пульт руководителя.pyw» в корне проекта или `python -m pult_ruk`.
 """
 
+from pathlib import Path
+
+# Keep the established import, launcher and settings directory.
+APP_DIR = Path(__file__).resolve().parent
+__path__.append(str(APP_DIR.parent / "legacy" / "manager-python"))
+
 __all__ = ["settings", "hard", "session", "tunnel", "server"]

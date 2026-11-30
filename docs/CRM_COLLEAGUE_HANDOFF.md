@@ -9,9 +9,8 @@ git clone --branch crm-pilot --single-branch https://github.com/josephsteuerjr/h
 cd hardbot
 ```
 
-Начальная точка — [PROJECT_MEMORY.md](../PROJECT_MEMORY.md).
-Исходники Windows находятся в `hard-desk/`, сервер и CRM в `server/`,
-офисные компоненты в `pult/`, `pult_ruk/` и `registry_cycle/`.
+[Карта каталогов](../README.md) показывает, где лежат исходники CRM и прежних
+пультов. Версии и открытые задачи перечислены в [PROJECT_MEMORY.md](../PROJECT_MEMORY.md).
 Зависимости описаны в `requirements-dev.txt`, `requirements-registry-cycle.txt`,
 `server/requirements.txt` и `hard-desk/package-lock.json`.
 Порядок развёртывания находится в [deploy/crm/README.md](../deploy/crm/README.md).

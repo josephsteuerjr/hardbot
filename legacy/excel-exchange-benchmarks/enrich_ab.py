@@ -1,6 +1,6 @@
 """A/B обогащения на синтетике: старый способ против нового, ячейка в ячейку.
 
-    python bench/enrich_ab.py [--rows 330] [--engines share,share+batch,local]
+    python legacy/excel-exchange-benchmarks/enrich_ab.py [--rows 330] [--engines share,share+batch,local]
 
 Всё — во временной папке, «шара» — локальная папка той же формы
 (<республика>/<город>/<ФИО>/<ФИО>.xlsb), ФИО и номера выдуманы. Для каждого
@@ -29,7 +29,7 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="hard-ab-"))
 os.environ["APP_DATA"] = str(TMP / "appdata")
 os.environ.setdefault("BOT_TOKEN", "bench")
@@ -307,8 +307,8 @@ def main() -> None:
             app.quit()
         except Exception:  # noqa: BLE001
             pass
-    (ROOT / "bench" / "out").mkdir(exist_ok=True)
-    (ROOT / "bench" / "out" / "enrich_ab.json").write_text(
+    (Path(__file__).resolve().parent / "out").mkdir(exist_ok=True)
+    (Path(__file__).resolve().parent / "out" / "enrich_ab.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     shutil.rmtree(TMP, ignore_errors=True)
 

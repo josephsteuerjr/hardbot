@@ -13,9 +13,8 @@ import asyncio
 import logging
 import os
 import sys
-from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent
+from . import APP_DIR
 LOG_PATH = APP_DIR / "пульт руководителя.log"
 
 
@@ -84,7 +83,7 @@ def main(argv=None) -> int:
         fatal("Пульт руководителя не запускается",
               "Рядом с пультом нет страницы.\n\nОжидается файл:\n"
               f"{server.WEB_DIR / 'index.html'}\n\n"
-              "Похоже, папку «pult_ruk» скопировали не целиком.")
+              "Проверьте комплектность папки legacy/manager-python/web.")
         return 2
     try:
         asyncio.run(server.serve(port=args.port,

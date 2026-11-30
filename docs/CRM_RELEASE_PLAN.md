@@ -415,8 +415,8 @@ Windows-замеры приведены выше; полную задержку 
 на Linux эти команды отклоняются до начала задания, новые XLSX доступны.
 Рабочие API, схема 4, клиенты и feeds не заменены; включение — этап 4.
 Приватный пакет primary и доказательства: ROOT `_local/crm-logic-server-2026-11-17`.
-Источники подробностей по конкретной проблеме: CRM_REVIEW_2026-11-17.md,
-CRM_MANAGER_COMPLETE_2026-11-15.md и соответствующие SCOPE/IMPLEMENTATION.
+Источники подробностей по конкретной проблеме: history/2026-11-crm-pilots/CRM_REVIEW_2026-11-17.md,
+history/2026-11-crm-pilots/CRM_MANAGER_COMPLETE_2026-11-15.md и соответствующие SCOPE/IMPLEMENTATION.
 Приватные доказательства ревью: ROOT _local/crm-review-2026-11-17.
 
 ## Единый Windows-выпуск сотрудника с 23.11.2026

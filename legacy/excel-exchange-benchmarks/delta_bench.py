@@ -1,6 +1,6 @@
 """Разница гридов против полного грида на синтетике разных изменений.
 
-    python bench/delta_bench.py --rows 50000
+    python legacy/excel-exchange-benchmarks/delta_bench.py --rows 50000
 
 Для каждого сценария: байты полного грида (JSON как шлёт пульт и gzip),
 байты разницы (JSON и gzip), время расчёта разницы на пульте и сборки на
@@ -19,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 TMP = Path(tempfile.mkdtemp(prefix="hard-delta-"))
 os.environ["APP_DATA"] = str(TMP)
 os.environ.setdefault("BOT_TOKEN", "bench")
@@ -98,8 +98,8 @@ def main() -> None:
              "совпал": gd.canonical(rebuilt) == gd.canonical(new)}
         out.append(r)
         print(json.dumps(r, ensure_ascii=False), flush=True)
-    (ROOT / "bench" / "out").mkdir(exist_ok=True)
-    (ROOT / "bench" / "out" / "delta.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    (Path(__file__).resolve().parent / "out").mkdir(exist_ok=True)
+    (Path(__file__).resolve().parent / "out" / "delta.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":
