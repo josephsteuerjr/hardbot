@@ -1,60 +1,53 @@
-# CRM СНГ для продолжения разработки
+# CRM СНГ · передача разработчику
 
-Актуальный проект находится в ветке `crm-pilot` репозитория
-`josephsteuerjr/hardbot`. Она содержит Windows-программы, PWA, сервер,
-офисный обмен, инструменты развёртывания, тесты и документацию.
+## Что работает на проде
 
-## Как получить и обновлять исходники
+Состав рабочего контура проверен 1 декабря 2026 года. Последняя подтверждённая выкладка кода была 28 ноября.
 
-Для новой копии клонируйте рабочую ветку.
+| Компонент | Выпуск | Пакет или исходники |
+|---|---|---|
+| Windows Хард | 3.4.12 | [Установщик (.exe)](https://github.com/josephsteuerjr/hard-desktop-releases/releases/download/v3.4.12/hard-3.4.12-setup.exe) |
+| Windows Софт | 3.4.12 | [Установщик (.exe)](https://github.com/josephsteuerjr/hard-desktop-releases/releases/download/v3.4.12/soft-3.4.12-setup.exe) |
+| Windows Руководитель | 3.4.12 | [Установщик (.exe)](https://github.com/josephsteuerjr/hard-desktop-releases/releases/download/v3.4.12/manager-3.4.12-setup.exe) |
+| Windows Аналитик | 3.4.13 | [Установщик из канала Аналитика (.exe)](https://hard.rimborso.ru/updates/cis-collection-analyst/analyst-3.4.13-setup.exe) |
+| CRM API, мобильный сервер и обмен | `release-3.4.12-073b4c72` | [Ревизия исходников `073b4c7`](https://github.com/josephsteuerjr/hardbot/commit/073b4c7) |
+| Первичный HTTP-сервер | `crm-3.4.13-2857a7d6` | Образ собран из действовавшего первичного образа и точечной правки выгрузки. [Изменение в `2857a7d`](https://github.com/josephsteuerjr/hardbot/commit/2857a7d) |
+
+30 ноября по данным CRM выгрузили и сверили трёхчасовую сводку Узбекистана и Таджикистана. В книге четыре листа с разделением звонков и SMS по странам. Изменения часового пояса и выбора исторических отсечек остались в локальном рабочем дереве. Для повторной выкладки первичного HTTP-сервера нужен пакет, привязанный к хешам его действующих файлов. [Инструкция выкладки](../deploy/crm/README.md)
+
+## Как начать работу
+
+Для новой копии выполните команды PowerShell.
 
 ```powershell
 git clone --branch crm-pilot --single-branch https://github.com/josephsteuerjr/hardbot.git
 cd hardbot
 ```
 
-Если репозиторий уже клонирован и локальной ветки `crm-pilot` ещё нет, настройте её один раз.
+В существующей копии выполните `git fetch origin`. Если у клона ограничен список веток, сначала выполните `git remote set-branches --add origin crm-pilot`. Для первого перехода выполните `git switch --track origin/crm-pilot`. Для обычного обновления используйте `git switch crm-pilot`, затем `git pull --ff-only`.
+
+Для быстрой проверки в чистой копии установите Python и Node.js и выполните команды из корня проекта.
 
 ```powershell
-git remote set-branches --add origin crm-pilot
-git fetch origin
-git switch --track origin/crm-pilot
+python -m pip install -r requirements-dev.txt
+python -m pytest tests/test_crm_manager_reports.py
+Push-Location hard-desk
+npm ci
+npm run check
+Pop-Location
 ```
 
-Для обновления перейдите в рабочую ветку.
+После проверок отправьте нужные коммиты командой `git push origin crm-pilot`. Для записи в публичный репозиторий нужны выданные права. Доступы к серверу и рабочим данным выдаются отдельно. Храните их вместе с рабочими книгами и квитанциями в приватном `_local/`.
 
-```powershell
-git switch crm-pilot
-git pull --ff-only
-```
+## Где менять код
 
-Готовые коммиты CRM отправляйте из `crm-pilot` командой
-`git push origin crm-pilot`. Репозиторий публичный. Для отправки коммитов
-нужны права записи. Если Git сообщает о
-расхождении истории, начните с `git fetch origin` и
-`git log --left-right --oneline crm-pilot...origin/crm-pilot`.
+| Задача | Точки входа |
+|---|---|
+| Карточка, портфель и очередь Windows | [Интерфейс CRM](../hard-desk/ui/crm-app.ts), [очередь Electron](../hard-desk/src/main/crm-queue.ts), [сервер карточек](../server/crm/store.py) |
+| Трёхчасовая сводка и история отсечек | [Экран руководителя](../hard-desk/ui/crm-manager-reports.ts), [выбор и сохранение отсечек](../server/crm/manager_reports.py), [планировщик отчётов](../server/crm/report_presets.py) |
+| Импорт и выгрузка Аналитика | [Экран реестра](../hard-desk/ui/analyst/registry.ts), [Python-служба Windows](../pult/desk_backend.py), [серверный HTTP](../server/web.py) |
+| Вход, полномочия и мобильный API | [Права CRM](../server/crm/access.py), [общий HTTP-сервер](../server/crm/shared_server.py), [мобильный сервер](../server/crm/mobile_server.py) |
 
-## Последние изменения в ветке
+Порядок работ и критерии проверки описаны в двух документах. [План исправлений](CRM_FIX_PLAN_2026-11-28.md) · [Приёмка Пультов 2](CRM_V2_ACCEPTANCE.md)
 
-| Изменение | Где смотреть | Коммит |
-|---|---|---|
-| Предпросмотр реестра Аналитика учитывает выбранное полномочие | [Окно реестра](../hard-desk/ui/analyst/registry.ts), [Windows-процесс](../hard-desk/src/main/crm-analyst-runtime.ts), [Python-служба](../pult/desk_backend.py) | [9b689e2](https://github.com/josephsteuerjr/hardbot/commit/9b689e2) |
-| Windows-вход сохраняет поля при повторной попытке, результаты последовательных звонков и выездов обновляют карточку | [Вход Руководителя](../hard-desk/src/main/crm-manager-login.ts), [общий интерфейс CRM](../hard-desk/ui/crm-app.ts), [хранилище карточек](../server/crm/store.py) | [6130ba0](https://github.com/josephsteuerjr/hardbot/commit/6130ba0) |
-| Выгрузка Аналитика выполняется в отдельном потоке, окно повторно запрашивает результат задачи после временного сбоя | [Первичный HTTP-сервер](../server/web.py), [логика задач Аналитика](../hard-desk/ui/analyst/lib.ts) | [2857a7d](https://github.com/josephsteuerjr/hardbot/commit/2857a7d) |
-| Прежние пульты и замеры Excel перенесены в `legacy/`, датированные передачи сгруппированы в `docs/history/`, снимок прежнего `docs/archive/` доступен в истории Git | [Карта legacy](../legacy/README.md), [указатель архива](history/README.md) | [c28966d](https://github.com/josephsteuerjr/hardbot/commit/c28966d), [6400df3](https://github.com/josephsteuerjr/hardbot/commit/6400df3) |
-
-После обновления выполните `git log -10 --oneline` для просмотра новых
-коммитов и `git show <коммит>` для просмотра правок по файлам.
-
-## Где продолжать разработку
-
-[Карта каталогов](../README.md) показывает, где лежат исходники CRM и прежних
-пультов. Версии и открытые задачи перечислены в [PROJECT_MEMORY.md](../PROJECT_MEMORY.md).
-Зависимости описаны в `requirements-dev.txt`, `requirements-registry-cycle.txt`,
-`server/requirements.txt` и `hard-desk/package-lock.json`.
-Порядок развёртывания находится в [deploy/crm/README.md](../deploy/crm/README.md).
-Готовые установщики опубликованы в
-[hard-desktop-releases](https://github.com/josephsteuerjr/hard-desktop-releases/releases).
-
-Для работы с действующей инфраструктурой используются отдельно
-предоставленные доступы.
+Прежние пульты и материалы выпусков собраны в двух указателях. [Карта legacy](../legacy/README.md) · [Архив документации](history/README.md)
