@@ -2,15 +2,17 @@ type Republic = { code:string; name:string; cities:string[] };
 
 export function mountRegistration(host:HTMLElement,crm:any){
   const panel=document.createElement('details');
-  panel.className=crm.platform==='mobile'?'mobile-diagnostics':'account-entry';
-  panel.innerHTML=`<summary>Зарегистрироваться</summary><form class="${crm.platform==='mobile'?'mobile-login':''}">
+  const mobile=crm.platform==='mobile';
+  panel.className=mobile?'mobile-diagnostics':'account-entry';
+  panel.innerHTML=`<summary>Зарегистрироваться</summary><form class="${mobile?'mobile-login':''}">
     <label class="field">Роль<select name="role"><option value="employee">Сотрудник</option><option value="manager">Руководитель</option><option value="analyst">Аналитик</option></select></label>
     <label class="field" data-registration-name hidden>ФИО<input name="employee" autocomplete="name" maxlength="120" required disabled></label>
     <div data-registration-employee>
       <label class="field" data-registration-code hidden>Личный код регистрации<input name="code" autocapitalize="none" spellcheck="false" autocomplete="one-time-code" maxlength="32" required disabled></label>
       <label class="field" data-registration-search>Фамилия и имя<input name="employee-search" autocomplete="name" maxlength="120"></label>
       <button type="button" data-find-employee disabled>Найти себя</button>
-      <label class="field">Сотрудник<select name="employee-choice" required><option value="">Выберите своё ФИО</option></select></label>
+      ${mobile?'<p data-employee-lookup-status role="status" aria-live="polite"></p>':''}
+      <label class="field" data-registration-choice>Сотрудник<select name="employee-choice" required${mobile?' disabled':''}><option value="">Выберите своё ФИО</option></select></label>
     </div>
     <div data-registration-area hidden>
       <label class="field">Республика<select name="country" required disabled><option value="">Выберите республику</option></select></label>
@@ -29,6 +31,7 @@ export function mountRegistration(host:HTMLElement,crm:any){
   const find=form.querySelector<HTMLButtonElement>('[data-find-employee]')!;
   const submit=form.querySelector<HTMLButtonElement>('[type=submit]')!;
   const status=form.querySelector<HTMLElement>('[data-registration-status]')!;
+  const lookupStatus=form.querySelector<HTMLElement>('[data-employee-lookup-status]')||status;
   let republics:Republic[]=[],loaded=false,loading=false,paused=false,busy=false;
   let searchVersion=0,searching=false;
 
@@ -44,32 +47,54 @@ export function mountRegistration(host:HTMLElement,crm:any){
     toggle('[data-registration-search]',employee&&!paused,search);
     toggle('[data-registration-code]',employee&&paused,code);
     clearChoices();
-    if(loaded)status.textContent=employee&&paused?'Личный код выдаёт ответственный за подключение CRM.':'';
+    if(loaded){
+      status.textContent='';
+      lookupStatus.textContent=employee&&paused?'Личный код выдаёт ответственный за подключение CRM.':'';
+    }
   }
   function updateButtons(){
     submit.disabled=!loaded||busy||(role.value==='employee'&&!employeeChoice.value);
     find.disabled=!loaded||busy||searching;
+    if(mobile){
+      const employee=role.value==='employee';
+      const hasMatches=employeeChoice.options.length>1;
+      const valid=paused?/^[A-Za-z0-9_-]{32}$/.test(code.value.trim()):search.value.trim().length>=2;
+      find.disabled||=!employee||!valid;
+      employeeChoice.disabled=!employee||!hasMatches||busy;
+      form.querySelector<HTMLElement>('[data-registration-choice]')!.hidden=!employee||!hasMatches;
+    }
   }
   function clearChoices(){
     searchVersion++;searching=false;
     employeeChoice.replaceChildren(new Option('Выберите своё ФИО',''));
     updateButtons();
   }
-  search.oninput=code.oninput=clearChoices;
+  search.oninput=code.oninput=()=>{
+    clearChoices();
+    if(mobile)lookupStatus.textContent=paused?'Вставьте личный код и нажмите «Найти себя».':'Введите фамилию и имя, затем нажмите «Найти себя».';
+  };
   employeeChoice.onchange=updateButtons;
   find.onclick=async()=>{
     clearChoices();
     const version=searchVersion;
-    searching=true;updateButtons();status.textContent='Ищем сотрудника…';
+    searching=true;updateButtons();lookupStatus.textContent='Ищем сотрудника…';
     try{
       const reply=await crm.connect({action:'account-registration-lookup',query:search.value,code:paused?code.value:''});
       if(version!==searchVersion)return;
       if(!reply.ok)throw Error(reply.text||'Поиск временно недоступен.');
       const names:string[]=reply.data.employees;
       employeeChoice.append(...names.map(name=>new Option(name,name)));
-      status.textContent=names.length?'Выберите своё ФИО.':'Сотрудник с действующим закреплением и без аккаунта не найден.';
-      if(names.length)employeeChoice.focus();
-    }catch(error){if(version===searchVersion){status.textContent=(error as Error).message;await loadOptions();}}
+      if(mobile&&names.length===1)employeeChoice.value=names[0];
+      lookupStatus.textContent=mobile&&names.length===1?'Проверьте ФИО и заполните логин и пароль.':
+        names.length?'Выберите своё ФИО.':'Сотрудник с действующим закреплением и без аккаунта не найден.';
+      updateButtons();
+      if(names.length>1||(!mobile&&names.length))employeeChoice.focus();
+    }catch(error){
+      if(version===searchVersion){
+        if(!mobile)await loadOptions();
+        lookupStatus.textContent=(error as Error).message;
+      }
+    }
     finally{if(version===searchVersion){searching=false;updateButtons();}}
   };
   for(const field of [search,code])field.onkeydown=event=>{
@@ -112,7 +137,10 @@ export function mountRegistration(host:HTMLElement,crm:any){
       form.reset();updateCities();busy=false;roleChanged();
       status.textContent=reply.data.pending?`Заявка отправлена. После подтверждения ${employee?'руководителем':'администратором'} войдите с вашим логином и паролем.`:
         'Регистрация завершена. Войдите с вашим логином и паролем.';
-    }catch(error){status.textContent=(error as Error).message;await loadOptions();}
+    }catch(error){
+      if(!mobile)await loadOptions();
+      status.textContent=(error as Error).message;
+    }
     finally{busy=false;input('password').value='';updateButtons();}
   });
 }
