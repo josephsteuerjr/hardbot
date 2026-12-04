@@ -22,7 +22,7 @@ execFileSync(join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319/csc.e
   '/out:' + join(here, 'installer/bin/process-check.exe'), join(here, 'installer/process-check.cs'),
 ], { stdio: 'inherit' });
 
-for (const id of ['hard', 'soft', 'manager']) {
+for (const id of ['hard', 'soft']) {
   const product = products[id];
   const productName = qa ? `Rimborso Transition QA ${id}` : product.name;
   execFileSync(process.execPath, [join(here, 'build.mjs')], { cwd: here, env: { ...process.env, HARD_PRODUCT: id }, stdio: 'inherit' });
@@ -30,7 +30,7 @@ for (const id of ['hard', 'soft', 'manager']) {
     appId: product.appId + (qa ? '.transition.qa' : ''), productName, artifactName: `${id}-\${version}-setup.\${ext}`,
     extraMetadata: { name: qa ? `rimborso-transition-qa-${id}` : `hard-${id}`, description: product.description },
     directories: { output: `${output}/${id}`, buildResources: 'installer' },
-    files: ['out/**/*', 'package.json'], asar: true, compression: 'normal',
+    files: ['out/**/*', 'package.json'], asar: true, compression: qa ? 'store' : 'normal',
     electronDist, electronVersion: config.devDependencies.electron,
     extraResources: [{ from: 'installer/bin/process-check.exe', to: 'process-check.exe' }],
     win: { icon: 'icons/icon.ico', executableName: qa ? `rimborso-transition-qa-${id}` : `hard-${id}`, signExecutable: false },
