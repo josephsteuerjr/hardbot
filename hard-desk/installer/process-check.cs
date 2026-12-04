@@ -12,6 +12,25 @@ using System.Threading;
 class ProcessCheck {
   [STAThread] static int Main(string[] args) {
     try {
+      if (args.Length == 1 && args[0] == "unseal-transition") {
+        using (var input = Console.OpenStandardInput())
+        using (var output = Console.OpenStandardOutput()) {
+          var buffer = new byte[32769];
+          var length = 0;
+          while (length < buffer.Length) {
+            var read = input.Read(buffer, length, buffer.Length - length);
+            if (read == 0) break;
+            length += read;
+          }
+          if (length == 0 || length == buffer.Length) return 3;
+          var protectedBytes = new byte[length];
+          Buffer.BlockCopy(buffer, 0, protectedBytes, 0, length);
+          var plaintext = ProtectedData.Unprotect(protectedBytes, null, DataProtectionScope.CurrentUser);
+          try { output.Write(plaintext, 0, plaintext.Length); }
+          finally { Array.Clear(plaintext, 0, plaintext.Length); }
+          return 0;
+        }
+      }
       if (args.Length == 3 && args[0] == "registration") {
         using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
         using (var key = hive.OpenSubKey("Software\\" + args[1])) {

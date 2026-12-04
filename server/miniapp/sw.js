@@ -14,7 +14,8 @@
  * после этого не нужно: открытие по сети кладёт оболочку обратно (network-first ниже),
  * свои ассеты — при первом запросе (caches.open создаёт кэш заново).
  */
-const CACHE = "hard-shell-v109";
+const CACHE = "hard-shell-v117";
+const matchShell = req => caches.open(CACHE).then(cache => cache.match(req));
 let cacheEnabled=true,cacheEpoch=0;
 const cacheWrites=new Set();
 function remember(key,response){
@@ -24,12 +25,19 @@ function remember(key,response){
   cacheWrites.add(write);write.finally(()=>cacheWrites.delete(write));return write;
 }
 self.addEventListener("message",event=>{
+  if(event.data?.type==="GET_VERSION"){
+    event.ports[0]?.postMessage({version:"4471d04d7bd0df1d"});
+    return;
+  }
   if(event.data?.type==="ERASE_PROFILE"){
     cacheEnabled=false;cacheEpoch++;
     event.waitUntil(Promise.all([...cacheWrites]).then(()=>event.ports[0]?.postMessage("erased")));
   }else if(event.data?.type==="PROFILE_ACTIVE"){cacheEnabled=true;}
 });
 const PRECACHE = [
+  "/sqlite-mobile-device-beaa6f43eb746470.js",
+  "/crm-courier/assets/courier.js",
+  "/crm-courier/assets/courier.css",
   "/",
   "/vendor/telegram-web-app.js",
   "/manifest.webmanifest",
@@ -59,7 +67,7 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((ks) => Promise.all(ks.filter(k => /^hard-shell-v\d+$/.test(k) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -86,8 +94,9 @@ self.addEventListener("fetch", (e) => {
   // (ведёт себя как без SW — надёжно в webview Telegram), кэш только фолбэк при офлайне.
   // Так service worker не может «залипнуть» на старой/сломанной закэшированной странице.
   if (req.mode === "navigate") {
+    if(!sameOrigin || !["/","/mobile","/mobile/"].includes(url.pathname))return;
     e.respondWith(
-      caches.match("/").then(async hit => {
+      matchShell("/").then(async hit => {
         const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),hit?5000:30000);
         try{
           const resp=await fetch(req,{cache:"no-store",signal:ctl.signal});
@@ -103,7 +112,7 @@ self.addEventListener("fetch", (e) => {
   if (sameOrigin) {
     // Свои ассеты (SDK, иконки, манифест) — cache-first с фоновым обновлением.
     e.respondWith(
-      caches.match(req).then((hit) => {
+      matchShell(req).then((hit) => {
         const net = fetch(req).then((resp) => {
           if (resp && resp.ok) remember(req,resp.clone());
           return resp;
@@ -117,7 +126,7 @@ self.addEventListener("fetch", (e) => {
   // Кросс-ориджин (карты/шрифты с CDN) — из кэша, иначе сеть; удачный ответ кладём в кэш
   // на будущее (в т.ч. opaque-ответы no-cors — тогда и карта заработает оффлайн повторно).
   e.respondWith(
-    caches.match(req).then((hit) =>
+    matchShell(req).then((hit) =>
       hit || fetch(req).then((resp) => {
         remember(req,resp.clone());
         return resp;

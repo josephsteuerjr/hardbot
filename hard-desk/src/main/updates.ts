@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, statSync, unlinkSync } from "node:fs";
 import { PRODUCT_ID, RELEASE_URL } from "./product";
 import publicKey from "./release-public-key.json";
+declare const __HARD_TRANSITION_PUBLIC_KEY__: string;
 import { matchUpdate, verifyRelease, type SignedRelease } from "./update-policy";
 
 export interface UpdateState { phase: "disabled" | "idle" | "checking" | "downloading" | "ready" | "error"; version?: string; percent?: number; text: string }
@@ -47,7 +48,7 @@ export async function checkUpdates(): Promise<UpdateState> {
     const res = await net.fetch(RELEASE_URL + PRODUCT_ID + "-signed.json", { signal: AbortSignal.timeout(20000) });
     if (res.status === 404) { tell({ phase: "idle", text: "Новых опубликованных версий пока нет" }); return updateState(); }
     if (!res.ok) throw new Error("Release feed unavailable");
-    signed = verifyRelease(await res.json(), publicKey.pem, PRODUCT_ID);
+    signed = verifyRelease(await res.json(), __HARD_TRANSITION_PUBLIC_KEY__ || publicKey.pem, PRODUCT_ID);
     const r = await updater.checkForUpdates();
     if (!r) throw new Error("Update metadata unavailable");
     matchUpdate(r.updateInfo, signed);

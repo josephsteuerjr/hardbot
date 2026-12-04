@@ -10,17 +10,18 @@ import { BrowserWindow, Notification, Tray, app, clipboard, dialog, ipcMain, nat
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, normalize, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { accountLogin, accountStaff, accountRegister, accountManagerLogin, call, callField, deviceName, enroll, enrollField, flushCallQueue, logout, logoutField, setRevokedHandler, uploadField } from "./net";
+import { accountLogin, accountStaff, accountRegister, accountManagerLogin, call, callField, deviceName, enroll, enrollField, fieldIsEnrolled, flushCallQueue, logout, logoutField, setRevokedHandler, uploadField } from "./net";
 import { stopLegacyPult } from "./legacy";
 import { writeXlsx } from "./xlsx";
 import { local, startBackend } from "./local";
 import { runShots } from "./shots";
-import { hasFieldWork, validateFieldWork, readFieldToken, readSettings, readToken, writeSettings } from "./store";
+import { hasFieldWork, validateFieldWork, readSettings, readToken, writeSettings } from "./store";
 import { FIXED_PRODUCT, PRODUCT_ID } from "./product";
 import { migrateData, queueImport } from "./migration";
 import { checkUpdates, installUpdate, startUpdates, updateState } from "./updates";
 import { trustedUiUrl } from "./transport";
 import { grantFile, selectedLocalFile, uploadFile, openFile } from "./file-capabilities";
+import { resumeTransition } from "./transition";
 
 // Select the data home, then acquire the lock before copying encryption keys.
 let fixedInstance = true;
@@ -131,7 +132,10 @@ if (!(FIXED_PRODUCT ? fixedInstance : app.requestSingleInstanceLock())) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => { if (!argv.includes("--tray")) show(); });
-  app.whenReady().then(start);
+  app.whenReady().then(async () => {
+    await resumeTransition().catch(() => log("Не удалось подтвердить перенесённый вход. Прежний вход и очередь сохранены."));
+    start();
+  });
 }
 
 function paper(): string {
@@ -148,7 +152,7 @@ function start() {
   log(`старт ${PRODUCT} ${app.getVersion()} · Electron ${process.versions.electron}`);
   protocol.handle("hard", serveStatic);
   setRevokedHandler(() => {
-    log("сервер ответил: компьютер отозван — токен и кэш стёрты");
+    log("Получен отзыв входа. Рабочий экран закрыт.");
     win?.webContents.send("hard:revoked");
   });
   wireIpc();
@@ -348,13 +352,14 @@ function wireIpc() {
     else if (action === "close") w.close();
   });
   handle("hard:state", () => {
-    const s = readSettings();
     const field = MODE === "field";
+    const enrolled = field ? fieldIsEnrolled() : false;
+    const s = readSettings();
     return { mode: MODE, product: FIXED_PRODUCT?.name ?? productOf(MODE), productId: PRODUCT_ID, fixedProduct: !!FIXED_PRODUCT, kit: inAnalystKit(),
              version: app.getVersion(),
              server: (field ? s.fieldServer : s.server) || "",
              device: (field ? s.fieldDevice : s.device) || null,
-             enrolled: field ? !!readFieldToken() && !!s.fieldServer : !!readToken() && !!s.server,
+             enrolled: field ? enrolled : !!readToken() && !!s.server,
              theme: s.theme || "system", deviceName: deviceName(),
              maximized: !!win?.isMaximized() };
   });

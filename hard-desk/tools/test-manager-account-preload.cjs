@@ -25,12 +25,16 @@ window.hard.api = async (method, path, query, body) => {
   }
   if (path === '/api/manager/app_links') return { ok: true, status: 200, data: { me: null, links: [] } };
   if(path==='/api/manager/entered')return {ok:true,status:200,data:{entered:[
-    {username:'synthetic-staff',employee:'Сотрудник команды',office:'Стенд',can_approve:true,devices:[
+    {username:'synthetic-staff',employee:'Сотрудник команды',office:'Стенд',status:'active',can_approve:true,can_reset_password:true,devices:[
       {id:91,kind:'desktop',label:'Рабочий ПК',status:window.__account.pcApproved?'active':'pending'},
       {id:94,kind:'phone',label:'Телефон без GPS',gps_present:false,status:window.__account.phoneApproved?'active':'pending'}]},
     {username:'foreign',employee:'Чужая команда',can_approve:false,devices:[{id:92,kind:'desktop',status:'pending'}]},
     {username:'synthetic',employee:'Сам руководитель',can_approve:false,devices:[{id:93,kind:'desktop',status:'pending'}]}
   ]}};
+  if(path==='/api/manager/account_reset') {
+    window.__account.requests.push({path,method,body});
+    return {ok:true,status:200,data:{ok:true,password_review_pending:false}};
+  }
   if(path==='/api/manager/account_approve'){
     window.__account.requests.push({path,method,body});
     if(body.device_id===91 && body.observed_pc===true)window.__account.pcApproved=true;

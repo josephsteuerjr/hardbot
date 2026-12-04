@@ -13,7 +13,7 @@ async function run(mode,cached=true,path='/'){
  const handlers={},hit={cached:true},result={delays:[],writes:0,fetches:0};
  const ctx={URL,AbortController,Promise,
   self:{location:{origin:'https://example.test'},addEventListener:(k,f)=>handlers[k]=f},
-  caches:{match:async()=>cached?hit:undefined,open:async()=>({put:async()=>result.writes++})},
+  caches:{open:async()=>({match:async key=>{assert.equal(key,'/');return cached?hit:undefined;},put:async()=>result.writes++})},
   setTimeout:(fn,ms)=>{result.delays.push(ms);return setTimeout(fn,0)},clearTimeout,
   fetch:async(req,opts)=>{result.fetches++;assert.equal(opts.cache,'no-store');
    if(mode==='hang')return new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(Error('timeout'))));
@@ -29,6 +29,7 @@ async function run(mode,cached=true,path='/'){
  const hung=await run('hang');assert.equal(hung.response.cached,true);assert.ok(hung.delays[0]<=5000);assert.equal(hung.writes,0);
  for(const mode of ['failure','server-error'])assert.equal((await run(mode)).response.cached,true);
  const fresh=await run('success');assert.equal(fresh.response.fresh,true);assert.equal(fresh.writes,1);
+ for(const path of ['/mobile','/mobile/'])assert.equal((await run('failure',true,path)).response.cached,true);
  assert.equal((await run('failure',false)).rejected,true);
  for(const path of ['/api/bootstrap','/admin/accounts.json','/version.json'])assert.equal((await run('success',true,path)).fetches,0);
  console.log(JSON.stringify({ok:true}));

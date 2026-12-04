@@ -60,8 +60,18 @@ app.whenReady().then(async () => {
     await until('![...document.querySelectorAll("[data-device]")].find(x=>x.dataset.device==="94")');
     assert.equal(await js('"gps_exception_minutes" in window.__account.requests.at(-1).body'),false);
     assert.equal(await js('window.__account.requests.some(r=>r.path==="/api/manager/account_phone_request")'),false);
+    await js('document.querySelector("#entered-all").open=true;document.querySelector("[data-team-profile=foreign]").click()');
+    assert.equal(await js('!!document.querySelector("[data-team-reset]")'),false);
+    await js('document.querySelector("[data-team-profile=synthetic-staff]").click();document.querySelector("[data-team-reset]").click()');
+    assert.match(await js('document.querySelector("[data-reset-form]").textContent'),/Новый постоянный пароль/);
+    await js('document.querySelector("[data-new-password]").value="FreshSynthetic123";document.querySelector("[data-repeat-password]").value="FreshSynthetic123";document.querySelector("[data-reset-form] form").requestSubmit()');
+    await until('window.__account.requests.some(r=>r.path==="/api/manager/account_reset")');
+    const reset = await js('window.__account.requests.find(r=>r.path==="/api/manager/account_reset")');
+    assert.equal(reset.body.username,'synthetic-staff');
+    assert.match(reset.body.operation_id,/^manager-reset-/);
+    await until('!document.querySelector("[data-reset-form] form")');
     assert.equal(await js('window.__errors.length'),0,await js('JSON.stringify(window.__errors)'));
-    console.log('Manager Electron UI: login/password -> pending -> observed PC cancel/approve -> own phone approval without GPS PASS');
+    console.log('Manager Electron UI: login, device confirmation, own-team permanent password reset PASS');
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
   finally { if (w && !w.isDestroyed()) w.destroy(); }

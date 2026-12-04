@@ -11,6 +11,7 @@ aiohttp идёт в комплекте с aiogram — новых зависим�
 """
 
 from __future__ import annotations
+import rollback_access
 
 import asyncio
 import secrets
@@ -532,7 +533,8 @@ def _title(key: str, lang: str) -> str:
 def _shell_version() -> int:
     """Номер версии оболочки из sw.js. Дублировать его в коде нельзя: разъедется."""
     try:
-        text = (Path(__file__).parent / "miniapp" / "sw.js").read_text(encoding="utf-8")
+        root = Path(os.environ.get("HARD_ROLLBACK_MOBILE_DIR") or Path(__file__).parent / "miniapp")
+        text = (root / "sw.js").read_text(encoding="utf-8")
         m = re.search(r"hard-shell-v(\d+)", text)
         return int(m.group(1)) if m else 0
     except OSError:
@@ -1015,6 +1017,17 @@ def _priority_index_nonblocking() -> dict:
     return idx
 
 
+def _declared_dual_mobile_staff(employee: str) -> bool:
+    from contextlib import closing
+    import staff_roster
+
+    key = db._name_key(employee)
+    with closing(db.connect()) as connection:
+        profiles = [row for row in staff_roster.rows(connection)
+                    if db._name_key(row["employee"]) == key]
+    return len(profiles) == 1 and {"hard", "soft"} <= set(json.loads(profiles[0]["products"]))
+
+
 async def _bootstrap(request: web.Request) -> web.Response:
     started = time.perf_counter()
     uid = await asyncio.to_thread(_uid, request)
@@ -1085,7 +1098,9 @@ async def _bootstrap(request: web.Request) -> web.Response:
     import staff_roster
     hard_employee=staff_roster.product_employee(emp,'hard')
     soft_employee=staff_roster.product_employee(emp,'soft')
-    soft_exists = db.soft_portfolio_exists(soft_employee)
+    dual_mobile = bool(request.get("desk_employee") and request.headers.get("X-Shell-Version")
+                       and await asyncio.to_thread(_declared_dual_mobile_staff, emp))
+    soft_exists = dual_mobile or db.soft_portfolio_exists(soft_employee)
     soft_mode = request.query.get("mode") == "soft"
     if soft_mode:
         grouped = db.persons_for_soft(soft_employee)
@@ -1142,7 +1157,7 @@ async def _bootstrap(request: web.Request) -> web.Response:
         # если он одновременно выездник (перевод УЗБ на звонки).
         roles = roles or {}
         roles["soft"] = True
-        roles["field"] = bool(db.persons_for_employee(hard_employee))
+        roles["field"] = dual_mobile or bool(db.persons_for_employee(hard_employee))
     if roles and roles.get("manager"):
         # Подпись режима в приложении (v62): «Руководитель», «Безопасник»,
         # «Директор» или «Владелец» — какой ролью человек вошёл.
@@ -2100,6 +2115,10 @@ async def _save(request: web.Request) -> web.Response:
         completed_at = _occurred_on(body)
         cur = db.get_client(rep)
         op_id = (str(body.get("op_id") or "")).strip() or None
+        try:
+            visit_ref = visit_photo_link.reference(body.get("visit_ref"))
+        except ValueError as exc:
+            raise web.HTTPUnprocessableEntity(text=str(exc)) from exc
         # Гео-контроль: точка телефона в момент закрытия vs известная точка должника.
         # 'city' не считаем — центроид города, честная дистанция там бессмысленна.
         vlat = vlon = dist_m = None
@@ -2189,7 +2208,8 @@ async def _save(request: web.Request) -> web.Response:
                                                 on_date=completed_at)
         try:
             is_new = await asyncio.to_thread(db.save_visit_result, rep, uid, row["responsible"], values, payload,
-                              op_id=op_id, lat=vlat, lon=vlon, dist_m=dist_m,
+                              request_hash=db._json_digest(body),
+                              op_id=op_id, visit_ref=visit_ref, lat=vlat, lon=vlon, dist_m=dist_m,
                               geo_far=geo_far, on_date=completed_at,
                               fill_seconds=_fill_seconds(body),
                               saved_at=_saved_at(body),
@@ -2603,7 +2623,8 @@ class _PhotoBodyError(ValueError):
     """Тело не является допустимым фото; до финального пути ничего не опубликовано."""
 
     def __init__(self, reason: str, *, actual_size: int = 0,
-                 too_large: bool = False):
+                 too_large: bool = False, conflict: bool = False):
+        self.conflict = conflict
         super().__init__(reason)
         self.reason = reason
         self.actual_size = actual_size
@@ -2690,7 +2711,7 @@ async def _store_photo(chunks, dest: Path, op: str, ext_hint: str | None):
     size = 0
     head = bytearray()
     # sha256 — в этом же цикле: файл и так проходит побайтово, лишнего прохода
-    # нет. На dup-retry хэш считается от ТЕЛА retry (диск не перечитывается).
+    # нет. При повторе хэш входа сравнивается с сохранённым оригиналом.
     digest = hashlib.sha256()
     try:
         with os.fdopen(fd, "wb") as out:
@@ -2712,6 +2733,13 @@ async def _store_photo(chunks, dest: Path, op: str, ext_hint: str | None):
             raise _PhotoBodyError("unsupported image", actual_size=size)
         ext = _photo_ext(kind, ext_hint)
         stem = op or str(time.time_ns())
+
+        def verify_existing(path):
+            with path.open("rb") as saved:
+                existing = hashlib.file_digest(saved, "sha256").digest()
+            if path.stat().st_size != size or existing != digest.digest():
+                raise _PhotoBodyError("photo operation conflict", conflict=True)
+
         # Retry оболочки v12/v13 должен узнать уже опубликованный op даже если
         # регистр/синоним расширения отличался (.JPG/.jpeg). Тело всё равно
         # полностью прочитано и проверено выше.
@@ -2723,12 +2751,14 @@ async def _store_photo(chunks, dest: Path, op: str, ext_hint: str | None):
                 None,
             )
             if old is not None:
+                verify_existing(old)
                 return _StoredPhoto(old, False, digest.hexdigest(), size)
         path = dest / f"{stem}{ext}"
         try:
             os.link(tmp, path)
             published = True
         except FileExistsError:
+            verify_existing(path)
             published = False
         return _StoredPhoto(path, published, digest.hexdigest(), size)
     finally:
@@ -2759,6 +2789,12 @@ async def _photo(request: web.Request) -> web.Response:
     op = re.sub(r"[^A-Za-z0-9_-]", "", request.query.get("op", ""))[:64]
     geo = _photo_geo_from(request)
     meta = _photo_meta_from(request)
+    try:
+        visit_ref = visit_photo_link.reference(request.headers.get("X-Visit-Reference"))
+        if visit_ref and len(op) < 16:
+            raise ValueError("Фотография требует идентификатор операции")
+    except ValueError as exc:
+        raise web.HTTPUnprocessableEntity(text=str(exc)) from exc
     raw = request.headers.get("X-Photo-Raw", "") == "1"
     if raw:
         if request.content_type.lower() != "application/octet-stream":
@@ -2784,6 +2820,8 @@ async def _photo(request: web.Request) -> web.Response:
     except _PhotoBodyError as e:
         if not raw:
             raise web.HTTPServiceUnavailable(text="legacy photo retry")
+        if e.conflict:
+            raise web.HTTPConflict(text=e.reason)
         if e.too_large:
             raise web.HTTPRequestEntityTooLarge(
                 max_size=PHOTO_MAX_BYTES, actual_size=e.actual_size)
@@ -2814,10 +2852,13 @@ async def _photo(request: web.Request) -> web.Response:
         # Оболочка её и не шлёт, но правило серверное: заголовок мог прийти
         # из чужого клиента или из очереди будущей версии.
         geo = None
-    db.record_photo(rep, f"{rep}/{stored.path.name}", uid, geo=geo,
-                    sha256=stored.sha256, size_bytes=stored.size,
-                    addr=addr, assign_date_at=assign_d.isoformat() if assign_d else None,
-                    **meta)
+    try:
+        db.record_photo(rep, f"{rep}/{stored.path.name}", uid, geo=geo,
+                        sha256=stored.sha256, size_bytes=stored.size, visit_ref=visit_ref,
+                        addr=addr, assign_date_at=assign_d.isoformat() if assign_d else None,
+                        **meta)
+    except ValueError as exc:
+        raise web.HTTPConflict(text=str(exc)) from exc
     return web.json_response(
         {"ok": True, "photos": n, **({"dup": True} if not stored.published else {})})
 
@@ -2903,6 +2944,8 @@ async def _receipt(request: web.Request) -> web.Response:
             request.content.iter_chunked(_PHOTO_CHUNK), receipt_dir() / rep, op,
             request.headers.get("X-Receipt-Ext"))
     except _PhotoBodyError as e:
+        if e.conflict:
+            raise web.HTTPConflict(text=e.reason)
         if e.too_large:
             raise web.HTTPRequestEntityTooLarge(
                 max_size=PHOTO_MAX_BYTES, actual_size=e.actual_size)
@@ -4992,7 +5035,8 @@ def _link_code(raw: str) -> str:
 def _device_me(uid: int, mgr: dict) -> dict:
     owner = uid == ADMIN_ID
     import access_policy
-    return {"me": {"name": mgr.get("name") or "",
+    return {"subject": {"type": "manager", "actor_uid": int(uid)},
+            "me": {"name": mgr.get("name") or "",
                    "role": "full" if owner else db.manager_role(mgr.get("role")),
                    "direction": mgr.get("direction") or "",
                    "office_cities": mgr.get("office_cities") or [],
@@ -5453,7 +5497,17 @@ async def _agent_device_logout(request: web.Request) -> web.Response:
 # и подтверждение владельцем (админ-ручки). До подтверждения токен работает
 # лишь на /api/bootstrap → pending (см. _uid).
 
+def _login_channel(request):
+    try:
+        channel, peer = rollback_access.channel(request)
+    except ValueError:
+        raise _json_error(web.HTTPServiceUnavailable, 'login_ingress')
+    request['login_ingress_peer'] = peer
+    return channel
+
+
 async def _account_register(request: web.Request) -> web.Response:
+    channel = _login_channel(request)
     _admin_too_many_fails(request)
     try:
         body = await request.json()
@@ -5467,7 +5521,7 @@ async def _account_register(request: web.Request) -> web.Response:
                                      str(body.get("password") or ""), self_service=True,
                                      registration_gps=body.get("gps"),
                                      registration_ip=_admin_peer(request),
-                                     registration_pc=body.get('pc_proof'),
+                                     registration_channel=channel, registration_pc=body.get('pc_proof'),
                                      registration_device=body.get('device') if body.get('audience')=='mobile' else None)
     if not result.get("ok"):
         _admin_auth_failed(request, scope="account")
@@ -5587,6 +5641,7 @@ async def _admin_staff_roster(request):
 
 
 async def _account_login(request: web.Request) -> web.Response:
+    channel = _login_channel(request)
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
@@ -5602,7 +5657,7 @@ async def _account_login(request: web.Request) -> web.Response:
                                      str(body.get("username") or ""),
                                      str(body.get("password") or ""),
                                      device=device,
-                                     entrance=str(body.get("entrance") or "public"),
+                                     entrance=channel,
                                      ip=_admin_peer(request), expected_uid=expected_uid,
                                      audience=str(body.get("audience") or ""),
                                      pc_proof=body.get('pc_proof'),
@@ -5638,7 +5693,7 @@ async def _account_password(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-def _account_device_of_request(request: web.Request) -> tuple[int, int, str] | None:
+def _account_device_of_request(request: web.Request, *, allowing_exit=False) -> tuple[int, int, str] | None:
     """(id строки токена, account_id, таблица токена) по токену запроса — для
     своих ручек. Оба класса: сотрудник (X-App-Token → agent_devices) и
     руководитель/аналитик (X-Pult-Token → manager_devices). Таблицу возвращаем
@@ -5650,15 +5705,19 @@ def _account_device_of_request(request: web.Request) -> tuple[int, int, str] | N
         state, dev = db.agent_device_check(tok, request.remote)
         if state == "ok" and dev and dev["account_id"]:
             linked = _accounts.account_of_token("agent_devices", int(dev["id"]))
-            if linked:
+            status, _ = _accounts.device_gate_by_token("agent_devices", int(dev["id"]))
+            if linked and (status=="ok" or allowing_exit and status in ("pending","password")):
                 return int(dev["id"]), linked[0], "agent_devices"
+        return None
     ptok = (request.headers.get("X-Pult-Token") or "").strip()
     if ptok:
         state, dev = db.manager_device_check(ptok, _admin_peer(request))
         if state == "ok" and dev and dev["account_id"]:
             linked = _accounts.account_of_token("manager_devices", int(dev["id"]))
-            if linked:
+            status, _ = _accounts.device_gate_by_token("manager_devices", int(dev["id"]))
+            if linked and (status=="ok" or allowing_exit and status in ("pending","password")):
                 return int(dev["id"]), linked[0], "manager_devices"
+        return None
     return None
 
 
@@ -5685,7 +5744,7 @@ async def _account_gps_request(request):
 
 
 async def _account_logout(request: web.Request) -> web.Response:
-    found = _account_device_of_request(request)
+    found = _account_device_of_request(request,allowing_exit=True)
     if not found:
         raise web.HTTPUnauthorized(text="auth")
     # Гасим токен в ЕГО таблице: id строк agent_devices/manager_devices
@@ -5703,22 +5762,31 @@ async def _manager_entered(request: web.Request) -> web.Response:
     Координаты входа НЕ отправляем: руководителю достаточно факта «ввели с
     телефона», GPS-точка — персональные данные (администраторам остаётся)."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
-    rows = await asyncio.to_thread(accounts.entered_list, include_empty=True)
-    team_set = set(team)
-    own = db.get_binding(uid)
-    if own:
-        team_set.add(own)
-    team_keys = {db._name_key(name) for name in team_set}
-    rows = [r for r in rows if db._name_key(r["employee"]) in team_keys]
-    reviewable = await asyncio.to_thread(accounts.manager_reviewable, uid, is_owner=(uid == ADMIN_ID))
-    for r in rows:
-        r["can_approve"] = r["username"] in reviewable and not r['password_review_pending']
-        r["can_reset_password"] = r["username"] in reviewable and not r['password_review_pending']
-        r['can_request_phone'] = False
-        if r.get("phone"):
-            r["phone"] = {k: v for k, v in r["phone"].items() if k != "gps"}
-    return web.json_response({"ok": True, "entered": rows,
-                              "generated_at": datetime.now().isoformat(timespec="seconds")})
+    import team_entry
+    result = await asyncio.to_thread(team_entry.snapshot, uid, mgr, team,
+                                    is_owner=(uid == ADMIN_ID), shell_version=_shell_version())
+    result['scope_version']=_device_me(uid,mgr)['scope_version']
+    return web.json_response(result, headers={'Cache-Control':'no-store'})
+
+
+async def _manager_entry_profile(request: web.Request) -> web.Response:
+    uid,mgr,team=await asyncio.to_thread(_manager_gate,request)
+    import team_entry
+    result=await asyncio.to_thread(team_entry.profile,uid,mgr,team,str(request.query.get('employee') or ''),
+                                 is_owner=(uid==ADMIN_ID),shell_version=_shell_version())
+    if result is None:raise _json_error(web.HTTPNotFound,'Сотрудник не входит в текущую команду.')
+    return web.json_response({'ok':True,'employee':result},headers={'Cache-Control':'no-store'})
+
+
+async def _manager_entry_revoke(request: web.Request) -> web.Response:
+    uid,_mgr,_team=await asyncio.to_thread(_manager_gate,request)
+    body=await _json_object(request)
+    import team_entry
+    try:
+        result=await asyncio.to_thread(team_entry.revoke,uid,body,is_owner=(uid==ADMIN_ID),ip=_admin_peer(request))
+    except PermissionError as exc:raise _json_error(web.HTTPForbidden,str(exc))
+    except ValueError as exc:raise _json_error(web.HTTPBadRequest,str(exc))
+    return web.json_response(result,headers={'Cache-Control':'no-store'})
 
 
 async def _manager_phone_request(request: web.Request) -> web.Response:
@@ -6081,9 +6149,10 @@ def _admin(request: web.Request) -> None:
         if state=='ok' and linked and linked['account_id']:
             gate,_employee=accounts.device_gate_by_token('manager_devices',int(linked['id']))
             with db.connect() as conn:
-                grant=conn.execute('SELECT g.principal,a.role,a.telegram_id FROM account_admin_grants g '
+                grant=conn.execute('SELECT g.principal,g.granted_by,a.role,a.telegram_id FROM account_admin_grants g '
                     'JOIN accounts a ON a.id=g.account_id WHERE g.account_id=?',(linked['account_id'],)).fetchone()
-            if gate=='ok' and grant and (grant['role']=='analyst' or (grant['role']=='full' and grant['telegram_id']==ADMIN_ID)):
+            root_manager=bool(grant and grant['granted_by']=='ssh-root' and grant['role'] in {'manager','full'})
+            if gate=='ok' and grant and (root_manager or grant['role']=='analyst' or (grant['role']=='full' and grant['telegram_id']==ADMIN_ID)):
                 request['admin_device']={**dict(linked),'role':'operator','account_approver':grant['principal'],'account_session':True}
                 _admin_auth_ok(request)
                 return
@@ -6131,6 +6200,8 @@ _ADMIN_FAIL_LIMIT = 20       # неудач за окно с одного адр
 
 
 def _admin_peer(request: web.Request) -> str:
+    if request.get('login_ingress_peer'):
+        return request['login_ingress_peer']
     from trusted_proxy import peer
     return peer(request.remote or "?", request.headers.get("X-Forwarded-For") or "",
                 (db.get_setting("trusted_proxies") or "").split(","))
@@ -6949,6 +7020,7 @@ async def _admin_enrichment_ledger(request: web.Request) -> web.Response:
         return web.json_response({
             "data_exchange_contract": DATA_EXCHANGE_CONTRACT,
             "ledger": ledger,
+            **({"receipt": db.enrichment_receipt(request.query["receipt_digest"])} if request.query.get("receipt_digest") else {}),
             **({"books": db.enrichment_book_ledger(employees or None)} if request.query.get("books") == "1" else {}),
             "count": sum(len(v) for v in ledger.values()),
         })
@@ -7814,10 +7886,9 @@ async def _account_client_policy(request,handler):
         await _observe_client_version(request)
     strict=await asyncio.to_thread(account_policy.strict) if protected else False
     if protected and strict:
-        try:
-            version=tuple(int(x) for x in request.headers.get('X-Client-Version','').split('.'))
-        except ValueError: version=()
-        if len(version)!=3 or version<(3,2,0):
+        import client_versions
+        version=client_versions.protocol_version(request.headers.get('X-Client-Version',''))
+        if version is None or version<(3,2,0):
             # Retired installed queues can discard an item on any 4xx. Reject
             # their writes before auth/body handling with a transient status,
             # preserving the unposted evidence until the client is upgraded.
@@ -7835,24 +7906,45 @@ async def _account_client_policy(request,handler):
     return await handler(request)
 
 
+import visit_photo_link
+
 def build_app(bot=None) -> web.Application:
+    if any(os.getenv(name) for name in ("HARD_REGISTRY_DATABASE_URL_FILE", "HARD_CRM_DATABASE_URL", "HARD_CRM_DATABASE_URL_FILE")):
+        raise RuntimeError("The SQLite cutover must not connect to PostgreSQL")
+    if not rollback_access.TRUSTED_PROXIES or not rollback_access.INTERNAL_NETWORKS or not account_policy.strict():
+        raise RuntimeError('The rollback access policy requires verified login proxies, internal networks and account-only mode')
     account_policy.activate()  # invalid UTC fails; persisted cutover survives restart
+    from contextlib import closing
+    with closing(db.connect()) as conn, conn:
+        visit_photo_link.init_schema(conn)
     app = web.Application(client_max_size=CLIENT_MAX_SIZE,
                           middlewares=[_drain, _cors, _account_client_policy, _compress])
     app.on_response_prepare.append(_security_headers)
     app["bot"] = bot
     app["notification_limit"] = asyncio.Semaphore(4)
+    from crm_identity import install as _install_crm_identity
+    from courier_crm import install as _install_courier_crm
+    import sys as _crm_sys
+    _install_crm_identity(app, _crm_sys.modules[__name__])
+    async def _courier_cutover_closed(*args, **kwargs):
+        return 503, {"error": "legacy_cutover"}
+    _install_courier_crm(app, _crm_sys.modules[__name__], transport=_courier_cutover_closed)
     import notification_outbox
     app.cleanup_ctx.append(notification_outbox.lifecycle)
     import audit_spool
     app.cleanup_ctx.append(audit_spool.lifecycle)
-    app.router.add_get("/", _index)
+    import transition_mobile
+    mobile_cutover = transition_mobile.install(app)
+    if not mobile_cutover:
+        app.router.add_get("/", _index)
     # Короткая ссылка входа. Путь из одной буквы — чтобы адрес целиком помещался
     # на экране телефона и читался вслух: «слэш и — и двенадцать знаков».
     app.router.add_get("/i/{code}", _app_login)
     app.router.add_get("/version.json", _version)
-    app.router.add_get("/sw.js", _sw)
-    app.router.add_get("/manifest.webmanifest", _manifest)
+    if not mobile_cutover:
+        app.router.add_get("/sw.js", _sw)
+    if not mobile_cutover:
+        app.router.add_get("/manifest.webmanifest", _manifest)
     # iOS при «На экран Домой» ищет apple-touch-icon; без него ярлык получает
     # скриншот страницы вместо иконки «Хард».
     app.router.add_get("/apple-touch-icon.png", _apple_touch_icon)
@@ -7973,8 +8065,12 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get('/admin/staff_roster.json',_admin_staff_roster)
     app.router.add_post('/admin/staff_roster.json',_admin_staff_roster)
     app.router.add_post("/api/account/login", _account_login)
+    import transition_profile
+    app.router.add_get("/api/desktop/install-profile", transition_profile.handler, allow_head=False)
     app.router.add_post("/api/manager/account_approve", _manager_account_approve)
     app.router.add_post("/api/manager/account_reset", _manager_account_reset)
+    app.router.add_get("/api/manager/entry_profile", _manager_entry_profile)
+    app.router.add_post("/api/manager/entry_revoke", _manager_entry_revoke)
     app.router.add_post("/api/manager/account_phone_request", _manager_phone_request)
     app.router.add_post("/api/account/password", _account_password)
     app.router.add_get("/api/account/sessions", _account_sessions)

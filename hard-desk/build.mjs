@@ -19,7 +19,12 @@ if (existsSync(out)) {
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "ui"), { recursive: true });
 
-const node = { bundle: true, platform: "node", format: "cjs", target: "node22", external: ["electron", "electron-updater", "original-fs"], logLevel: "warning", define: { __HARD_PRODUCT__: JSON.stringify(product) } };
+const transitionOrigin = process.env.HARD_TRANSITION_QA_ORIGIN || "";
+if (transitionOrigin && !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}$/.test(transitionOrigin)) throw new Error("Unsafe transition QA origin");
+const transitionTestKey = transitionOrigin ? process.env.HARD_TRANSITION_QA_PUBLIC_KEY : "";
+if (transitionOrigin && !transitionTestKey) throw new Error("QA update public key is missing");
+const define = { __HARD_PRODUCT__: JSON.stringify(product), __HARD_TRANSITION_ORIGIN__: JSON.stringify(transitionOrigin), __HARD_TRANSITION_PUBLIC_KEY__: JSON.stringify(transitionTestKey) };
+const node = { bundle: true, platform: "node", format: "cjs", target: "node22", external: ["electron", "electron-updater", "original-fs"], logLevel: "warning", define };
 await build({ ...node, entryPoints: [join(here, "src", "main", "launcher.ts")], outfile: join(out, "main.js") });
 await build({ ...node, entryPoints: [join(here, "src", "setup", "entry.ts")], outfile: join(out, "setup-main.js") });
 await build({ ...node, entryPoints: [join(here, "src", "setup", "preload.ts")], outfile: join(out, "setup-preload.js") });
@@ -42,6 +47,7 @@ await build({
   target: ["chrome130"],
   outfile: join(out, "ui", "app.js"),
   logLevel: "warning",
+  define,
 });
 await build({
   entryPoints: [join(here, "ui", "styles", "index.css")],

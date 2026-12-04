@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import secrets
+import math
 import sqlite3
 import time
 from contextlib import nullcontext
@@ -757,7 +758,8 @@ def _clearing_would_destroy_last_copy(row, file_visit_date, delivered: bool) -> 
     if not written or written != str(row["visit_comment"] or "").strip():
         return False
     visit = _as_date(snapshot.get("visit_date"))
-    return visit is not None and _as_date(file_visit_date) != visit
+    return visit is not None and (visit.strftime("%Y-%m") == workday.today().strftime("%Y-%m")
+                                  or _as_date(file_visit_date) != visit)
 
 
 def _backfill_bot_visit_snapshots(conn: sqlite3.Connection) -> int:
@@ -931,7 +933,8 @@ def init_db() -> None:
                           ("received_at", "TEXT"), ("fill_seconds", "INTEGER"),
                           ("saved_at", "TEXT"), ("session_id", "TEXT"),
                           ("evidence_level", "TEXT"), ("evidence", "TEXT"),
-                          ("employee", "TEXT")):
+                          ("employee", "TEXT"), ("request_hash", "TEXT"),
+                          ("values_json", "TEXT"), ("contracts_json", "TEXT")):
             if col not in vcols:
                 conn.execute(f"ALTER TABLE visits ADD COLUMN {col} {decl}")
         # employee — КТО выезжал (ФИО, от чьего имени закрыт визит). Без неё выезд
@@ -1165,6 +1168,12 @@ def init_db() -> None:
               file_path TEXT NOT NULL, value TEXT NOT NULL, visit_date TEXT,
               responsible TEXT, delivered_at TEXT NOT NULL, receipt_digest TEXT,
               PRIMARY KEY (contract_id, field_key, file_path)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS enrichment_receipts (
+              receipt_digest TEXT PRIMARY KEY, request_hash TEXT NOT NULL,
+              recorded INTEGER NOT NULL, recorded_at TEXT NOT NULL
             )
         """)
         # Мигрируем только доказанную последнюю доставку в конкретную книгу.
@@ -3872,7 +3881,7 @@ def record_photo(contract_id: str, file: str, telegram_id: int, *,
                  addr: tuple | None = None,
                  assign_date_at: str | None = None,
                  meta_origin: str = "upload",
-                 created_at: str | None = None) -> None:
+                 created_at: str | None = None, visit_ref: str | None = None) -> None:
     """Индексная строка снимка. Пишется для КАЖДОГО фото (гео может не быть).
 
     ON CONFLICT DO NOTHING: файл неизменяем (атомарная публикация), поэтому
@@ -3894,7 +3903,7 @@ def record_photo(contract_id: str, file: str, telegram_id: int, *,
     e = exif or {}
     now = created_at or datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
     with connect() as conn:
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO photo_geo (contract_id, file, telegram_id, lat, lon, "
             "acc_m, captured_at, created_at, sha256, size_bytes, source, "
             "shot_at_client, exif_dt, exif_tz, exif_dt_norm, exif_lat, "
@@ -3930,6 +3939,8 @@ def record_photo(contract_id: str, file: str, telegram_id: int, *,
              e.get("gps_at"), e.get("make"), e.get("model"), e.get("software"),
              meta_state, shell_version, meta_origin, shrunk, a_lat, a_lon,
              a_tol, assign_date_at))
+        if visit_ref:
+            _visit_photo_link.photo(conn, file, contract_id, telegram_id, visit_ref, new=cursor.rowcount == 1)
         conn.commit()
 
 
@@ -4006,12 +4017,16 @@ def receipts_for(contract_ids: list[str]) -> dict[str, list[dict]]:
     return out
 
 
-def reported_payments_for(contract_ids: list[str] | None = None) -> dict[str, list[dict]]:
-    """Записанные сотрудником оплаты: конкретный КД, отдельно от чеков и реестра."""
+def reported_payments_for(contract_ids: list[str] | None = None, *, include_receipts=False) -> dict[str, list[dict]]:
+    """Оплаты конкретного КД; экспорт включает также чеки из приложения.
+
+    Это свидетельства сотрудников, а не независимое банковское подтверждение.
+    Обычный экран по-прежнему получает чеки отдельно от ручных записей.
+    """
     out = {}
     chunks = [None] if contract_ids is None else [contract_ids[i:i+400] for i in range(0,len(contract_ids),400)]
     for ids in chunks:
-        where = "source='manual'"
+        where = "source IN ('manual','app')" if include_receipts else "source='manual'"
         args = []
         if ids is not None:
             where += " AND contract_id IN (" + ','.join('?' for _ in ids) + ")"
@@ -4021,6 +4036,13 @@ def reported_payments_for(contract_ids: list[str] | None = None) -> dict[str, li
                                 " ORDER BY created_at, id", args).fetchall()
         for row in rows:
             item = dict(row)
+            # Legacy attachments may have no entered amount/date. They remain
+            # visible as receipts, but cannot populate typed payment columns.
+            if item.get('source') == 'app' and (
+                    _as_date(item.get('paid_at')) is None
+                    or not isinstance(item.get('amount'), (int, float))
+                    or not math.isfinite(item['amount']) or item['amount'] <= 0):
+                continue
             item["event_day"] = _payment_event_day(item)
             item["text"] = reported_payment_text(item)
             out.setdefault(row["contract_id"], []).append(item)
@@ -5036,10 +5058,10 @@ def _manual_payment_echoes(conn) -> set[tuple]:
     """A copied employee payment is not independent registry confirmation.
 
     Existing independent observations remain in registry_payments. A matching
-    manual echo in latest-payment columns cannot create/replace an observation.
+    employee echo in latest-payment columns cannot create/replace an observation.
     """
     return {(r["contract_id"],r["paid_at"],registry_payment_amount(r["amount"]),r["currency"] or "")
-            for r in conn.execute("SELECT contract_id,paid_at,amount,currency FROM payment_evidence WHERE source='manual'")}
+            for r in conn.execute("SELECT contract_id,paid_at,amount,currency FROM payment_evidence WHERE source IN ('manual','app')")}
 
 
 def calls_for_contracts(contract_ids, until: str) -> list:
@@ -5919,10 +5941,19 @@ def log_visit(contract_id: str, agent_id: int, payload: str,
         return cur.rowcount > 0
 
 
+import visit_photo_link as _visit_photo_link
+
 def save_visit_result(contract_id: str, agent_id: int, employee: str | None,
                       values: dict, payload: str, **journal) -> bool:
     """One transaction for ownership, idempotence, current fields and provenance."""
+    visit_ref = journal.pop("visit_ref", None)
     notification = journal.pop("notification", None)
+    request_hash = journal.pop("request_hash", None) or _json_digest({
+        "contract_id": contract_id, "agent_id": agent_id, "employee": employee,
+        "values": values, "payload": payload,
+        "journal": {k: v for k, v in journal.items()
+                    if k not in {"dist_m", "geo_far", "evidence", "evidence_level"}},
+    })
     day = journal.get("on_date") or workday.today().isoformat()
     event_at = journal.get("saved_at") or datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
     op_id = journal.get("op_id")
@@ -5931,15 +5962,28 @@ def save_visit_result(contract_id: str, agent_id: int, employee: str | None,
         rep = conn.execute("SELECT * FROM clients WHERE contract_id=?", (contract_id,)).fetchone()
         if not rep or (rep["responsible"] or "") != (employee or ""):
             raise ValueError("Закрепление изменилось. Обновите портфель")
-        prior = conn.execute("SELECT contract_id,agent_id FROM visits WHERE op_id=?", (op_id,)).fetchone() if op_id else None
+        prior = conn.execute("SELECT contract_id,agent_id,request_hash FROM visits WHERE op_id=?", (op_id,)).fetchone() if op_id else None
         if prior:
             if prior["contract_id"] != contract_id or prior["agent_id"] != agent_id:
                 raise ValueError("op_id принадлежит другому выезду")
+            if not prior["request_hash"]:
+                raise ValueError("Выезд уже сохранён, но полный состав старой операции неизвестен. Сверьте сохранённый результат")
+            if prior["request_hash"] != request_hash:
+                raise ValueError("Идентификатор уже использован для другого результата выезда")
+            if visit_ref:
+                _visit_photo_link.visit(conn, contract_id, agent_id, visit_ref, op_id, new=False)
             return False
         candidates = conn.execute("SELECT * FROM clients WHERE client IS ? AND IFNULL(responsible,'')=IFNULL(?, '')",
                                   (rep["client"], rep["responsible"])).fetchall()
         contracts = [r for r in candidates if person_key(r) == person_key(rep)]
         is_new = log_visit(contract_id, agent_id, payload, employee=employee, _conn=conn, **journal)
+        if is_new:
+            conn.execute("UPDATE visits SET request_hash=?, values_json=?, contracts_json=? "
+                         "WHERE id=last_insert_rowid()",
+                         (request_hash, _canonical_json(values),
+                          _canonical_json([r["contract_id"] for r in contracts])))
+        if visit_ref:
+            _visit_photo_link.visit(conn, contract_id, agent_id, visit_ref, op_id, new=is_new)
         newer = any((r["bot_visit_event_at"] or (r["bot_visit_at"] + "T00:00:00" if r["bot_visit_at"] else "")) > event_at
                     or (r["bot_visit_at"] or "") > day for r in contracts)
         if is_new and not newer:
@@ -6001,8 +6045,13 @@ def save_call_result(contract_id: str, agent_id: int, employee: str,
         if prior:
             if prior["contract_id"] != contract_id or prior["agent_id"] != agent_id:
                 raise ValueError("op_id принадлежит другому звонку")
-            if expected_revision is not None and prior["values_json"] != encoded:
-                raise ValueError("Идентификатор уже использован для другого результата")
+            if prior["values_json"]:
+                # Idempotency also protects older clients without card_revision.
+                # Exclude values derived anew by the server on a later retry.
+                derived = {"forecast", "overall_result", "soft_comm_date"}
+                original = json.loads(prior["values_json"])
+                if {k: v for k, v in original.items() if k not in derived} != {k: v for k, v in values.items() if k not in derived}:
+                    raise ValueError("Идентификатор уже использован для другого результата")
             return {"dedup": True, "applied": False}
         if expected_revision is not None:
             import office_work
@@ -6011,7 +6060,7 @@ def save_call_result(contract_id: str, agent_id: int, employee: str,
                 raise ValueError("Карточка изменилась. Обновите её и сверьте ввод перед повтором")
         last = conn.execute("SELECT * FROM calls WHERE contract_id=? AND created_at=? "
                             "ORDER BY id DESC LIMIT 1", (contract_id, on_date)).fetchone()
-        if last and last["employee"] == employee and last["values_json"] == encoded:
+        if not op_id and last and last["employee"] == employee and last["values_json"] == encoded:
             previous_ms = evidence.to_ms(last["saved_at"] or last["received_at"])
             current_ms = evidence.to_ms(event_at)
             if previous_ms is not None and current_ms is not None and 0 <= current_ms - previous_ms <= 4000:
@@ -7432,7 +7481,7 @@ def registry_rows(
         raise ValueError("начало окна выгрузки позже окончания")
     with connect() as conn:
         rows = conn.execute("SELECT * FROM clients ORDER BY client").fetchall()
-    payments = reported_payments_for()
+    payments = reported_payments_for(include_receipts=True)
     result = []
     for row in rows:
         if (
@@ -7495,7 +7544,7 @@ def enrichment_rows() -> list[dict]:
         # Окно определяется фактом из журнала, включая legacy-снимки.
         call_days = {r[0]: r[1] for r in conn.execute(
             "SELECT contract_id, MAX(created_at) FROM calls GROUP BY contract_id")}
-    payments = reported_payments_for()
+    payments = reported_payments_for(include_receipts=True)
     result = []
     for raw in rows:
         row = {f.key: raw[f.key] for f in FIELDS}
@@ -7558,9 +7607,13 @@ def enrichment_rows() -> list[dict]:
         if reported:
             row["_payment_day"] = max(p["event_day"] for p in reported)
             row["soft_comment"] = append_reported_payments(row.get("soft_comment"), reported)
-            latest = max(reported,key=lambda p:(p["paid_at"],p["created_at"],p["id"]))
-            row["_reported_payment_sum"] = latest["amount"]
-            row["_reported_payment_date"] = latest["paid_at"]
+            typed = [p for p in reported if _as_date(p.get("paid_at")) is not None
+                     and isinstance(p.get("amount"), (int, float))
+                     and math.isfinite(p["amount"]) and p["amount"] > 0]
+            if typed:
+                latest = max(typed, key=lambda p: (_as_date(p["paid_at"]), p["created_at"] or "", p["id"]))
+                row["_reported_payment_sum"] = latest["amount"]
+                row["_reported_payment_date"] = latest["paid_at"]
         if payment_owns_status(raw):
             status = payment_status_snapshot(raw)
             row["soft_call_status"] = status["status"]
@@ -7586,7 +7639,7 @@ def enrichment_ledger(employees: list[str] | None = None) -> dict[str, dict]:
     with connect() as conn:
         rows = conn.execute(
             "SELECT contract_id, field_key, value, visit_date, responsible, "
-            "delivered_at FROM enrichment_ledger ORDER BY contract_id, field_key"
+            "delivered_at, receipt_digest FROM enrichment_ledger ORDER BY contract_id, field_key"
         ).fetchall()
     out: dict[str, dict] = {}
     for r in rows:
@@ -7597,6 +7650,7 @@ def enrichment_ledger(employees: list[str] | None = None) -> dict[str, dict]:
             "visit_date": r["visit_date"] or "",
             "at": r["delivered_at"],
             "responsible": r["responsible"] or "",
+            "receipt_digest": r["receipt_digest"] or "",
         }
     return out
 
@@ -7612,8 +7666,17 @@ def enrichment_book_ledger(employees: list[str] | None = None) -> dict:
         path = str(r["file_path"]).replace("\\", "/").casefold()
         out.setdefault(path, {}).setdefault(r["contract_id"], {})[r["field_key"]] = {
             "value": r["value"], "visit_date": r["visit_date"] or "",
-            "at": r["delivered_at"], "responsible": r["responsible"] or ""}
+            "at": r["delivered_at"], "responsible": r["responsible"] or "",
+            "receipt_digest": r["receipt_digest"] or ""}
     return out
+
+
+def enrichment_receipt(receipt_digest: str) -> dict | None:
+    """Immutable acknowledgement, independent of later deliveries to the same cells."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM enrichment_receipts WHERE receipt_digest=?",
+                           (str(receipt_digest),)).fetchone()
+    return dict(row) if row else None
 
 
 def record_enrichment_deliveries(entries: list, receipt_digest: str = "") -> int:
@@ -7622,7 +7685,9 @@ def record_enrichment_deliveries(entries: list, receipt_digest: str = "") -> int
     реестра не осталась записанной."""
     if not isinstance(entries, list):
         raise ValueError("entries должен быть списком")
-    digest = str(receipt_digest or "").strip()[:128]
+    digest = str(receipt_digest or "").strip()
+    if len(digest) > 128:
+        raise ValueError("Идентификатор квитанции слишком длинный")
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     prepared: list[tuple] = []
     for i, e in enumerate(entries):
@@ -7647,9 +7712,18 @@ def record_enrichment_deliveries(entries: list, receipt_digest: str = "") -> int
             str(e.get("file") or e.get("file_path") or "")[:1000],
             now, digest,
         ))
-    if not prepared:
-        return 0
+    request_hash = _json_digest(sorted([(*r[:5], str(r[5]).replace("\\", "/").casefold())
+                                       for r in prepared]))
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if digest:
+            previous = conn.execute("SELECT * FROM enrichment_receipts WHERE receipt_digest=?", (digest,)).fetchone()
+            if previous:
+                if previous["request_hash"] != request_hash:
+                    raise ValueError("Квитанция уже использована для другого состава доставки")
+                return previous["recorded"]
+        if not prepared:
+            return 0
         conn.executemany(
             "INSERT INTO enrichment_ledger (contract_id, field_key, value, "
             "visit_date, responsible, file_path, delivered_at, receipt_digest) "
@@ -7670,6 +7744,9 @@ def record_enrichment_deliveries(entries: list, receipt_digest: str = "") -> int
             "delivered_at=excluded.delivered_at, receipt_digest=excluded.receipt_digest",
             [(*r[:5], str(r[5]).replace("\\", "/").casefold(), *r[6:]) for r in prepared if r[5]],
         )
+        if digest:
+            conn.execute("INSERT INTO enrichment_receipts VALUES (?,?,?,?)",
+                         (digest, request_hash, len(prepared), now))
         conn.commit()
     return len(prepared)
 
@@ -9106,7 +9183,7 @@ def import_grid(
         # address/phone нужны person_key: без даты рождения человек различается
         # именно по ним, иначе однофамильцы склеятся (см. person_key).
         existing = {r["contract_id"]: r for r in conn.execute(
-            "SELECT contract_id, client, birth_date, responsible, responsible_soft, address, phone, "
+            "SELECT contract_id, partner, client, birth_date, responsible, responsible_soft, address, phone, "
             "visit_comment, historical_visit_comment, "
             "unassigned_from, unassigned_reason, recall_prev_reason, "
             "recall_date, recall_reason, recall_transfer, recall_withdrawn, "
@@ -9117,10 +9194,29 @@ def import_grid(
         # Кому обогащение уже возило комментарий выезда. Единственный честный
         # ответ на вопрос «есть ли этот текст в книгах и в общем реестре»:
         # если не возило, пустая ячейка файла про него ничего не знает.
+        # Contract numbers are not globally unique across creditors.
+        collisions = []
+        for cid, incoming in grouped.items():
+            previous = existing.get(cid)
+            if previous is None:
+                continue
+            old_partner = _name_key(str(previous["partner"] or ""))
+            new_partner = _name_key(str(incoming.get("partner") or ""))
+            if old_partner and new_partner and old_partner != new_partner:
+                collisions.append({"contract_id": cid, "field": "partner"})
+        if collisions:
+            conn.rollback()
+            report.update(blocked=True, contract_identity_conflicts=collisions,
+                          error="Партнёр договора отличается от существующего: сначала разберите идентичность договора")
+            return report
         delivered_comments = {
             r["contract_id"] for r in conn.execute(
-                "SELECT contract_id FROM enrichment_ledger "
-                "WHERE field_key = 'visit_comment'")}
+                "SELECT contract_id, value, visit_date FROM enrichment_ledger "
+                "WHERE field_key = 'visit_comment'")
+            if r["contract_id"] in existing
+            and str(r["value"] or "").strip() == str(existing[r["contract_id"]]["visit_comment"] or "").strip()
+            and _as_date(r["visit_date"]) == _as_date(
+                (_decode_bot_snapshot(existing[r["contract_id"]]) or {}).get("visit_date"))}
         # Журнал закреплений: (КД, прежний, новый, заявленная дата закрепления).
         # Пишется одной пачкой после разбора — в ТОЙ ЖЕ транзакции, что и смена
         # (preview откатывает события вместе со всем импортом).
@@ -9172,6 +9268,7 @@ def import_grid(
         for cid, data in grouped.items():
             is_update = cid in existing
             row0 = existing.get(cid)
+            incoming_call_edit_day = _as_date(data.get("excel_call_edited_on"))
             for tracking_key in edit_tracking.EXCEL_KEYS:
                 if tracking_key in data and row0 is not None:
                     data[tracking_key] = max(data[tracking_key], row0[tracking_key] or "")
@@ -9343,6 +9440,13 @@ def import_grid(
                                str(data.get(k) or "") == str(call_snapshot.get(k) or "") and
                                str(data.get(k) or "").strip()
                                for k in SOFT_SNAPSHOT_KEYS[:3]))
+                # A repeated status/day does not prove that the file saw the
+                # current result. Day-only timestamps cannot order same-day edits.
+                latest_day = max((_as_date(call_field_day(call_row, key)) or _as_date(call_fact_day(call_row)))
+                                 for key in call_keys)
+                manual_after_call = bool(incoming_call_edit_day and latest_day
+                                         and latest_day < incoming_call_edit_day <= workday.today())
+                anchored = anchored and manual_after_call
                 edits = {}
                 for key in call_keys:
                     value = data.pop(key, None)
@@ -9377,6 +9481,15 @@ def import_grid(
                                          if k not in COMMON_RESULT_KEYS or call_owns_field(sibling,k)}
                         if not sibling_edits:
                             continue
+                        prior_effects = report["soft_office_applied"].get(scid, {})
+                        incompatible = [key for key, value in sibling_edits.items()
+                                        if key in prior_effects and str(prior_effects[key]["after"]) != str(value)]
+                        if incompatible:
+                            conn.rollback()
+                            report.update(blocked=True, office_conflicts=[{
+                                "contract_id": scid, "fields": sorted(incompatible)}],
+                                error="Разные офисные исправления одного звонка у договоров одного клиента: разберите конфликт до импорта")
+                            return report
                         merged_call = {**(bot_call_snapshot(sibling) or {}), **sibling_edits}
                         sets = ', '.join(f'"{k}"=?' for k in sibling_edits)
                         conn.execute(f"UPDATE clients SET {sets}, call_office_data=?, call_value_log=? WHERE contract_id=?",

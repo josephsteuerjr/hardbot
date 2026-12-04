@@ -12,35 +12,26 @@
   if(t==="light"||t==="dark") document.documentElement.setAttribute("data-theme",t); }catch(e){} })();
 </script>
 <title>Взыскание СНГ</title>
+<script>
+function removePreviousLoginLink(){
+  const url=new URL(location.href), fragment=new URLSearchParams(url.hash.slice(1));
+  const before=url.href;
+  for(const name of ['t','token','link','fresh']){
+    url.searchParams.delete(name);
+    fragment.delete(name);
+  }
+  url.hash=fragment.toString();
+  if(url.href!==before)history.replaceState(history.state,'',url.href);
+}
+removePreviousLoginLink();
+</script>
 <!-- Манифест PWA подключается СКРИПТОМ, а не статичным <link>: Safari скачивает
      манифест при загрузке страницы (до входа) и при «На экран Домой» его не
      перечитывает. Если токен уже известен (localStorage или #t= в адресе),
      ссылка на манифест сразу персональная (?t=…), и ярлык рождается со
      стартовым адресом, несущим вход. 02.09.2026: переустановленный ярлык
      открывался без токена и получал 401 — стартовый адрес был «/». -->
-<script>
-(function(){
-  var t="", u="", h="";
-  try{ t=localStorage.getItem("app_token")||""; }catch(e){}
-  try{ h=location.hash||"";
-       var m=/[#&]t=([^&]+)/.exec(h); if(m) u=decodeURIComponent(m[1]); }catch(e){}
-  // Токен из адреса берём, только когда своего входа на устройстве нет. Живой
-  // вход главнее даже «#t=…&fresh=1» (редирект с «/i/<код>»): такой адрес
-  // собирается руками и присылается в мессенджер, и ярлык унёс бы в start_url
-  // ЧУЖОЙ вход (ревью 25.09.2026, #4). Отдать ли телефон новой ссылке, человек
-  // решает сам после загрузки; мёртвый вход boot() меняет молча и тогда один
-  // раз перезагружает страницу, чтобы манифест собрался с новым токеном.
-  if(!t) t=u;
-  // Password profiles keep credentials in their own browser storage. A new
-  // home-screen installation signs in with its password at the common URL.
-  try{if(localStorage.getItem("account_role"))t="";}catch(e){}
-  window.MANIFEST_PERSONAL=!!t;
-  window.MANIFEST_TOKEN=t;
-  var l=document.createElement("link"); l.rel="manifest";
-  l.href="/manifest.webmanifest"+(t?"?t="+encodeURIComponent(t):"");
-  document.head.appendChild(l);
-})();
-</script>
+<link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Взыскание СНГ">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -54,7 +45,11 @@
 <script>
 // Регистрируем service worker (кэш оболочки для оффлайна). Тихо, без влияния на онлайн.
 if("serviceWorker" in navigator){
-  window.addEventListener("load", function(){ navigator.serviceWorker.register("/sw.js").catch(function(){}); });
+  window.addEventListener("load", function(){
+    const mobile=location.pathname==="/mobile" || location.pathname.startsWith("/mobile/");
+    const worker=mobile?"/mobile/sw-4471d04d7bd0df1d.js":"/sw.js";
+    navigator.serviceWorker.register(worker,{scope:mobile?"/mobile/":"/",updateViaCache:"none"}).catch(function(){});
+  });
 }
 </script>
 <style>
@@ -604,6 +599,8 @@ details.fold .fcard{border:0;padding:0 2px;margin:0 0 6px}
 <div class="navmode" id="navmode"></div>
 <div class="toast" id="toast"></div>
 
+<link rel="stylesheet" href="/crm-courier/assets/courier.css">
+<script src="/crm-courier/assets/courier.js"></script>
 <script>
 const TG = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
 function lockAppViewport(){
@@ -945,7 +942,7 @@ const IDB = (()=>{
   function open(){
     if(_db) return Promise.resolve(_db);
     return new Promise((resolve,reject)=>{
-      let req; try{ req=indexedDB.open("hardbot",1); }catch(e){ return reject(e); }
+      let req; try{ req=indexedDB.open("hardbot_sqlite_20261203",1); }catch(e){ return reject(e); }
       req.onupgradeneeded=()=>{ const d=req.result;
         if(!d.objectStoreNames.contains("kv")) d.createObjectStore("kv");
         if(!d.objectStoreNames.contains("cards")) d.createObjectStore("cards");
@@ -963,7 +960,7 @@ const IDB = (()=>{
   const write=(name,action,valid)=>{const generation=WIPE_GEN;return open().then(d=>{
     // open() itself can wait for IndexedDB initialization. A wipe may have
     // happened meanwhile; do not create a stale write transaction afterwards.
-    if(generation!==WIPE_GEN||(valid&&!valid())) return false;
+    if(generation!==WIPE_GEN||!profileEpochCurrent()||(valid&&!valid())) return false;
     return new Promise((res,rej)=>{
     let tx;
     try{
@@ -991,7 +988,7 @@ const IDB = (()=>{
     // Queue removal and its acknowledgement counter commit together.
     ack:async(key)=>{
       const generation=WIPE_GEN,d=await open();
-      if(generation!==WIPE_GEN)return;
+      if(generation!==WIPE_GEN||!profileEpochCurrent())return;
       return new Promise((resolve,reject)=>{
         const tx=d.transaction(["queue","kv"],"readwrite"),q=tx.objectStore("queue"),kv=tx.objectStore("kv");
         const item=q.get(key);
@@ -1027,7 +1024,7 @@ async function clearLocalData(opts){
     trackQueueSet(trackQueue().filter(b=>b.employee));
     localStorage.removeItem(WARM_KEY);
     Object.keys(localStorage)
-      .filter(k => (k.startsWith("draft:") || k.startsWith("softdraft:"))
+      .filter(k => (k.startsWith("sqlite-draft:") || k.startsWith("sqlite-softdraft:"))
         && (!keepQueue || !ownedDraftKey(k)))
       .forEach(k => localStorage.removeItem(k));
   }catch(e){}
@@ -1044,28 +1041,75 @@ async function clearLocalData(opts){
 // неподтверждённые анонимные черновики удаляются. Явный выход стирает всё,
 // кроме OUT_KEY — отпечатков вышедших токенов — и hb_device_uuid: он
 // принадлежит телефону, а не вошедшему человеку (см. deviceProfile).
-const OUT_KEY="hb_out";
-const LS_KEEP=[OUT_KEY,"hb_device_uuid","hb_erasure_pending"];
+const OUT_KEY="hb_out_sqlite_20261203";
+const LS_KEEP=[OUT_KEY,"hb_device_uuid","hb_erasure_pending_sqlite_20261203","hb_expiry_pending_sqlite_20261203","hb_cache_epoch_sqlite_20261203"];
 function ownedDraftKey(key){
   // Unsent work follows the same UID-bound custody as the offline queue.
   // Anonymous or malformed old drafts have no proven owner and are removed.
   const parts=String(key).split(":");
-  return (parts[0]==="draft"||parts[0]==="softdraft")&&
+  return (parts[0]==="sqlite-draft"||parts[0]==="sqlite-softdraft")&&
     /^[1-9][0-9]*$/.test(parts[1]||"")&&parts.length>=3;
 }
 // Поколение данных устройства. Что стартовало ДО очистки и докатилось после неё
 // (ответ bootstrap, прогрев карточек), обратно в хранилище и на экран не пишет.
 let WIPE_GEN=0;
-// Automatic offline erasure is paused. Logout and server revocation still erase.
-// Zero disables both the timer and the offline snapshot deadline.
-const MOBILE_RETENTION_MS=0;
-const CONTACT_KEY="hb_server_contact";
+// Only authenticated server contact starts or renews the business cache lease.
+const MOBILE_RETENTION_MS=48*60*60*1000;
+const EXPIRY_KEY="hb_expiry_pending_sqlite_20261203";
+const ERASURE_KEY="hb_erasure_pending_sqlite_20261203";
+const CACHE_EPOCH_KEY="hb_cache_epoch_sqlite_20261203";
+let EXPIRING=null;
+function storedCacheEpoch(){try{return localStorage.getItem(CACHE_EPOCH_KEY);}catch(e){return null;}}
+let cacheEpoch=storedCacheEpoch();
+function profileEpochCurrent(){return cacheEpoch===storedCacheEpoch();}
+function saveProfileValue(key,value){if(profileEpochCurrent())localStorage.setItem(key,value);}
+function bumpCacheEpoch(){
+  const next=uuid();
+  localStorage.setItem(CACHE_EPOCH_KEY,next);
+  cacheEpoch=next;
+}
+function profileErasurePending(){return localStorage.getItem(ERASURE_KEY)||localStorage.getItem(EXPIRY_KEY);}
+let erasureReload=0;
+function recoverAfterPeerErasure(){
+  if(erasureReload)return;
+  const deadline=Date.now()+6000;
+  const resume=()=>{
+    if(profileErasurePending()&&Date.now()<deadline)erasureReload=setTimeout(resume,150);
+    else location.reload();
+  };
+  erasureReload=setTimeout(resume,0);
+}
+function cacheEraseLock(task){
+  return navigator.locks?.request ? navigator.locks.request(CACHE_EPOCH_KEY,task) : task();
+}
+function profileStorageKey(key){
+  return key.endsWith("_sqlite_20261203") || /^(sqlite-draft:|sqlite-softdraft:|sqlite-mode:|sqlite-presence:)/.test(key);
+}
+async function localDataEmpty(){
+  try{
+    return (await Promise.all(["cards","kv","queue"].map(name=>IDB.count(name)))).every(n=>n===0);
+  }catch(e){return false;}
+}
+async function expireWorkCache(expiredAt){
+  if(EXPIRING)return EXPIRING;
+  EXPIRING=cacheEraseLock(async()=>{
+    if(!profileEpochCurrent())return false;
+    if(!expiredAt&&!localStorage.getItem(EXPIRY_KEY))return true;
+    saveProfileValue(EXPIRY_KEY,"1");
+    await wipeDevice({keepQueue:false,keepLogin:true});
+    if(!await localDataEmpty()){
+      $("app").textContent="Не удалось очистить данные. Откройте приложение снова.";
+      return false;
+    }
+    localStorage.removeItem(EXPIRY_KEY);
+    $("app").textContent="Срок хранения данных истёк. Подключитесь к сети, чтобы обновить портфель.";
+    return true;
+  });
+  try{return await EXPIRING;}finally{EXPIRING=null;}
+}
+const CONTACT_KEY="hb_server_contact_sqlite_20261203";
 let ACCESS_CHECK=null, ACCESS_VERIFIED=0, ACCESS_CREDENTIAL="", PURGING=null, RETENTION_TIMER=null;
 let POLICY_NOTICE="";
-function mobileProfile(){
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"") ||
-    (/Mac/i.test(navigator.platform||"")&&navigator.maxTouchPoints>1);
-}
 function confirmedContact(){
   try{const s=JSON.parse(localStorage.getItem(CONTACT_KEY)||"null");
     return s&&s.mark===tokenMark(cacheCredential())&&Number.isFinite(s.at)?s.at:0;
@@ -1074,39 +1118,37 @@ function confirmedContact(){
 function noteServerContact(){
   const credential=cacheCredential(); if(!credential)return;
   ACCESS_VERIFIED=Date.now();ACCESS_CREDENTIAL=credential;
-  try{localStorage.setItem(CONTACT_KEY,JSON.stringify({mark:tokenMark(credential),at:ACCESS_VERIFIED}));}catch(e){}
+  try{saveProfileValue(CONTACT_KEY,JSON.stringify({mark:tokenMark(credential),at:ACCESS_VERIFIED}));}catch(e){}
   clearTimeout(RETENTION_TIMER);
-  if(mobileProfile()&&MOBILE_RETENTION_MS>0)RETENTION_TIMER=setTimeout(()=>void enforceRetention(),MOBILE_RETENTION_MS);
+  RETENTION_TIMER=setTimeout(()=>void enforceRetention(),MOBILE_RETENTION_MS);
   try{navigator.serviceWorker?.controller?.postMessage({type:"PROFILE_ACTIVE"});}catch(e){}
 }
-async function purgeProfile(reason){
+async function purgeProfile(){
   if(PURGING)return PURGING;
+  if(!profileEpochCurrent())return;
   const tk=appToken();markTokenOut(tk);
-  try{localStorage.setItem("hb_erasure_pending","1");}catch(e){}
-  const replacement=reason==="revoked"?[pendingToken(),URLT].find(t=>t&&t!==tk&&!TRIED_TOKENS.has(t)&&!tokenIsOut(t)):null;
-  POLICY_NOTICE=reason==="expired" ? "Данные на устройстве удалены: 14 часов без подтверждённой связи с сервером. Неотправленные записи удалены." : "Доступ отозван. Локальный профиль и неотправленные записи удалены.";
-  PURGING=(async()=>{
+  try{saveProfileValue(ERASURE_KEY,"1");}catch(e){}
+  POLICY_NOTICE="Доступ отозван. Локальный вход и рабочие данные удалены.";
+  PURGING=cacheEraseLock(async()=>{
+    if(!profileEpochCurrent()||!localStorage.getItem(ERASURE_KEY))return;
     ACCESS_VERIFIED=0;ACCESS_CREDENTIAL="";
     await wipeDevice({keepQueue:false});
-    try{sessionStorage.clear();localStorage.removeItem("hb_device_uuid");}catch(e){}
+    try{clearPendingToken();localStorage.removeItem("hb_device_uuid");}catch(e){}
     // Leave a non-personal erasure barrier if a browser store was temporarily
     // unavailable. A new login cannot revive remnants under the same UID.
-    let erased=true;
-    for(const name of ["cards","kv","queue"]){try{if(await IDB.count(name))erased=false;}catch(e){erased=false;}}
-    try{if((await caches.keys()).length)erased=false;}catch(e){erased=false;}
+    const erased=await localDataEmpty() && !(await caches.keys()).some(key=>key==="hard-shell-v115"||key==="hard-shell-v116"||key==="hard-shell-v117");
     if(!erased){POLICY_NOTICE="Очистка данных не завершена: хранилище недоступно. Повторим при открытии приложения.";renderLangs();renderAppAuthGone(true);await updateOffBar();return;}
-    try{localStorage.removeItem("hb_erasure_pending");}catch(e){}
-    if(replacement){
-      TRIED_TOKENS.add(replacement);localStorage.setItem("app_token",replacement);stampTokenUrl();location.reload();return;
-    }
+    try{localStorage.removeItem(ERASURE_KEY);}catch(e){}
     renderLangs();renderAppAuthGone(true);await updateOffBar();
-  })();
+  });
   try{await PURGING;}finally{PURGING=null;}
 }
 async function enforceRetention(){
-  if(PURGING)return false;
-  if(localStorage.getItem("hb_erasure_pending")){await purgeProfile("revoked");return false;}
-  if(!mobileProfile()||MOBILE_RETENTION_MS<=0||!cacheCredential())return true;
+  if(PURGING||!profileEpochCurrent())return false;
+  if(localStorage.getItem(ERASURE_KEY)){await purgeProfile("revoked");return false;}
+  if(EXPIRING)return EXPIRING;
+  if(localStorage.getItem(EXPIRY_KEY))return expireWorkCache();
+  if(!cacheCredential())return true;
   const gen=WIPE_GEN,credential=cacheCredential();
   let at=confirmedContact();
   if(!at){
@@ -1117,7 +1159,7 @@ async function enforceRetention(){
     if(snap&&snap._credential===credential)at=Number(snap.at)||0;
   }
   if(at&&(Date.now()<at||Date.now()-at>=MOBILE_RETENTION_MS)){
-    await purgeProfile("expired");return false;
+    return expireWorkCache(at);
   }
   return true;
 }
@@ -1146,8 +1188,10 @@ async function ensureAccess(force=false){
   ACCESS_CHECK=check;return check.promise;
 }
 async function wipeDevice(opts){
-  const keepQueue=!!(opts&&opts.keepQueue);
-  // Invalidate pending cache writers before the first asynchronous IDB read.
+  const keepQueue=!!(opts&&opts.keepQueue), keepLogin=!!(opts&&opts.keepLogin);
+  // Fence this page and any other tab before erasing shared business data.
+  if(!profileEpochCurrent())return;
+  bumpCacheEpoch();
   WIPE_GEN++;
   // The old portfolio must disappear from the DOM before a candidate token
   // is installed, including while IDB cleanup or the next boot is pending.
@@ -1158,14 +1202,18 @@ async function wipeDevice(opts){
   try{ NAV.session=null; NAV.buf=[]; if($("navmode").classList.contains("on")) exitNav(); }catch(e){}
   try{ dayStop(); }catch(e){}
   try{ clearTimeout(draftTimer); stopAutoSync(); draftDirty=false; prStop(); }catch(e){}
+  VISIT_REFERENCES.clear();
+  try{for(const key of Object.keys(sessionStorage)) if(key.startsWith("sqlite-draft:visit-ref:")) sessionStorage.removeItem(key);}catch(e){}
   ACCESS_VERIFIED=0;ACCESS_CREDENTIAL="";
   clearTimeout(RETENTION_TIMER);
-  try{sessionStorage.clear();}catch(e){}
+  try{clearPendingToken();}catch(e){}
   try{ closePick(); closeAsk("swapsheet"); closeAsk("outsheet"); PhotoAudit.free(); }catch(e){}
   STATE.cur=null; STATE.persons=[]; STATE.roles=null; STATE.uid=null; STATE.employee="";STATE.ownerNames=[];STATE.ownerUid=null;
   try{
-    Object.keys(localStorage).forEach(k=>{ if(LS_KEEP.indexOf(k)<0&&
-      !(keepQueue&&(k==="hb_queue_owner_blocked"||ownedDraftKey(k)))) localStorage.removeItem(k); });
+    Object.keys(localStorage).forEach(k=>{
+      if(!profileStorageKey(k)||LS_KEEP.includes(k)|| (keepLogin&&["app_token_sqlite_20261203","account_role_sqlite_20261203"].includes(k)))return;
+      if(!keepQueue || (k!=="hb_queue_owner_blocked_sqlite_20261203"&&!ownedDraftKey(k)))localStorage.removeItem(k);
+    });
   }catch(e){}
   clearPendingToken();
   URLT=null;
@@ -1173,6 +1221,7 @@ async function wipeDevice(opts){
   for(const s of (keepQueue?["cards","kv"]:["cards","kv","queue"])){
     try{ await IDB.clear(s); }catch(e){}
   }
+  if(keepLogin)return;
   // Cache Storage: оболочка, персональный manifest.webmanifest?t=<токен>, тайлы
   // карт. Оболочку service worker кладёт обратно сам при следующей загрузке по сети.
   try{
@@ -1184,8 +1233,7 @@ async function wipeDevice(opts){
       });
     }
     if(typeof caches!=="undefined" && caches.keys){
-      const ks=await caches.keys();
-      await Promise.all(ks.map(k=>caches.delete(k).catch(()=>false)));
+      await Promise.all([caches.delete("hard-shell-v115"),caches.delete("hard-shell-v116"),caches.delete("hard-shell-v117")]);
     }
   }catch(e){}
   try{ updateOffBar(); }catch(e){}
@@ -1206,7 +1254,7 @@ function markTokenOut(tk){
     const a=(localStorage.getItem(OUT_KEY)||"").split(" ").filter(Boolean);
     const m=tokenMark(tk);
     if(a.indexOf(m)<0) a.push(m);
-    localStorage.setItem(OUT_KEY, a.slice(-20).join(" "));
+    saveProfileValue(OUT_KEY, a.slice(-20).join(" "));
   }catch(e){}
 }
 function tokenIsOut(tk){
@@ -1264,9 +1312,8 @@ async function cacheBootstrap(d){
   }catch(e){}
 }
 function offlineLeaseValid(s){
-  if(mobileProfile()&&MOBILE_RETENTION_MS<=0)return true;
   const age=Date.now()-Number(confirmedContact()||(s&&s.at));
-  return Number.isFinite(age)&&age>=0&&(!mobileProfile()||age<MOBILE_RETENTION_MS);
+  return Number.isFinite(age)&&age>=0&&age<MOBILE_RETENTION_MS;
 }
 // Credential is a cache selector, NOT proof of a person's identity. Only an
 // online server bootstrap may write a snapshot for a newly presented token.
@@ -1354,7 +1401,7 @@ async function warmCards(manual){
   const cacheMs=performance.now()-cacheStarted;
   if(gen!==WIPE_GEN || mode!==STATE.mode || credential!==cacheCredential() || uid!==STATE.uid) return;
   STATE.warmCount = entries.length;
-  try{ localStorage.setItem(WARM_KEY, String(Date.now())); }catch(e){}
+  try{ saveProfileValue(WARM_KEY, String(Date.now())); }catch(e){}
   const sd=(j&&j.diagnostics)||{};
   clientMetric("warm_ok", {cards:entries.length,contracts:sd.contracts,
     server_ms:sd.server_ms,cards_bytes:sd.cards_bytes,
@@ -1442,7 +1489,7 @@ async function updateOffBar(){
 function retakeFailedPhoto(){
   const it=_retakeTarget;
   if(!it) return;
-  RETAKE_FOR={op_id:it.op_id, rep:it.rep};
+  RETAKE_FOR={op_id:it.op_id, rep:it.rep, visit_ref:it.visit_ref, uid:STATE.uid};
   if(STATE.cur&&STATE.cur.rep===it.rep){
     // Никаких await до click(): iOS сохраняет user activation только синхронно.
     const input=$("photo"); if(input){ input.click(); return; }
@@ -1483,7 +1530,7 @@ async function stampQueueOwners(){
   }catch(e){
     // Even if IDB fails, revocation must remove cards/tokens. Preserve a
     // barrier for unlabelled entries if the storage later becomes readable.
-    try{localStorage.setItem("hb_queue_owner_blocked","1");}catch(_e){}
+    try{saveProfileValue("hb_queue_owner_blocked_sqlite_20261203","1");}catch(_e){}
   }
 }
 function setPrincipal(d){
@@ -1534,7 +1581,7 @@ const PHOTO_MAX_BYTES=25*1024*1024;
 // Версия ЭТОЙ оболочки. Сервер отдаёт свою в meta.shellVersion, и если он
 // ушёл вперёд — приложение предложит обновиться само. Держать в синхроне с
 // sw.js: тест test_pwa_shell_lock не даст забыть.
-const SHELL_VERSION=109;
+const SHELL_VERSION=117;
 let LOGIN_GPS=null;
 const ORIGINAL_FETCH=window.fetch.bind(window);
 window.fetch=async(input,init)=>{
@@ -1766,7 +1813,11 @@ async function retireReplacedPhoto(it){
   // failed того же КД» нельзя: это может скрыть другую реально потерянную съёмку.
   const old=it.replaces_op_id;
   if(old&&old!==it.op_id){
-    try{ await IDB.del("queue",old); }catch(e){}
+    try{
+      const source=(await IDB.all("queue")).find(row=>row.op_id===old);
+      if(source&&queueBelongs(source)&&queueBelongs(it)&&source.rep===it.rep&&source.visit_ref===it.visit_ref)
+        await IDB.del("queue",old);
+    }catch(e){}
   }
 }
 function showPhotoCount(rep,photos){
@@ -1837,7 +1888,10 @@ async function flushQueue(){
           if(it.geo) sbody.geo=it.geo;
           if(it.pr) Object.assign(sbody, it.pr);     // следы выезда из очереди
           r=await fetch("/api/save",{method:"POST",headers:queuedHeaders(it,jsonHeaders()),signal:ctl.signal,redirect:"error",
-            body:JSON.stringify(sbody)});
+            body:JSON.stringify(it.visit_body||sbody)});
+        }else if(it.kind==="courier"){
+          r=await fetch("/api/courier/command",{method:"POST",headers:jsonHeaders(),signal:ctl.signal,redirect:"error",
+            body:JSON.stringify(it.body)});
         }else if(it.kind==="payment"){
           r=await fetch("/api/save",{method:"POST",headers:queuedHeaders(it,jsonHeaders()),signal:ctl.signal,redirect:"error",body:JSON.stringify({
             kind:"payment",finish:true,rep:it.rep,op_id:it.op_id,occurred_at:it.occurred_at,
@@ -1859,7 +1913,7 @@ async function flushQueue(){
           catch(e){ await markPhotoFailed(it,"retake"); STATE.online=true; continue; }
           r=await fetch("/api/photo?rep="+enc(it.rep)+"&op="+it.op_id,
             {method:"POST",signal:ctl.signal,redirect:"error",headers:queuedHeaders(it,photoHeaders(it.geo,it.ext,
-               {at:it.at, src:it.src, sm:it.exif&&it.exif.sm, exif:it.exif})),
+               {at:it.at, src:it.src, sm:it.exif&&it.exif.sm, exif:it.exif, visitRef:it.visit_ref})),
              body:bytes});
         }else if(it.kind==="receipt"){
           let bytes;
@@ -1892,6 +1946,9 @@ async function flushQueue(){
             }
             if(it.kind==="receipt"){ renderReceipts(); }
           }
+          else if(r.status===403&&it.kind!=='courier'&&(await r.clone().json().catch(()=>({}))).error==='courier_form_only'){
+            it.failed='server-role-changed';it.failed_at=Date.now();await IDB.put('queue',it);continue;
+          }
           else if(r.status===401||r.status===403||r.status===408||r.status===429||r.status>=500) stop=true;  // временный отказ — позже
           else if(it.kind==="save"&&r.status===409){
             it.failed="refresh-form"; it.failed_at=Date.now();
@@ -1904,7 +1961,7 @@ async function flushQueue(){
             await markPhotoFailed(it,String(r.status));
             STATE.online=true; continue;
           }
-          else if(it.kind==="save"||it.kind==="payment"||it.kind==="note"||it.kind==="marker"){
+          else if(it.kind==="save"||it.kind==="payment"||it.kind==="note"||it.kind==="marker"||it.kind==="courier"){
             // ЗАПИСЬ НЕ УДАЛЯЕМ. Раньше 4xx у save попадал в общий `else
             // ok=true`, и заполненная в поле форма исчезала БЕЗ СЛЕДА; заметки
             // и гео-метки удалялись молча ВСЕГДА — а 404 здесь штатен (договор
@@ -1963,7 +2020,7 @@ function finishSavedUI(rep, msg){
 // Обменов у ссылки мало (обычно два), поэтому при обмене мы ВСЕГДА шлём свой текущий
 // токен: если он жив и наш, сервер вернёт его же и обмен не потратит.
 // Установленный ярлык живёт на персональном start_url «/#t=<токен>» (см. ниже).
-function appToken(){ try{ return localStorage.getItem('app_token')||''; }catch(e){ return ''; } }
+function appToken(){ try{ return localStorage.getItem('app_token_sqlite_20261203')||''; }catch(e){ return ''; } }
 function cleanLinkFromUrl(){ try{ const u=new URL(location.href);
   u.searchParams.delete('link'); u.searchParams.delete('token');
   history.replaceState(null,'',u.pathname+(u.search||'')); }catch(e){} }
@@ -1993,7 +2050,7 @@ async function redeemCode(code, fromUrl){
         // absorbTokenFromUrl): новый ждёт ответа человека после загрузки.
         const cur=appToken();
         if(cur && j.token!==cur && !(TG&&TG.initData)) setPendingToken(j.token);
-        else{ try{ localStorage.setItem('app_token',j.token); }catch(e){} }
+        else{ try{ saveProfileValue('app_token_sqlite_20261203',j.token); }catch(e){} }
       }
       stampTokenUrl();                         // #link=код → #t=токен: ярлык унесёт вход
       return true; }
@@ -2012,7 +2069,7 @@ const TRIED_TOKENS=new Set();   // не затираем, но подменяе�
 // #4). Ждёт ответа человека в sessionStorage — переживает перезагрузку вкладки
 // (обновление оболочки), но не её закрытие — и в URLT: если старый вход окажется
 // мёртвым, boot подменит его молча.
-const PENDING_KEY="pending_token";
+const PENDING_KEY="pending_token_sqlite_20261203";
 function pendingToken(){ try{ return sessionStorage.getItem(PENDING_KEY)||''; }catch(e){ return ''; } }
 function setPendingToken(tk){ try{ sessionStorage.setItem(PENDING_KEY,tk); }catch(e){} URLT=tk; }
 function clearPendingToken(){ try{ sessionStorage.removeItem(PENDING_KEY); }catch(e){} }
@@ -2035,7 +2092,7 @@ function absorbTokenFromUrl(){
     if(q.get('fresh')==='1'){
       const cur=appToken();
       if(tk===cur) return;
-      if(!cur){ try{ localStorage.setItem('app_token',tk); }catch(e){} return; }
+      if(!cur){ try{ saveProfileValue('app_token_sqlite_20261203',tk); }catch(e){} return; }
       setPendingToken(tk);
       return;
     }
@@ -2043,35 +2100,10 @@ function absorbTokenFromUrl(){
     // бывает СТАРШЕ того, что на устройстве (внутри ярлыка входили заново), поэтому
     // живой localStorage-токен не трогаем: подмена выкинула бы человека из
     // работающего ярлыка. Мёртвый токен подменит ветка 401 в boot (URLT).
-    if(!appToken()){ try{ localStorage.setItem('app_token',tk); }catch(e){} }
+    if(!appToken()){ try{ saveProfileValue('app_token_sqlite_20261203',tk); }catch(e){} }
   }catch(e){}
 }
-function personalizeManifest(){
-  // Вызываем после УСПЕШНОЙ авторизации токеном: установка «На экран Домой» /
-  // «Установить приложение» с этой страницы унесёт вход с собой. Внутри Телеги
-  // не трогаем (там initData, а ярлык оттуда не ставят).
-  const tk=appToken(); if(!tk || (TG&&TG.initData)) return;
-  const l=document.querySelector('link[rel="manifest"]');
-  if(localStorage.getItem("account_role")){if(l)l.href='/manifest.webmanifest';return;}
-  if(l) l.href='/manifest.webmanifest?t='+encodeURIComponent(tk);
-}
-function stampTokenUrl(){
-  if(localStorage.getItem("account_role")){
-    try{const u=new URL(location.href);for(const key of ['t','token','link'])u.searchParams.delete(key);
-      history.replaceState(null,'',u.pathname+(u.search||''));}catch(e){}
-    return;
-  }
-  // Живой токен держим ПРЯМО в адресе страницы (#t=…, фрагмент на сервер не уходит):
-  // iOS при «На экран Домой» берёт то ли текущий URL, то ли start_url манифеста —
-  // после этой строчки ОБА варианта несут вход с собой, ярлык рождается «с уже
-  // подставленным кодом». Плата: токен виден в адресной строке/истории браузера —
-  // осознанный выбор владельца в пользу простоты для выездников.
-  const tk=appToken(); if(!tk || (TG&&TG.initData)) return;
-  try{ const u=new URL(location.href);
-    u.searchParams.delete('link'); u.searchParams.delete('token');
-    history.replaceState(null,'',u.pathname+(u.search||'')+'#t='+encodeURIComponent(tk));
-  }catch(e){}
-}
+function stampTokenUrl(){ removePreviousLoginLink(); }
 // Сервер увёл на «/#link_dead=1»: ссылка исчерпана, просрочена или чужая.
 function linkDeadFromUrl(){
   try{ return new URLSearchParams((location.hash||'').replace(/^#/,'')).get('link_dead')==='1'; }
@@ -2081,49 +2113,7 @@ function cleanHashFromUrl(){
   try{ const u=new URL(location.href);
     history.replaceState(null,'',u.pathname+(u.search||'')); }catch(e){}
 }
-async function redeemFromUrl(){
-  absorbTokenFromUrl();
-  // Мёртвая ссылка — не тупик: чаще всего человек уже внутри и просто ткнул старый QR.
-  // Тихо входим своим токеном; отказ («попроси новую ссылку») покажет ветка 401 в boot.
-  if(linkDeadFromUrl()){
-    if(appToken()){ stampTokenUrl(); return 'have-token'; }
-    cleanHashFromUrl(); return false;
-  }
-  let code=null;
-  try{ const u=new URL(location.href);
-    if(u.hash) code=new URLSearchParams(u.hash.replace(/^#/,'')).get('link');
-    if(!code) code=u.searchParams.get('link');
-  }catch(e){}
-  if(!code) return null;
-  const r=await redeemCode(code, true);
-  // Первый вход по ссылке вне Телеги: манифест уже скачан без токена (Safari
-  // берёт его при загрузке страницы и при «На экран Домой» не перечитывает).
-  // Один раз перезагружаемся с #t=<токен> в адресе — после этого манифест
-  // подключается персональным, и ярлык унесёт вход с собой.
-  if(r===true && !(TG&&TG.initData) && !window.MANIFEST_PERSONAL){
-    stampTokenUrl(); location.reload(); return "reload";
-  }
-  return r;
-}
-// Новая ссылка открылась в УЖЕ живой вкладке приложения: переход «/» → «/#link=…»
-// меняет только фрагмент, страница НЕ перезагружается и boot() сам не стартует.
-// Ловим hashchange: обмениваем код и перезапускаем загрузку.
-async function onHashChange(){
-  let c=null, t=null;
-  try{ const q=new URLSearchParams(location.hash.replace(/^#/,''));
-    c=q.get('link'); t=q.get('t'); }catch(e){}
-  // «/#t=…» в живой вкладке — это возврат с /i/<код> или вставленная персональная
-  // ссылка: токен уже готов, обменивать нечего. Но и такой адрес с чужим токеном
-  // присылает кто угодно, с меткой fresh или без: при ЖИВОМ входе молча не
-  // переключаемся (ревью #4) — спросит диалог после загрузки старым входом.
-  if(!c && t && t!==appToken()){
-    if(tokenIsOut(t)) return;
-    if(appToken() && !(TG&&TG.initData)) setPendingToken(t);
-    else{ try{ localStorage.setItem('app_token',t); }catch(e){} }
-    await boot(); return; }
-  if(c && (await redeemCode(c, true))===true) await boot();
-}
-window.addEventListener('hashchange', onHashChange);
+window.addEventListener('hashchange', removePreviousLoginLink);
 // Экран «нужна ссылка входа»: истёкший токен или мёртвый код без токена. Ссылку даёт
 // аналитик (бота в контуре компании нет). Поле ручной вставки — главный путь на iPhone:
 // внутри ярлыка ссылку не открыть, её именно вставляют.
@@ -2178,7 +2168,7 @@ async function deviceUuid(){
        if(v){ IDB.put("kv",v,"device_uuid").catch(()=>{}); return v; } }catch(e){}
   const v=uuid();                                   // генерируется РОВНО один раз
   try{ await IDB.put("kv",v,"device_uuid"); }catch(e){}
-  try{ localStorage.setItem(DEVICE_UUID_LS,v); }catch(e){}
+  try{ saveProfileValue(DEVICE_UUID_LS,v); }catch(e){}
   return v;
 }
 function deviceModel(){
@@ -2197,6 +2187,12 @@ function deviceModel(){
 // {fp, kind, label} — кэшируется в памяти на время жизни страницы.
 async function deviceProfile(){
   if(_DEVICE_PROFILE) return _DEVICE_PROFILE;
+  try{
+    const {savedFingerprint}=await import("/sqlite-mobile-device-beaa6f43eb746470.js");
+    const fp=await savedFingerprint();
+    if(fp)return _DEVICE_PROFILE={kind:"phone",fp,label:deviceModel()};
+  }catch(e){}
+
   const scr=(typeof screen!=="undefined"&&screen)
     ? Math.round(screen.width||0)+"x"+Math.round(screen.height||0) : "0x0";
   const prof={uuid:await deviceUuid(), model:deviceModel(),
@@ -2229,14 +2225,14 @@ async function accountRegister(){
   if(password!==repeat){authErr("Пароли не совпадают.");return;}
   AUTH_BUSY=true;authErr("");authBusy(true);
   try{
-    if(typeof STATE!=="undefined"&&STATE.uid&&localStorage.getItem("app_token"))await wipeDevice({keepQueue:true});
-    try{localStorage.removeItem("app_token");}catch(e){}
+    if(typeof STATE!=="undefined"&&STATE.uid&&localStorage.getItem("app_token_sqlite_20261203"))await wipeDevice({keepQueue:true});
+    try{localStorage.removeItem("app_token_sqlite_20261203");}catch(e){}
     const device=await deviceProfile();
     const response=await fetch("/api/account/register",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({employee,username,password,audience:"mobile",device:{kind:"phone",fp:device.fp,label:device.label}})});
     const result=await response.json();
     if(!response.ok||!result.ok||!result.token){authErr(result.error||"Профиль не создан. Повторите попытку.");return;}
-    localStorage.setItem("app_token",result.token);localStorage.setItem("account_role","agent");AUTH_USER=result.username;
+    saveProfileValue("app_token_sqlite_20261203",result.token);saveProfileValue("account_role_sqlite_20261203","agent");AUTH_USER=result.username;
     stampTokenUrl();toast("Профиль создан. Телефон ожидает подтверждения руководителя.");boot();
   }catch(e){authErr("Нет ответа сервера. Попробуйте войти с выбранным логином: профиль мог уже создаться.");}
   finally{AUTH_BUSY=false;authBusy(false);}
@@ -2253,9 +2249,9 @@ async function accountLogin(){
     // остался на устройстве рядом с новым входом.
     // A login form may be shown without any active portfolio. If another
     // principal is still active, quarantine its private data before login.
-    if(typeof STATE!=="undefined" && STATE.uid && localStorage.getItem("app_token"))
+    if(typeof STATE!=="undefined" && STATE.uid && localStorage.getItem("app_token_sqlite_20261203"))
       await wipeDevice({keepQueue:true});
-    try{ localStorage.removeItem("app_token"); }catch(e){}
+    try{ localStorage.removeItem("app_token_sqlite_20261203"); }catch(e){}
     const dev=await deviceProfile();
     const body={username:u, password:p, entrance:"public", audience:"mobile",
                 device:{kind:"phone", fp:dev.fp, label:dev.label}};
@@ -2263,7 +2259,7 @@ async function accountLogin(){
       headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
     let j=null; try{ j=await r.json(); }catch(e){}
     if(r.ok && j && (j.action==="ok"||j.action==="ok_pending") && j.token){
-      try{ localStorage.setItem("app_token", j.token); localStorage.setItem("account_role",j.role||"agent"); }catch(e){}
+      try{ saveProfileValue("app_token_sqlite_20261203", j.token); saveProfileValue("account_role_sqlite_20261203",j.role||"agent"); }catch(e){}
       if(j.username) AUTH_USER=j.username;          // нормализованное имя сервера
       if(j.must_change_password){ renderPasswordChange(); return; }
       stampTokenUrl(); toast("✓"); boot();          // ok_pending покажет renderPending сам
@@ -2362,7 +2358,7 @@ async function accountLogout(force){
 // частый законный случай: токен отозвали, он истёк, человек переехал на новый
 // адрес. Подменять нечем — телефон очищается (handleAuthGone).
 async function onAuthRejected(){
-  if(appToken()){await purgeProfile("revoked");return;}
+  if(appToken()){await ensureAccess(true);return;}
   const dead=appToken(); if(dead) TRIED_TOKENS.add(dead);
   const cand=[pendingToken(), URLT].find(x=>x && !TRIED_TOKENS.has(x) && !tokenIsOut(x));
   if(!cand) return handleAuthGone(!!dead);
@@ -2370,7 +2366,7 @@ async function onAuthRejected(){
   // person. Stamp A's queue, then clear A's private cache before installing B.
   await wipeDevice({keepQueue:true});
   TRIED_TOKENS.add(cand); closeAsk("swapsheet");
-  try{ localStorage.setItem('app_token',cand); }catch(e){}
+  try{ saveProfileValue('app_token_sqlite_20261203',cand); }catch(e){}
   // Манифест собран в <head> со старым входом, а Safari его не перечитывает: ярлык
   // «На экран Домой» унёс бы в start_url мёртвый токен. Один раз перезагружаемся —
   // головной скрипт соберёт манифест уже с новым.
@@ -2437,7 +2433,7 @@ async function drainName(rep){
 }
 function drainDrafts(){
   const reps=[];
-  try{ Object.keys(localStorage).forEach(k=>{ if(k.indexOf("draft:")===0) reps.push(k.split(":").slice(2).join(":")); }); }catch(e){}
+  try{ Object.keys(localStorage).forEach(k=>{ if(k.indexOf("sqlite-draft:")===0) reps.push(k.split(":").slice(2).join(":")); }); }catch(e){}
   return reps;
 }
 async function drainDraw(state){
@@ -2479,7 +2475,7 @@ async function drainLogin(){
       body:JSON.stringify({code, standalone:isStandalone()})});
     const j=r.ok?await r.json():null;
     if(!j||!j.token){ toast(L().drainBadLink); return; }
-    try{ localStorage.setItem("app_token", j.token); localStorage.setItem("account_role",j.role||"agent"); }catch(e){}
+    try{ saveProfileValue("app_token_sqlite_20261203", j.token); saveProfileValue("account_role_sqlite_20261203",j.role||"agent"); }catch(e){}
     drainRun();
   }catch(e){ toast(L().drainNet); }
 }
@@ -2500,7 +2496,7 @@ async function enterCode(){
   // Вставили ПЕРСОНАЛЬНУЮ ссылку («…/#t=<токен>» из адресной строки Safari) — это
   // готовый вход, обменивать нечего. Ровно так вход переносят в ярлык на iPhone.
   const tk=raw.match(/[#&]t=([A-Za-z0-9_-]{16,})/);
-  if(tk){ try{ localStorage.setItem('app_token',tk[1]); }catch(e){}
+  if(tk){ try{ saveProfileValue('app_token_sqlite_20261203',tk[1]); }catch(e){}
     stampTokenUrl(); toast('✓'); boot(); return; }
   // Короткая ссылка входа «…/i/<код>», старая «…#link=<код>» или голый код.
   const m=raw.match(/\/i\/([A-Za-z0-9_-]{8,})/)||raw.match(/link=([A-Za-z0-9_-]+)/);
@@ -2579,7 +2575,7 @@ async function swapYes(force){
     await dropTokenOnServer(old);  // и ярлык с этим входом больше не впустит
     await wipeDevice({keepQueue:false});
     markTokenOut(old);             // прежний вход не вернётся сам из start_url ярлыка
-    try{ localStorage.setItem('app_token',tk); }catch(e){}
+    try{ saveProfileValue('app_token_sqlite_20261203',tk); }catch(e){}
     stampTokenUrl();
     location.reload();             // манифест и всё прочее — уже с новым входом
   }finally{ SWAP_BUSY=false; }
@@ -2614,7 +2610,7 @@ function authHeaders(){
   if (TG && TG.initData) h["X-Init-Data"] = TG.initData;    // внутри Телеги — подпись WebApp
   // Password login may happen inside Telegram's WebView as well. An explicit
   // bearer wins at the server; signed initData remains the legacy/no-token path.
-  const t=appToken(); if(t) h[(!localStorage.getItem("account_role") || localStorage.getItem("account_role")==="agent")?"X-App-Token":"X-Pult-Token"]=t;
+  const t=appToken(); if(t) h[(!localStorage.getItem("account_role_sqlite_20261203") || localStorage.getItem("account_role_sqlite_20261203")==="agent")?"X-App-Token":"X-Pult-Token"]=t;
   const dev = new URLSearchParams(location.search).get("dev_uid");
   if (dev) h["X-Dev-Uid"] = dev;
   h["X-Shell-Version"]=String(SHELL_VERSION); h["X-Client-Version"]="3.2.0";
@@ -2649,6 +2645,73 @@ function clientMetric(event, metrics){
 function toast(t){ const e=$("toast"); e.textContent=t; e.classList.add("show");
   setTimeout(()=>e.classList.remove("show"),1600); }
 
+// Courier data uses the same verified device identity and durable outbound queue.
+async function prepareCourier(online){
+  STATE.courier=null;
+  const gen=WIPE_GEN,credential=cacheCredential(),uid=STATE.uid;
+  const valid=()=>gen===WIPE_GEN&&credential===cacheCredential()&&uid===STATE.uid;
+  if(!credential||!uid||!appToken())return;
+  const key="crm-courier-context:"+uid;
+  if(online){
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+    try{
+      const response=await fetch("/api/courier/context",{headers:authHeaders(),signal:controller.signal,redirect:"error"});
+      if(!valid())return;
+      if(response.status===401||response.status===403||response.status===404){
+        await IDB.put("kv",null,key,valid);return;
+      }
+      if(!response.ok)throw new Error("courier context");
+      const value=await response.json();
+      if(!valid())return;
+      if(value.role!=="courier"||!Array.isArray(value.contracts))throw new Error("courier context");
+      const snapshot={...value,_credential:credential,_uid:uid};
+      await IDB.put("kv",snapshot,key,valid);
+      if(valid())STATE.courier=snapshot;
+      return;
+    }catch(e){}finally{clearTimeout(timer);}
+  }
+  const snapshot=await IDB.get("kv",key).catch(()=>null);
+  if(valid()&&snapshot&&snapshot._credential===credential&&snapshot._uid===uid&&snapshot.role==="courier")
+    STATE.courier=snapshot;
+}
+async function renderCourier(){
+  const gen=WIPE_GEN,credential=cacheCredential(),uid=STATE.uid,snapshot=STATE.courier;
+  const valid=()=>gen===WIPE_GEN&&credential===cacheCredential()&&uid===STATE.uid&&STATE.courier===snapshot;
+  hideBottomNav();$("app").classList.remove("wide");
+  $("app").innerHTML='<div id="courier-form"></div>';
+  document.querySelector('.brand').textContent='Курьер';
+  try{
+    await window.CRMDelivery.mount($("courier-form"),snapshot.contracts,{
+      fields:snapshot.fields,
+      draft:async function(key,value){
+        if(!valid())return {ok:false,text:'Вход изменён. Откройте приложение заново.'};
+        const storageKey='crm-courier-draft:'+uid+':'+key;
+        if(arguments.length>1)await IDB.put('kv',{value,_credential:credential},storageKey,valid);
+        const stored=await IDB.get('kv',storageKey);
+        if(!valid())return {ok:false,text:'Вход изменён. Черновик сохранён за прежним сотрудником.'};
+        return {ok:true,data:stored&&stored._credential===credential?stored.value:null};
+      },
+      command:async body=>{
+        if(!valid())return {ok:false,text:'Вход изменён. Результат не отправлен.'};
+        const contract=snapshot.contracts.find(row=>row.contract_uuid===body.contract_ids[0]);
+        const entry={kind:'courier',op_id:body.operation_id,body,rep:contract?.external_id||'',at:Date.now()};
+        if(!await enqueue(entry))return {ok:false,text:'Не удалось сохранить на телефоне. Повторите сохранение.'};
+        if(!valid()||!queueBelongs(entry))return {ok:false,text:'Вход изменён. Результат остаётся в очереди прежнего сотрудника.'};
+        void flushQueue();return {ok:true};
+      },
+      search:async text=>{
+        if(!valid())throw new Error('identity changed');
+        if(!navigator.onLine)return snapshot.contracts.filter(row=>JSON.stringify(row).toLocaleLowerCase().includes(text.toLocaleLowerCase()));
+        const response=await fetch('/api/courier/contracts?search='+encodeURIComponent(text),{headers:authHeaders(),redirect:'error'});
+        if(!response.ok)throw new Error('courier search');
+        const data=await response.json();if(!valid())throw new Error('identity changed');
+        return data.contracts;
+      }
+    });
+  }catch(e){if(valid())$("app").textContent='Не удалось открыть форму. Перезапустите приложение; очередь сохранена.';}
+  updateOffBar();
+}
+
 function renderLangs(){
   const t=L();
   $("langs").innerHTML = ["ru","uz","tg"].map(c =>
@@ -2671,7 +2734,7 @@ function themeGlyph(){ return {system:"◐",light:"☀",dark:"☾"}[themeNow()];
 function themeTitle(){ const t=L(); return t.theme+": "+t["theme_"+themeNow()]; }
 function cycleTheme(){
   const next={system:"light",light:"dark",dark:"system"}[themeNow()];
-  try{ if(next==="system") localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY,next); }catch(e){}
+  try{ if(next==="system") localStorage.removeItem(THEME_KEY); else saveProfileValue(THEME_KEY,next); }catch(e){}
   try{ if(next==="system") document.documentElement.removeAttribute("data-theme");
        else document.documentElement.setAttribute("data-theme",next); }catch(e){}
   renderLangs(); toast(themeTitle());
@@ -2682,7 +2745,6 @@ async function setLang(c){
   await boot();
 }
 
-let REDEEMED=false;
 // Экран «заявка отправлена». Выход из него один — подтверждение руководителя.
 // Кнопки «выбрать другого» тут нет намеренно: самовыбор одноразовый, и чужое
 // ФИО правит руководитель. Раньше кнопка была, но не работала — на этом экране
@@ -2694,15 +2756,15 @@ function renderPending(employee, kind){
   // привязки: другие тексты (pending_kind приходит с сервера, октябрь 2026).
   const review=kind==="password_review";
   const acc=kind==="account" || kind==="gps" || review;
-  let leader=false;try{leader=acc&&["manager","security","full","analyst"].includes(localStorage.getItem("account_role"));}catch(e){}
-  const title=review?"Пароль изменён — ждём владельца":acc?"Вход записан":t.pendingtitle;
+  let leader=false;try{leader=acc&&["manager","security","full","analyst"].includes(localStorage.getItem("account_role_sqlite_20261203"));}catch(e){}
+  const title=review?"Пароль изменён — ждём руководителя":acc?"Вход записан":t.pendingtitle;
   const why=leader?"Ваш доступ и телефон подтверждает администратор. Попросите его открыть в Аналитике «Профили и устройства» → «Открыть профиль» напротив вашего ФИО и подтвердить доступ и телефон. Самостоятельно подтвердить своё устройство во «Входе команды» нельзя.":acc?"Профиль и телефон ожидают своего руководителя. Попросите его открыть «Вход команды», сверить ваше ФИО и нажать «Подтвердить телефон». Компьютер для этого не нужен. После подтверждения доступ откроется здесь.":t.pendingwhy;
   const wrong=leader?"После подтверждения администратором нажмите «Проверить снова».":acc?"Проверьте позже кнопкой или спросите руководителя.":t.pendingwrong;
   $("app").innerHTML=`<div class="center" id="pendingAccess" style="padding:24px">
       <div style="font-size:40px;margin-bottom:12px">⏳</div>
       <div>${esc(title)}</div>
       <div class="muted" style="margin-top:8px">${esc(employee||"")}</div>
-      <div class="muted" style="margin-top:12px">${esc(review?'Ваш личный пароль сохранён. Доступ после смены пароля подтверждает владелец. Затем нажмите «Проверить снова».':why)}</div>
+      <div class="muted" style="margin-top:12px">${esc(review?'Ваш личный пароль сохранён. Доступ после смены пароля подтверждает ваш руководитель. Затем нажмите «Проверить снова».':why)}</div>
       <div class="muted" style="margin-top:16px;font-size:12px">${esc(wrong)}</div>
       ${acc?`<button class="btn acc" style="max-width:280px;margin:16px auto 0" onclick="checkPending()">Проверить снова</button>`:""}
     </div>`;
@@ -2716,13 +2778,16 @@ async function checkPending(){
 
 async function boot(){
   if(!await enforceRetention())return;
+  if(!appToken()){
+    renderLangs();
+    renderAppAuthGone();
+    return;
+  }
   const bootStarted=performance.now(); let gen=WIPE_GEN;
   checkShellVersion();
   renderLangs(); hideBottomNav();
   geoProbe();                 // узнаём, дали ли права раньше (не спрашивает, только смотрит)
   tgGeoInit();                // внутри Телеграма — её собственный LocationManager
-  if(!REDEEMED){ REDEEMED=true;                          // код из ссылки входа
-    if((await redeemFromUrl())==="reload") return; }        // страница перезагружается
   // Диплинк из пуша (?tab=digest&d=дата): параметры вычищаются из адреса СРАЗУ
   // — stampTokenUrl сохраняет query, а перезагрузка здесь штатная (обновление
   // оболочки делает location.reload), и человека выбрасывало бы в сводку на
@@ -2752,7 +2817,6 @@ async function boot(){
     // Пока шёл запрос, телефон могли очистить («Выйти», замена входа): поздний
     // ответ не должен вернуть на экран и в хранилище стёртый портфель.
     if(gen!==WIPE_GEN) return;
-    personalizeManifest();   // авторизация удалась → ярлык с этой страницы унесёт вход
     stampTokenUrl();         // …и в самом адресе страницы тоже (iOS берёт любой из двух)
     offerSwap(d);            // открыта новая ссылка входа при живом входе — спросить
     STATE.lang=d.lang||STATE.lang; renderLangs();
@@ -2779,6 +2843,9 @@ async function boot(){
     STATE.roles=d.roles||null;   // роль руководителя: список его сотрудников + текущий
     STATE.mode=bootMode;
     STATE.online=true;
+    await prepareCourier(true);
+    if(gen!==WIPE_GEN)return;
+    if(STATE.courier)STATE.mode='field';
     d._mode=STATE.mode; cacheBootstrap(d);   // снимок с режимом: оффлайн поднимет тот же портфель
     const renderStarted=performance.now();
     // Руководитель открывает приложение в своём режиме (сводка), если сам не
@@ -2791,9 +2858,9 @@ async function boot(){
       contracts:bd.contracts,server_ms:bd.server_ms,
       render_ms:performance.now()-renderStarted,
       download_ms:performance.now()-bootStarted});
-    warmCards();                  // полные карточки всех клиентов в фон-кэш (онлайн)
+    if(!STATE.courier)warmCards(); // courier's assigned canonical cards are cached above
     flushQueue();                 // досыл накопленного оффлайна (визиты/фото/метки)
-    if(!START_TAB_USED && (START_TAB==="digest" || ['manager','security','full'].includes(localStorage.getItem('account_role'))) && STATE.roles && STATE.roles.manager){
+    if(!START_TAB_USED && (START_TAB==="digest" || ['manager','security','full'].includes(localStorage.getItem('account_role_sqlite_20261203'))) && STATE.roles && STATE.roles.manager){
       START_TAB_USED=true;        // одноразово: boot() зовётся и после actAs/setLang
       DG.date=START_DATE||null;
       renderDigest();
@@ -2809,7 +2876,11 @@ async function boot(){
     // Кэш здесь НЕ поднимаем (сервер доступен и отказал): мёртвый вход подменяем
     // кандидатом (новая ссылка, start_url ярлыка), а нечем — стираем портфель с
     // телефона и просим новую ссылку у аналитика (onAuthRejected).
-    if(st===401||st===403) return onAuthRejected();
+    if(st===401||st===403){
+      await onAuthRejected();
+      if(gen===WIPE_GEN&&appToken())$("app").textContent="Не удалось открыть рабочие данные. Повторите при связи.";
+      return;
+    }
     // Сети нет — поднимаемся из оффлайн-снимка портфеля, если он есть.
     const snap = await loadBootstrapSnapshot();
     if(gen!==WIPE_GEN) return;
@@ -2822,6 +2893,9 @@ async function boot(){
       STATE.roles=snap.roles||null;
       STATE.mode=(snap._mode==="soft")?"soft":"field";
       STATE.online=false;
+      await prepareCourier(false);
+      if(gen!==WIPE_GEN)return;
+      if(STATE.courier)STATE.mode='field';
       if(STATE.mode==="soft") renderSoftList(); else renderList();
     }else{
       // Связи нет и снимка портфеля на телефоне ещё нет. Здесь стояла инструкция
@@ -2880,15 +2954,21 @@ function hasLead(){ return !!(STATE.roles && STATE.roles.manager); }
 // Контур «Софт»: портфель по «ответственный Сотрудник СОФТ». У выездников,
 // переведённых УЗБ на звонки, ролей две — переключатель «Выездник | Софт».
 function softRole(){ return !!(STATE.roles && STATE.roles.soft); }
-function canField(){ return hasLead() || (!STATE.roles ? true :
-  (STATE.roles.field===undefined ? !softRole() : !!STATE.roles.field)); }
-function modeKey(){ return "hb_mode:"+currentUid(); }
+function canField(){
+  const roles=STATE.roles;
+  if(roles?.field===false && softRole()) return false;
+  return hasLead() || (!roles ? true : (roles.field===undefined ? !softRole() : !!roles.field));
+}
+function modeKey(){ return "sqlite-mode:"+currentUid(); }
 function storedMode(){
   const can={lead:hasLead(),soft:softRole(),field:canField()};
   let m=""; try{ m=localStorage.getItem(modeKey())||""; }catch(e){}
   if(m==="soft"&&can.soft) return "soft";
   if(m==="lead"&&can.lead) return "lead";
-  if(m==="field"&&can.field) return "field";
+  if(m==="field"){
+    if(can.field) return "field";
+    if(can.soft) return "soft";
+  }
   if(can.soft&&!can.field&&!can.lead) return "soft";   // чистый софтник
   return can.lead?"lead":"field";
 }
@@ -2910,7 +2990,7 @@ async function setMode(m){
   // перевход с загрузкой своего бутстрапа, а не перерисовка на старых данных.
   const allowed=(m==="lead"&&hasLead())||(m==="field"&&canField())||(m==="soft"&&softRole());
   if(!allowed) return;
-  try{ localStorage.setItem(modeKey(), m); }catch(e){}
+  try{ saveProfileValue(modeKey(), m); }catch(e){}
   STATE.mode=m;
   await boot();
 }
@@ -2946,6 +3026,8 @@ function renderList(){
   STATE.cur=null; removeMap(); prStop();
   STATE.mode="field";
   resetScroll();
+  if(STATE.courier){void renderCourier();return;}
+  document.querySelector('.brand').textContent='Хард';
   const t=L();
   const bar=`<div class="lhead"><span class="t">${esc(t.my)}</span><span class="n">${STATE.persons.length}</span></div>`+
     draftsLeftHTML(t);
@@ -3001,7 +3083,7 @@ function renderSoftList(){
   const poolOptions=[...new Set(STATE.persons.flatMap(p=>p.pools||[]))].sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
   if(STATE.softPartner&&!partnerOptions.includes(STATE.softPartner)) STATE.softPartner='';
   if(STATE.softRegistryPool&&!poolOptions.includes(STATE.softRegistryPool)) STATE.softRegistryPool='';
-  const bar=`<div class="lhead"><span class="t">${esc(t.softq)}</span><span class="n">${pool.length}</span></div>`;
+  const bar=managerSwitchHTML()+`<div class="lhead"><span class="t">${esc(t.softq)}</span><span class="n">${pool.length}</span></div>`;
   if(!STATE.persons.length){
     $("app").innerHTML = bar + `<div class="center">${esc(t.nocl)}</div>`;
     setBottomNav(STATE.softFilter||"today"); return;
@@ -3209,7 +3291,7 @@ function drawPanel(){
   else if(STATE.tab==="callform"){
     FORM_TOUCHED.clear(); FORM_CLEARED.clear();
     p.innerHTML=panelCallForm(d,t);
-    try{const saved=JSON.parse(localStorage.getItem("softdraft:"+currentUid()+":"+d.rep)||"null");if(saved&&String(saved.uid)===String(currentUid()))restoreSoftForm(saved);}catch(e){}
+    try{const saved=JSON.parse(localStorage.getItem("sqlite-softdraft:"+currentUid()+":"+d.rep)||"null");if(saved&&String(saved.uid)===String(currentUid()))restoreSoftForm(saved);}catch(e){}
     p.querySelectorAll('input[data-k]').forEach(el=>{
       const mark=()=>{ FORM_TOUCHED.add(el.dataset.k); if(el.value) FORM_CLEARED.delete(el.dataset.k); };
       el.addEventListener('input',mark); el.addEventListener('change',mark);
@@ -3631,7 +3713,7 @@ async function saveCall(){
       cleared_keys:clearedNow,occurred_at,opened_at:STATE.openedAt||occurred_at,
       form_version:FORM_VERSION,at:occurred_at},body);
     if(!result) return;
-    if(result.queued||!result.data.rejected){try{localStorage.removeItem("softdraft:"+currentUid()+":"+rep);}catch(e){}}
+    if(result.queued||!result.data.rejected){try{localStorage.removeItem("sqlite-softdraft:"+currentUid()+":"+rep);}catch(e){}}
     if(!result.queued){
       const j=result.data;
       STATE.online=true; STATE.cur=j.person; storeCard(j.person,rep).catch(()=>{});
@@ -3896,6 +3978,7 @@ function photoHeaders(geo,ext,meta){
   // установленные v12/v13: legacy-ветка сервера отвечает 503 и держит
   // очередь вечно. Нет заголовка = «не знаем», а не «нарушение».
   if(meta){
+    if(meta.visitRef) h["X-Visit-Reference"]=meta.visitRef;
     if(meta.at) h["X-Photo-Shot"]=String(meta.at);
     if(meta.src) h["X-Photo-Source"]=meta.src;
     if(meta.sm!=null) h["X-Photo-Shrunk"]=String(meta.sm);
@@ -3920,7 +4003,9 @@ async function upPhoto(id, live){
   const gen=WIPE_GEN, credential=cacheCredential(), uid=STATE.uid;
   // Намерение «переснять» живёт до первого снимка пачки, только для него и
   // только в пределах своего же КД.
-  const retakeOf=(RETAKE_FOR&&RETAKE_FOR.rep===rep)?RETAKE_FOR.op_id:null;
+  const visitRef=visitPhotoReference(rep);
+  const replacement=RETAKE_FOR?.rep===rep&&RETAKE_FOR.uid===uid?RETAKE_FOR:null;
+  const retakeOf=replacement?.op_id||null;
   RETAKE_FOR=null;
   PHOTO_BUSY++;
   // Важно для iOS: читаем и жмём ВСЕ выбранные файлы сразу, пока
@@ -3935,7 +4020,7 @@ async function upPhoto(id, live){
     const captured=await Promise.allSettled(files.map(async (f,i)=>{
       const bytes=await (f.arrayBuffer?f.arrayBuffer():new Response(f).arrayBuffer());
       if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid) throw new Error("stale photo");
-      const entry={op_id:uuid(),kind:"photo",rep,bytes,mime:f.type||"image/jpeg",
+      const entry={op_id:uuid(),kind:"photo",rep,visit_ref:i===0&&replacement?replacement.visit_ref:visitRef,bytes,mime:f.type||"image/jpeg",
         ext:photoExt(f.name,f.type),geo:null,at:Date.now(),src:live!==false?"camera":"gallery",exif:exifNone()};
       if(i===0&&retakeOf)entry.replaces_op_id=retakeOf;
       PHOTO_PREPARING.add(entry.op_id);staged.push(entry);
@@ -4022,7 +4107,7 @@ async function sendPhoto(rep,p,live,retakeOf,deferNetwork=false){
   try{
     const r=await fetch("/api/photo?rep="+enc(rep)+"&op="+op_id,
       {method:"POST",signal:ctl.signal,redirect:"error",headers:photoHeaders(geo,ext2,
-         {at,src:entry.src,sm:p.exif&&p.exif.sm,exif:p.exif}),body:bytes});
+         {at,src:entry.src,sm:p.exif&&p.exif.sm,exif:p.exif,visitRef:entry.visit_ref}),body:bytes});
     if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid) return;
     if(r.ok){
       const j=await r.json();
@@ -4363,14 +4448,14 @@ async function geoProbe(){
 const PR={rep:null,session:null,buf:[],watch:null,timer:null,last:null,lastTs:0,
           openedAt:0,fgSince:0,fgMs:0,openGeo:null,onlineOpen:null};
 const PR_MAX=240, PR_MIN_MS=30000, PR_MIN_M=25;
-function prKey(rep){ return "hb_presence:"+currentUid()+":"+rep; }
+function prKey(rep){ return "sqlite-presence:"+currentUid()+":"+rep; }
 function prLoad(rep){ try{ const s=localStorage.getItem(prKey(rep)); return s?JSON.parse(s):null; }catch(e){ return null; } }
 function prClear(rep){ try{ localStorage.removeItem(prKey(rep)); }catch(e){} }
 function prOnline(){ return STATE.online!==false && (typeof navigator.onLine!=="boolean" || navigator.onLine); }
 function prFg(){ return PR.fgMs+(PR.fgSince?Date.now()-PR.fgSince:0); }
 function prSave(){
   if(!PR.rep) return;
-  try{ localStorage.setItem(prKey(PR.rep), JSON.stringify({session:PR.session, opened_at:PR.openedAt,
+  try{ saveProfileValue(prKey(PR.rep), JSON.stringify({session:PR.session, opened_at:PR.openedAt,
     open_geo:PR.openGeo, online_open:PR.onlineOpen, fg_ms:prFg(), buf:PR.buf.slice(-PR_MAX)})); }catch(e){}
 }
 function prPush(p, kind){
@@ -4420,6 +4505,26 @@ function prStop(){
   if(PR.fgSince){ PR.fgMs+=Date.now()-PR.fgSince; PR.fgSince=0; }
   prSave();
   PR.rep=null; PR.session=null; PR.buf=[]; PR.openGeo=null;
+}
+// Повтор загрузки этой вкладки сохраняет форму. В новой вкладке начинается отдельная форма.
+const VISIT_REFERENCES=new Map();
+const RESUME_VISIT_REFERENCE=performance.getEntriesByType("navigation")[0]?.type==="reload";
+function visitReferenceKey(rep){ return "sqlite-draft:visit-ref:"+currentUid()+":"+rep; }
+function visitPhotoReference(rep){
+  const key=visitReferenceKey(rep);
+  if(VISIT_REFERENCES.has(key)) return VISIT_REFERENCES.get(key);
+  let ref;
+  if(RESUME_VISIT_REFERENCE){ try{ ref=sessionStorage.getItem(key); }catch(e){} }
+  ref=ref||uuid();
+  VISIT_REFERENCES.set(key,ref);
+  try{ sessionStorage.setItem(key,ref); }catch(e){}
+  return ref;
+}
+function clearVisitReference(rep,ref){
+  const key=visitReferenceKey(rep);
+  if(VISIT_REFERENCES.get(key)!==ref) return;
+  VISIT_REFERENCES.delete(key);
+  try{ sessionStorage.removeItem(key); }catch(e){}
 }
 // Что уезжает с «Сохранить выезд» (и в очередь): сессия, следы, точка открытия,
 // связь при открытии и сколько минут приложение было на экране.
@@ -4535,13 +4640,13 @@ const PHOTO_SETTLE_MS=25000, PHOTO_SETTLE_STEP_MS=500;
 
 // Снимки этого КД, которые сервер ещё не подтвердил. failed — отклонённые
 // сервером (их ждать бессмысленно, они ждут пересъёмки).
-async function pendingPhotos(rep){
+async function pendingPhotos(rep,visitRef){
   let items=[]; try{ items=(await IDB.all("queue"))||[]; }catch(e){ return 0; }
-  return items.filter(it=>it.kind==="photo"&&it.rep===rep&&!it.failed).length;
+  return items.filter(it=>it.kind==="photo"&&it.rep===rep&&!it.failed&&(visitRef===undefined||(it.visit_ref===visitRef&&queueBelongs(it)))).length;
 }
 
-async function waitPhotosSettled(rep){
-  let left=await pendingPhotos(rep);
+async function waitPhotosSettled(rep,visitRef){
+  let left=await pendingPhotos(rep,visitRef);
   if(!left&&!PHOTO_BUSY&&!PHOTO_PREPARING.size) return 0;
   const until=Date.now()+PHOTO_SETTLE_MS;
   let told=false;
@@ -4553,12 +4658,12 @@ async function waitPhotosSettled(rep){
       // порядок держит сама очередь (фото записано раньше визита).
       if(!STATE.online) break;
     }
-    left=await pendingPhotos(rep);
+    left=await pendingPhotos(rep,visitRef);
     if(!left&&!PHOTO_BUSY&&!PHOTO_PREPARING.size&&!PHOTO_INFLIGHT.size) return 0;
     if(!told){ told=true; toast(L().photosending); }
     await new Promise(r=>setTimeout(r,PHOTO_SETTLE_STEP_MS));
   }
-  return await pendingPhotos(rep);
+  return await pendingPhotos(rep,visitRef);
 }
 
 // Кнопка гасится на всё время отправки: grabGeo ждёт точку до 4 секунд, и за эту паузу
@@ -4618,13 +4723,13 @@ async function saveVisit(){
   SAVING=true;
   const btn=$("savebtn"); if(btn) btn.disabled=true;
   try{
-    const rep=STATE.cur.rep, op_id=uuid();
+    const rep=STATE.cur.rep, op_id=uuid(), visitRef=visitPhotoReference(rep);
     const geo=await ensureVisitGeo();
     if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid) return;
     if(!geo && visitGeoRequired()) return;
     // Сначала фото, потом карточка: иначе руководителю уйдёт «📸 без фото» по
     // визиту, снимок которого догрузится через пару секунд.
-    const photos_pending=await waitPhotosSettled(rep);
+    const photos_pending=await waitPhotosSettled(rep,visitRef);
     if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid) return;
     // occurred_at — КОГДА выезд отработан. Онлайн это «сейчас», но та же форма
     // уходит в очередь и может доехать через сутки-двое (в горах под Худжандом
@@ -4639,13 +4744,14 @@ async function saveVisit(){
     if(geo) body.geo=geo;
     // Следы выезда (сессия карточки, точки, точка открытия, связь, экран) —
     // одинаково в онлайн-тело и в запись очереди: pr снимается СЕЙЧАС.
-    const pr=prPayload(rep);
+    const pr={...prPayload(rep),visit_ref:visitRef};
     Object.assign(body, pr);
     const result=await submitSavedOperation({op_id, kind:"save", rep, values, input_keys,
       cleared_keys:clearedNow, photos_pending, occurred_at,
       opened_at:STATE.openedAt||occurred_at,
-      form_version:FORM_VERSION, geo, pr, at:occurred_at},body);
+      form_version:FORM_VERSION, geo, pr, visit_body:body, at:occurred_at},body);
     if(!result) return;
+    clearVisitReference(rep,pr.visit_ref);
     if(!result.queued){
       const j=result.data;
       STATE.online=true; STATE.cur=j.person; storeCard(j.person,rep).catch(()=>{});
@@ -4694,7 +4800,7 @@ function currentUid(){
   try{ if(TG&&TG.initDataUnsafe&&TG.initDataUnsafe.user) return TG.initDataUnsafe.user.id; }catch(e){}
   return new URLSearchParams(location.search).get("dev_uid") || "anon";
 }
-function draftKey(rep){ return "draft:"+currentUid()+":"+rep; }
+function draftKey(rep){ return "sqlite-draft:"+currentUid()+":"+rep; }
 
 // В payload попадают только явно затронутые пользователем контролы. Это отделяет
 // локальный черновик от старого master-prefill в кэшированной карточке.
@@ -4732,14 +4838,14 @@ function clearDraft(rep){ try{ localStorage.removeItem(draftKey(rep)); }catch(e)
 function saveDraft(){
   if(STATE.cur&&STATE.tab==="callform"){
     const draft=captureSoftForm();
-    try{localStorage.setItem("softdraft:"+currentUid()+":"+STATE.cur.rep,JSON.stringify({...draft,uid:currentUid(),rep:STATE.cur.rep,at:Date.now()}));}
+    try{saveProfileValue("sqlite-softdraft:"+currentUid()+":"+STATE.cur.rep,JSON.stringify({...draft,uid:currentUid(),rep:STATE.cur.rep,at:Date.now()}));}
     catch(e){toast(recoveryText('draftfail'));return false;}
     return true;
   }
   if(!formVisible()) return;   // не читать DOM другой вкладки — иначе затрём черновик пустотой
   const v=readForm(), key=draftKey(STATE.cur.rep);
   try{
-    if(Object.keys(v).length) localStorage.setItem(
+    if(Object.keys(v).length) saveProfileValue(
       key, JSON.stringify({v, keys:[...FORM_TOUCHED], at:Date.now()}));
     else localStorage.removeItem(key);
   }catch(e){return false;}
@@ -4758,7 +4864,7 @@ function appendToDraft(rep, text){
   d.v=d.v||{}; d.v.visit_comment = prev ? (prev+" "+text) : text;
   d.keys=[...new Set([...(d.keys||[]), "visit_comment"])];
   d.at=Date.now();
-  try{ localStorage.setItem(draftKey(rep), JSON.stringify(d)); }catch(e){}
+  try{ saveProfileValue(draftKey(rep), JSON.stringify(d)); }catch(e){}
 }
 
 function onFormChange(event){
@@ -4877,7 +4983,7 @@ async function refreshData(force=false){
     // Роль софта отозвали (переназначили ответственного): софт-экран с полевым
     // портфелем плодил бы 404 на каждом звонке — тихо возвращаемся в выезды.
     if(STATE.mode==="soft" && !(d.roles&&d.roles.soft)){
-      try{ localStorage.setItem(modeKey(), "field"); }catch(e){}
+      try{ saveProfileValue(modeKey(), "field"); }catch(e){}
       STATE.mode="field"; return boot();
     }
     setMeta(d.meta, true); STATE.persons=d.persons; STATE.kind=d.kind||"agent";
@@ -4939,7 +5045,16 @@ setInterval(async()=>{
 // invalidate only this tab's memory and DOM before reload. Do not wipe IDB or
 // localStorage: the other tab may already be writing the new person's data.
 function sharedLoginChanged(event){
-  if(event.storageArea!==localStorage || (event.key!=="app_token" && event.key!==null)) return;
+  if(event.storageArea!==localStorage)return;
+  if([CACHE_EPOCH_KEY,EXPIRY_KEY,ERASURE_KEY,"app_token_sqlite_20261203",null].includes(event.key)&&!profileEpochCurrent()){
+    WIPE_GEN++;
+    try{hideBottomNav(); $("app").innerHTML="";}catch(e){}
+    try{clearTimeout(draftTimer);draftDirty=false;stopAutoSync();stopNavWatch();prStop();}catch(e){}
+    STATE.cur=null;STATE.persons=[];STATE.roles=null;STATE.uid=null;STATE.employee="";STATE.ownerNames=[];STATE.ownerUid=null;
+    recoverAfterPeerErasure();
+    return;
+  }
+  if(event.key!=="app_token_sqlite_20261203" && event.key!==null)return;
   if(event.key!==null && event.oldValue===event.newValue) return;
   // The old form still belongs to the old UID until we clear its DOM. Flush
   // the delayed Hard/Soft edit synchronously, then preserve that UID-labelled
@@ -5412,56 +5527,101 @@ function dgAssignScreen(j,b){
 // (/api/manager/app_link(s), app_revoke): чужое ФИО он не пропустит. В onclick —
 // только индексы в DG.links (апостроф в ФИО, см. правило вкладки выше).
 function dgAccountEntries(j,b){
-  DG.accountEntries=(j.entered||[]).slice().sort((a,b)=>Number((b.devices||[]).some(d=>d.status==="pending"))-Number((a.devices||[]).some(d=>d.status==="pending")));
-  const pending=DG.accountEntries.reduce((n,r)=>n+(r.devices||[]).filter(d=>d.status==="pending").length,0);
-  b.innerHTML=`<button class="back" onclick="dgGo('stats')">‹ к сводке</button>`+
-    dgTop("Вход команды",pending?"Ждут подтверждения: "+pending:"Все заявки обработаны")+
-    `<details class="box"><summary>Как подтвердить вход</summary><p>Сотрудник регистрируется или входит на телефоне либо ПК. Сверьте личность и подтвердите заявку. Для ПК лично проверьте сотрудника за компьютером. Прежнее устройство того же вида будет отключено.</p></details>
-     <button class="btn" onclick="dgLoad()">Обновить</button>
-     <label class="fld" for="team-entry-search">Поиск профиля</label><input id="team-entry-search" type="search" style="${AUTH_INPUT_CSS}" placeholder="ФИО, логин, офис или устройство" value="${esc(DG.entryQuery||'')}" oninput="DG.entryQuery=this.value;dgAccountEntriesDraw()">
-     <div id="team-entry-pending"></div><details id="team-entry-all" ${DG.entryExpanded||DG.entryQuery?'open':''} ontoggle="DG.entryExpanded=this.open"><summary>Все профили команды (${DG.accountEntries.length})</summary><div id="team-entry-list"></div></details>`;
+  DG.accountEntries=(j.employees||j.entered||[]).slice();DG.entryResources=j.resources||{};
+  const all=DG.accountEntries,summary=j.summary||{},pending=all.reduce((n,r)=>n+(r.devices||[]).filter(d=>d.status==='pending').length,0);
+  b.innerHTML=`<button class="back" onclick="dgGo('stats')">‹ к сводке</button>`+dgTop('Вход команды','Доступ и устройства')+
+    `<div class="row2"><button class="box" onclick="DG.entryFilter='';dgAccountEntriesDraw()">В команде · ${all.length}</button><button class="box" onclick="DG.entryFilter='pending';dgAccountEntriesDraw()">Заявки · ${pending}</button><button class="box" onclick="DG.entryFilter='unregistered';dgAccountEntriesDraw()">Без профиля · ${summary.unregistered||0}</button><button class="box" onclick="DG.entryFilter='ready';dgAccountEntriesDraw()">С доступом · ${summary.ready||0}</button></div>
+     <div class="row2"><button class="btn" onclick="dgLoad()">Обновить</button><button class="btn" onclick="dgEntryCopyLogins()">Скопировать логины</button></div>
+     <label class="fld" for="team-entry-search">Поиск сотрудника</label><input id="team-entry-search" type="search" style="${AUTH_INPUT_CSS}" placeholder="ФИО, логин, офис или устройство" value="${esc(DG.entryQuery||'')}" oninput="DG.entryQuery=this.value;dgAccountEntriesDraw()">
+     <div class="row2"><select id="team-entry-state" aria-label="Состояние входа" onchange="DG.entryFilter=this.value;dgAccountEntriesDraw()"><option value="">Все состояния</option><option value="pending">Заявки устройств</option><option value="unregistered">Без профиля</option><option value="ready">С доступом</option><option value="attention">Требуют внимания</option><option value="no_phone">Нет телефона</option><option value="no_desktop">Нет ПК</option><option value="updates">Нужно обновление</option></select>
+     <select aria-label="Направление" onchange="DG.entryProduct=this.value;dgAccountEntriesDraw()"><option value="">Хард и Софт</option><option value="hard" ${DG.entryProduct==='hard'?'selected':''}>Хард</option><option value="soft" ${DG.entryProduct==='soft'?'selected':''}>Софт</option></select></div>
+     <p class="muted">Последняя связь — обращение устройства к серверу. Обновлено ${esc(dgWhen(j.generated_at))}.</p>
+     <div id="team-entry-pending"></div><h3>Сотрудники</h3><div id="team-entry-list"></div>`;
   dgAccountEntriesDraw();
 }
 function accountSearchText(value){return String(value||'').normalize('NFKC').toLowerCase().replace(/ё/g,'е');}
 function accountEntryStatus(row){
-  if(row.password_review_pending)return row.must_change_password?'Сотрудник меняет временный пароль':'Пароль: ждёт владельца';
-  return {active:'Доступ открыт',awaiting:'Ждёт подтверждения',disabled:'Доступ закрыт',blocked:'Заблокирован'}[row.status]||row.status||'';
+  const labels={ready:'Доступ открыт',unregistered:'Нет профиля',pending:'Заявка устройства',password_change:'Смена временного пароля',password_review:'Подтвердить после смены пароля',awaiting:'Ждёт первого входа',no_device:'Нет действующего устройства',disabled:'Профиль отключён',inactive:'Сотрудник отключён',locked:'Временная блокировка',identity_conflict:'Проверить сопоставление'};
+  return labels[row.state]||{active:'Доступ открыт',awaiting:'Ждёт подтверждения',disabled:'Доступ закрыт',blocked:'Заблокирован'}[row.status]||row.status||'';
+}
+function dgEntryRows(){
+  const words=accountSearchText(DG.entryQuery).trim().split(/\s+/).filter(Boolean),filter=DG.entryFilter||'';
+  return (DG.accountEntries||[]).map((row,i)=>({row,i})).filter(({row})=>{
+    const text=accountSearchText([row.employee,row.username,row.office,accountEntryStatus(row),...(row.devices||[]).map(d=>d.label)].join(' '));
+    if(!words.every(word=>text.includes(word))||DG.entryProduct&&!(row.products||[]).includes(DG.entryProduct))return false;
+    return !filter||filter==='ready'&&row.ready||filter==='pending'&&(row.devices||[]).some(d=>d.status==='pending')||filter==='attention'&&!row.ready||filter==='no_phone'&&!row.phone||filter==='no_desktop'&&!row.desktop||filter==='updates'&&(row.devices||[]).some(d=>d.update_available)||row.state===filter;
+  });
 }
 function dgAccountEntriesDraw(){
   const pending=$('team-entry-pending'),list=$('team-entry-list');if(!pending||!list)return;
-  const words=accountSearchText(DG.entryQuery).trim().split(/\s+/).filter(Boolean);
-  const rows=(DG.accountEntries||[]).map((row,i)=>({row,i})).filter(({row})=>{
-    const text=accountSearchText([row.employee,row.username,row.office,accountEntryStatus(row),...(row.devices||[]).map(d=>d.label)].join(' '));
-    return words.every(word=>text.includes(word));
-  });
-  const device=(row,i,d,k)=>`<div class="box"><b>${esc(d.kind==='phone'?'Телефон':'Компьютер')}</b><div>${esc(d.label||'Устройство')}</div><div class="muted">${esc(d.status==='active'?'Подтверждён':d.status==='pending'?'Ждёт подтверждения':'Отозван')}${d.last_seen?' · '+esc(dgWhen(d.last_seen)):''}</div><div class="muted">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия пока не сообщалась')}</div>${row.can_approve&&d.status==='pending'?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:''}</div>`;
-  const waiting=rows.filter(({row})=>row.password_review_pending||(row.devices||[]).some(d=>d.status==='pending'));
-  pending.innerHTML='<h3>Ждут подтверждения</h3>'+ (waiting.map(({row,i})=>`<div class="lrow"><b>${esc(row.employee)}</b><div class="psub">Логин: ${esc(row.username)} · ${esc(accountEntryStatus(row))}</div>${(row.devices||[]).map((d,k)=>d.status==='pending'?device(row,i,d,k):'').join('')}</div>`).join('')||'<p class="muted">Нет заявок по этому отбору</p>');
-  list.innerHTML=rows.map(({row,i})=>`<details class="lrow"><summary><b>${esc(row.employee)}</b><div class="psub">${esc(row.username)} · ${esc(row.office||'')} · ${esc(accountEntryStatus(row))}</div></summary><p>Логин: <b>${esc(row.username)}</b></p>${['phone','desktop'].map(kind=>(row.devices||[]).some(d=>d.kind===kind)?(row.devices||[]).map((d,k)=>d.kind===kind?device(row,i,d,k):'').join(''):`<p>${kind==='phone'?'Телефон':'Компьютер'}: нет заявки</p>`).join('')}${row.can_reset_password?`<button class="btn" onclick="dgResetAccountPassword(${i})">Сменить пароль</button>`:''}</details>`).join('')||'<p class="muted">Профили не найдены</p>';
-  if(words.length)$('team-entry-all').open=true;
+  const rows=dgEntryRows();if($('team-entry-state'))$('team-entry-state').value=DG.entryFilter||'';
+  const waiting=rows.filter(({row})=>(row.devices||[]).some(d=>d.status==='pending'));
+  pending.innerHTML=waiting.length?'<h3>Ждут подтверждения</h3>'+waiting.map(({row,i})=>`<div class="box"><b>${esc(row.employee)}</b>${(row.devices||[]).map((d,k)=>d.status==='pending'?`<div class="lrow">${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'')}${row.can_approve?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:`<p class="muted">${esc(row.state_reason||'Подтверждает свой руководитель')}</p>`}</div>`:'').join('')}</div>`).join(''):'';
+  list.innerHTML=rows.map(({row,i})=>`<details class="lrow" ontoggle="if(this.open)dgEntryProfile(${i},this)"><summary><b>${esc(row.employee)}</b><div class="psub">${esc(row.username||'Профиль не создан')} · ${esc(row.office||'Офис не указан')}</div><div class="psub">${esc(accountEntryStatus(row))}</div><div class="psub">${['phone','desktop'].map(kind=>{const ds=(row.devices||[]).filter(d=>d.kind===kind);return (kind==='phone'?'Телефон':'ПК')+': '+(!ds.length?'нет заявки':ds.some(d=>d.status==='pending')?'ждёт подтверждения':'подтверждён');}).map(esc).join(' · ')}</div></summary><div data-entry-body><p class="muted">Загрузка профиля…</p></div></details>`).join('')||`<p class="muted">${(DG.accountEntries||[]).length?'Нет сотрудников по выбранным условиям.':'В области доступа нет сотрудников. Администратору нужно проверить состав команды, офис или направление руководителя.'}</p>`;
 }
+function dgEntryInstruction(i){
+  const row=DG.accountEntries[i],res=DG.entryResources||{};
+  const lines=[row.employee,row.username?'Логин: '+row.username:'Зарегистрируйте личный профиль и выберите своё ФИО.','Телефон: '+(res.login_url||'https://hard.rimborso.ru/')];
+  for(const p of row.products||[])if(res.downloads?.[p])lines.push((p==='hard'?'Хард':'Софт')+': '+res.downloads[p].url);
+  lines.push('Войдите по личному паролю и сообщите руководителю о заявке устройства. Для подтверждения ПК руководитель лично сверяет сотрудника и компьютер.');
+  return dgCopyText(lines.join('\n'));
+}
+function dgEntryCopyLogins(){return dgCopyText(dgEntryRows().filter(x=>x.row.username).map(x=>x.row.employee+' — '+x.row.username).join('\n'));}
+async function dgEntryProfile(i,details){
+  if(details.dataset.loaded)return;details.dataset.loaded='loading';const row=DG.accountEntries[i],name=row.employee,seq=DG.seq;
+  try{
+    const result=await api('/api/manager/entry_profile?employee='+encodeURIComponent(name));
+    if(!details.isConnected||DG.seq!==seq||DG.accountEntries[i]?.employee!==name)return;
+    const profile=result.employee;DG.accountEntries[i]=profile;
+    const res=DG.entryResources||{};
+    const device=(d,k)=>`<div class="box"><b>${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'Устройство')}</b><div class="muted">${esc({active:'Подтверждён',pending:'Ждёт подтверждения',revoked:'Отозван'}[d.status]||d.status)}</div><div class="muted">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия не сообщалась')}</div><div class="muted">${d.last_seen?'Последняя связь: '+esc(dgWhen(d.last_seen)):'Связь не зафиксирована'}</div>${d.update_available?`<p>Доступно обновление ${esc(d.recommended_version)}. Сохраните работу и обновите приложение.</p>`:''}${profile.can_approve&&d.status==='pending'?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:''}${d.can_revoke?`<button class="btn" onclick="dgEntryRevoke(${i},${k},this)">Отозвать устройство</button>`:''}</div>`;
+    const historyLabel=h=>({login:'Вход',login_failed:'Ошибка входа',account:'Профиль',device:'Устройство',phone_identity:'Сверка телефона',pc_observation:'Сверка ПК',password_reset:'Сброс пароля',owner_password_reset:'Сброс администратором',password:'Смена пароля',logout:'Выход'}[h.action||h.kind]||h.action||h.kind);
+    details.querySelector('[data-entry-body]').innerHTML=`<p>${esc(profile.state_reason||'')}</p>${profile.username?`<p>Логин: <b>${esc(profile.username)}</b> <button class="btn" onclick="dgCopyText(DG.accountEntries[${i}].username)">Копировать логин</button></p>`:''}<button class="btn" onclick="dgEntryInstruction(${i})">Скопировать инструкцию входа</button>
+      ${(profile.products||[]).filter(p=>res.downloads?.[p]).map(p=>`<p><a href="${esc(res.downloads[p].url)}" target="_blank" rel="noreferrer">Установщик ${p==='hard'?'Хард':'Софт'} ${esc(res.downloads[p].version)}</a></p>`).join('')}
+      ${['phone','desktop'].map(kind=>(profile.devices||[]).some(d=>d.kind===kind)?(profile.devices||[]).map((d,k)=>d.kind===kind?device(d,k):'').join(''):`<p>${kind==='phone'?'Телефон':'Компьютер'}: нет заявки.</p>`).join('')}
+      ${profile.can_reset_password?`<button class="btn" onclick="dgResetAccountPassword(${i})">Сменить пароль</button>`:''}
+      ${!profile.can_approve&&profile.username?`<p class="muted">${esc(profile.action_reason||'')}</p>`:''}
+      <details><summary>История входов и решений · ${(profile.history||[]).length}</summary>${(profile.history||[]).map(h=>`<div class="lrow">${esc(historyLabel(h))}<div class="psub">${esc(dgWhen(h.at))}${h.decision?' · '+esc({approved:'Подтверждено',denied:'Отказано',pending:'Ожидание',revoked:'Отозвано'}[h.decision]||h.decision):''}${h.label?' · '+esc(h.label):''}</div></div>`).join('')||'<p class="muted">Истории пока нет.</p>'}</details>
+      ${(profile.past_devices||[]).length?'<details><summary>Отозванные устройства</summary>'+profile.past_devices.map(d=>'<div class="lrow">'+esc(d.label)+' · '+esc(dgWhen(d.revoked_at))+'</div>').join('')+'</details>':''}`;
+    details.dataset.loaded='yes';
+  }catch(e){if(details.isConnected){details.dataset.loaded='';details.querySelector('[data-entry-body]').innerHTML='<p>Профиль не загрузился. Закройте и откройте его ещё раз.</p>';}}
+}
+async function dgEntryRevoke(i,k,button){
+  const row=DG.accountEntries[i],device=row?.devices?.[k];if(!device?.can_revoke||button.disabled)return;
+  if(!await dgConfirmAccountDevice(row.employee+': '+(device.label||'устройство')+'. Вход будет закрыт, для повторного входа потребуется новое подтверждение. Сначала сотруднику нужно отправить неотправленную работу.','Отозвать устройство','Отозвать'))return;
+  button.disabled=true;
+  try{
+    const result=await api('/api/manager/entry_revoke',{method:'POST',body:JSON.stringify({username:row.username,account_id:row.account_id,device_id:device.id,operation_id:'entry-revoke-'+uuid()})});
+    if(!result?.ok)throw new Error(result?.error||'Результат не подтверждён');toast('Устройство отозвано');await dgLoad();
+  }catch(e){toast(e.detail||'Результат не подтверждён. Обновите профиль.');}
+  finally{if(button.isConnected)button.disabled=false;}
+}
+
 function dgResetAccountPassword(i){
   const row=(DG.accountEntries||[])[i];if(!row?.can_reset_password||$('accountresetsheet'))return;
   const operationId='manager-reset-'+uuid();
-  askSheet('accountresetsheet',`<h3>Сменить пароль</h3><p>${esc(row.employee)} · ${esc(row.username)}</p><p>Текущие входы будут закрыты. При проверке отзыва устройства удалят локальные данные и неотправленную работу. Сначала дождитесь отправки очередей. Передайте временный пароль сотруднику: он задаст личный, затем владелец подтвердит доступ.</p><form id="team-reset-form"><label>Временный пароль<input id="team-reset-password" type="password" minlength="8" autocomplete="new-password" required></label><label>Повтор пароля<input id="team-reset-repeat" type="password" minlength="8" autocomplete="new-password" required></label><p id="team-reset-error" role="status"></p><button class="btn acc" type="submit">Сменить и передать на подтверждение</button><button class="btn" type="button" onclick="closeAsk('accountresetsheet')">Отмена</button></form>`);
+  let submitted=null;
+  askSheet('accountresetsheet',`<h3>Сменить пароль</h3><p>${esc(row.employee)} · ${esc(row.username)}</p><p>Текущие входы будут закрыты. При проверке отзыва устройства удалят локальные данные и неотправленную работу. Сначала дождитесь отправки очередей. Передайте новый постоянный пароль сотруднику лично.</p><form id="team-reset-form"><label>Новый постоянный пароль<input id="team-reset-password" type="password" minlength="8" autocomplete="new-password" required></label><label>Повтор пароля<input id="team-reset-repeat" type="password" minlength="8" autocomplete="new-password" required></label><p id="team-reset-error" role="status"></p><button class="btn acc" type="submit">Установить пароль</button><button class="btn" type="button" onclick="closeAsk('accountresetsheet')">Отмена</button></form>`);
   $('team-reset-form').onsubmit=async event=>{
     event.preventDefault();const input=$('team-reset-password'),repeat=$('team-reset-repeat'),error=$('team-reset-error'),button=event.target.querySelector('[type=submit]');
     if(button.disabled)return;
     if(input.value!==repeat.value){error.textContent='Пароли не совпадают.';return;}
+    if(!/[A-Za-zА-Яа-я]/.test(input.value)||!/[0-9]/.test(input.value)){error.textContent='В пароле нужны буква и цифра.';return;}
+    submitted=submitted??input.value;input.readOnly=repeat.readOnly=true;
     button.disabled=true;error.textContent='';
     try{
-      const result=await api('/api/manager/account_reset',{method:'POST',body:JSON.stringify({username:row.username,password:input.value,operation_id:operationId})});
+      const result=await api('/api/manager/account_reset',{method:'POST',body:JSON.stringify({username:row.username,password:submitted,operation_id:operationId})});
       if(!result?.ok)throw new Error(result?.error||'Смена не подтверждена');
-      input.value='';repeat.value='';closeAsk('accountresetsheet');toast('Доступ ожидает владельца');await dgLoad();
+      input.value='';repeat.value='';closeAsk('accountresetsheet');toast('Новый пароль установлен. Передайте его сотруднику.');await dgLoad();
     }catch(e){error.textContent=e.detail||'Результат не подтверждён. Обновите список; повтор этой операции безопасен.';}
     finally{if(button.isConnected)button.disabled=false;}
   };
   $('team-reset-password').focus();
 }
-function dgConfirmAccountDevice(message){
+function dgConfirmAccountDevice(message,title="Подтвердить вход",confirm="Подтвердить"){
   return new Promise(resolve=>{
-    askSheet("accountapprovesheet",`<h3 id="account-approve-title">Подтвердить вход</h3><p>${esc(message)}</p>
-      <div class="row2"><button class="btn" data-cancel>Отмена</button><button class="btn acc" data-confirm>Подтвердить</button></div>`);
+    askSheet("accountapprovesheet",`<h3 id="account-approve-title">${esc(title)}</h3><p>${esc(message)}</p>
+      <div class="row2"><button class="btn" data-cancel>Отмена</button><button class="btn acc" data-confirm>${esc(confirm)}</button></div>`);
     const sheet=$("accountapprovesheet"),body=sheet.querySelector(".pickbody");
     body.setAttribute("role","dialog");body.setAttribute("aria-modal","true");body.setAttribute("aria-labelledby","account-approve-title");
     let answered=false;
@@ -5792,7 +5952,7 @@ function dgFunnel(t,rg){
     (обещавших: ${f.ptp_persons||0})${partial?" · до 15.09 анкета есть только у последних выездов":""}</div></div></details>`;
 }
 function dgFoldOpen(){ try{ return localStorage.getItem("hb_funnel_open")==="1"; }catch(e){ return false; } }
-function dgFoldSave(on){ try{ localStorage.setItem("hb_funnel_open", on?"1":"0"); }catch(e){} }
+function dgFoldSave(on){ try{ saveProfileValue("hb_funnel_open", on?"1":"0"); }catch(e){} }
 function dgBars(days,field="visits"){
   const mx=Math.max(1,...days.map(d=>d[field]||0));
   const bars=days.map((d,i)=>`<button class="${d.weekend?"we":""}" title="${esc(d.label)}: ${d[field]||0}"
@@ -6771,7 +6931,7 @@ function pickPortfolio(i){
   if(!e) return;
   // После переключения boot() откроет тот режим, что выбран: портфель выбирают
   // из «Выездника» — туда и вернуться.
-  try{ localStorage.setItem(modeKey(), "field"); }catch(ex){}
+  try{ saveProfileValue(modeKey(), "field"); }catch(ex){}
   actAs(e);
 }
 
@@ -6801,7 +6961,7 @@ async function actAs(employee){
 // Раньше карточки тянулись молча, и выездник уезжал в поле не зная, докачалось ли.
 // Теперь виден прогресс, итог и время последней загрузки — а при обрыве понятно,
 // что кэш неполный и надо повторить, пока сеть ещё есть.
-const WARM_KEY = "hb_warm_at";
+const WARM_KEY = "hb_warm_at_sqlite_20261203";
 
 function warmBar(html){ const el=$("warmbar"); if(el) el.innerHTML=html; }
 
@@ -6921,7 +7081,7 @@ async function initNavMap(d){
 // Копим точки в памяти и отправляем пачками. Что не ушло (в поле сеть рвётся
 // постоянно) — переживает закрытие аппы в localStorage и досылается при следующем
 // запуске. Сервер идемпотентен по (session_id, ts), поэтому повторы безопасны.
-const TRACK_KEY="hb_track_queue", TRACK_FLUSH_N=10, TRACK_FLUSH_MS=30000, TRACK_MIN_M=15;
+const TRACK_KEY="hb_track_queue_sqlite_20261203", TRACK_FLUSH_N=10, TRACK_FLUSH_MS=30000, TRACK_MIN_M=15;
 
 function trackQueue(){
   let q=[]; try{ q=JSON.parse(localStorage.getItem(TRACK_KEY)||"[]"); }catch(e){ return []; }
@@ -6932,7 +7092,7 @@ function trackQueue(){
   if(patched) trackQueueSet(q);
   return q;
 }
-function trackQueueSet(q){ try{ localStorage.setItem(TRACK_KEY, JSON.stringify(q)); return true; }
+function trackQueueSet(q){ try{ saveProfileValue(TRACK_KEY, JSON.stringify(q)); return true; }
   catch(e){ navShowBanner("Не удалось сохранить трек на телефоне. Освободите место; держите приложение открытым до отправки."); return false; } }
 
 function trackPersist(){
@@ -7005,7 +7165,7 @@ function onNavPosErr(){ navShowBanner(L().nogeo); }
 // «пульс» раз в 10 минут на стоянке — чтобы пауза не выглядела пропавшей записью.
 // Не ушедшее живёт в localStorage и доезжает позже, тем же механизмом, что трек
 // поездки (сервер идемпотентен по session_id+ts).
-const DAY_KEY="hb_day_queue", DAY_ON_KEY="hb_day_on",
+const DAY_KEY="hb_day_queue_sqlite_20261203", DAY_ON_KEY="hb_day_on_sqlite_20261203",
       DAY_FLUSH_N=20, DAY_FLUSH_MS=60000, DAY_MIN_M=25, DAY_PULSE_MS=600000;
 const DAY={on:false, session:"", watchId:null, timer:null, lastPos:null, lastMs:0,
            buf:[], points:0, km:0, started:null, wake:null, error:"", draining:false, owner:""};
@@ -7018,7 +7178,7 @@ function dayQueue(){
   return q;
 }
 function dayQueueSet(q){
-  try{ localStorage.setItem(DAY_KEY, JSON.stringify(q)); return true; }
+  try{ saveProfileValue(DAY_KEY, JSON.stringify(q)); return true; }
   catch(e){ DAY.error="Не удалось сохранить точки на телефоне. Освободите место; держите приложение открытым до отправки."; dayRenderStatus(); return false; }
 }
 function dayPersist(){
@@ -7030,7 +7190,7 @@ function dayPersist(){
 }
 
 function daySaveOn(){
-  try{ localStorage.setItem(DAY_ON_KEY, JSON.stringify(
+  try{ saveProfileValue(DAY_ON_KEY, JSON.stringify(
     {session:DAY.session, started:DAY.started, employee:DAY.owner})); }catch(e){}
 }
 function dayClearOn(){ try{ localStorage.removeItem(DAY_ON_KEY); }catch(e){} }

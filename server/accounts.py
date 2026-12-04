@@ -6,6 +6,7 @@
 может быть создан из реальной root-сессии по отдельному поручению владельца.
 """
 from __future__ import annotations
+import rollback_access
 
 import hashlib
 import hmac
@@ -131,6 +132,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
                  "PRIMARY KEY(token_table,token_id))")
     conn.execute("INSERT OR IGNORE INTO account_token_sessions(token_table,token_id,device_id) "
                  "SELECT token_table,agent_dev_id,id FROM account_devices WHERE agent_dev_id IS NOT NULL")
+    rollback_access.init_schema(conn)
     client_versions.init_schema(conn)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS account_logins (
@@ -151,6 +153,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
         decision TEXT NOT NULL, ip TEXT, detail TEXT, at TEXT NOT NULL)""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_account_approval_events_acc "
                  "ON account_approval_events(account_id, id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS account_reset_device_grants (
+        account_id INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL,
+        issued_at TEXT NOT NULL, consumed_at TEXT, device_id INTEGER,
+        PRIMARY KEY(account_id, kind))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS account_phone_requests (
         id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL,
         device_id INTEGER NOT NULL, code_hash TEXT NOT NULL UNIQUE,
@@ -244,7 +250,7 @@ def create_account(employee: str, username: str, password: str, *, office: str =
                    telegram_id: int | None = None, self_service: bool = False,
                    registration_gps: dict | None = None, registration_ip: str = "",
                    registration_pc: dict | None = None,
-                   registration_device: dict | None = None, _connection=None) -> dict:
+                   registration_device: dict | None = None, registration_channel="public", _connection=None) -> dict:
     """Завести аккаунт. Роль по умолчанию agent (сотрудник Хард/Софт).
     Руководителям/аналитику нужен внутренний номер пользователя (легаси-поле
     зовётся telegram_id, но Телеграм не используется): берётся из managers
@@ -343,16 +349,16 @@ def create_account(employee: str, username: str, password: str, *, office: str =
         pc_token = None
         if pc:
             account_id = created.lastrowid
-            dev_id = conn.execute("INSERT INTO account_devices(account_id,kind,fingerprint,label,status,entrance,first_seen,public_key) "
-                                  "VALUES(?,'desktop',?,?,'pending','internal',?,?)",
-                                  (account_id, pc['fingerprint'], pc['label'], _now(), pc['public_key'])).lastrowid
+            dev_id = conn.execute("INSERT INTO account_devices(account_id,kind,fingerprint,label,status,entrance,first_seen,public_key,login_channel) "
+                                  "VALUES(?,'desktop',?,?,'pending',?,?,?,?)",
+                                  (account_id, pc['fingerprint'], pc['label'], registration_channel, _now(), pc['public_key'], registration_channel)).lastrowid
             pc_token = _mint_token(conn, conn.execute('SELECT * FROM accounts WHERE id=?',(account_id,)).fetchone(),
                                    conn.execute('SELECT * FROM account_devices WHERE id=?',(dev_id,)).fetchone())
         elif phone:
             account_id = created.lastrowid
-            dev_id = conn.execute("INSERT INTO account_devices(account_id,kind,fingerprint,label,status,entrance,first_seen) "
-                "VALUES(?,'phone',?,?,'pending','public',?)",
-                (account_id, phone['fingerprint'], phone['label'], _now())).lastrowid
+            dev_id = conn.execute("INSERT INTO account_devices(account_id,kind,fingerprint,label,status,entrance,first_seen,login_channel) "
+                "VALUES(?,'phone',?,?,'pending',?,?,?)",
+                (account_id, phone['fingerprint'], phone['label'], registration_channel, _now(), registration_channel)).lastrowid
             pc_token = _mint_token(conn, conn.execute('SELECT * FROM accounts WHERE id=?',(account_id,)).fetchone(),
                 conn.execute('SELECT * FROM account_devices WHERE id=?',(dev_id,)).fetchone())
         if _connection is None: conn.commit()
@@ -416,7 +422,7 @@ def set_password(username: str, new: str, *, by: str = "cli") -> dict:
         return {"ok": False, "error": "Пароль от 8 символов, с буквой и цифрой."}
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT id, telegram_id, employee FROM accounts WHERE username=?", (username,)).fetchone()
+        row = conn.execute("SELECT * FROM accounts WHERE username=?", (username,)).fetchone()
         if row is None:
             return {"ok": False, "error": "Нет такого аккаунта."}
         try:
@@ -427,17 +433,28 @@ def set_password(username: str, new: str, *, by: str = "cli") -> dict:
                      "failed_attempts=0, locked_until=NULL, "
                      "updated_at=? WHERE id=?", (hash_password(new), _now(), row["id"]))
         _revoke_account_tokens(conn, row["id"], f"account:password-reset:{by}")
+        conn.execute("DELETE FROM account_reset_device_grants WHERE account_id=?", (row["id"],))
+        # A verified owner reset is itself the access decision for a leader.
+        # Each device kind may enter once; later replacements need approval.
+        if (row['role'] in ('manager', 'security', 'full') and row['status'] != 'disabled'
+                and (by == 'cli' or _owner_approver(conn, by))):
+            conn.execute("UPDATE accounts SET status='active', approvals=?, activated_by=?, "
+                         "activated_at=?, password_review_pending=0 WHERE id=?",
+                         (json.dumps([by]), by, _now(), row['id']))
+            for kind in ('desktop', 'phone'):
+                conn.execute("INSERT INTO account_reset_device_grants VALUES(?,?,?,?,NULL,NULL) "
+                             "ON CONFLICT(account_id,kind) DO UPDATE SET actor=excluded.actor, "
+                             "issued_at=excluded.issued_at,consumed_at=NULL,device_id=NULL",
+                             (row['id'], kind, by, _now()))
+            _approval_event(conn, row['id'], None, 0, by, 'owner_password_reset', 'approved',
+                            detail='next desktop and phone allowed; personal password required')
         conn.commit()
     db.audit_access(0, "account_passwd", username, f"by {by}")
     return {"ok": True}
 
 
 def manager_reset_password(uid: int, username: str, new: str, operation_id: str, *, is_owner=False, ip="") -> dict:
-    """A manager may reset only their staff; only the owner can restore access.
-
-    The caller supplies the temporary password so a lost response never loses
-    the credential. An operation ID makes an explicit retry non-destructive.
-    """
+    """Issue a permanent password to an approved employee in the manager's team."""
     username = normalize_username(username)
     if not _valid_password(new or ""):
         return {"ok": False, "error": "Пароль от 8 символов, с буквой и цифрой."}
@@ -447,28 +464,33 @@ def manager_reset_password(uid: int, username: str, new: str, operation_id: str,
         conn.execute("BEGIN IMMEDIATE")
         manager, team = _manager_review_context(uid, is_owner)
         acc = conn.execute("SELECT * FROM accounts WHERE username=?", (username,)).fetchone()
-        if not _reviewable(conn, acc, uid, manager, team):
+        if not _reviewable(conn, acc, uid, manager, team) or acc["status"] != "active":
             return {"ok": False, "error": "account"}
+        receipt = conn.execute('SELECT actor_uid FROM account_password_reset_receipts WHERE account_id=? AND operation_id=?',
+                               (acc['id'],operation_id)).fetchone()
+        if receipt and (receipt[0] != uid or acc['password_reset_operation'] != operation_id):
+            return {"ok": False, "error": "operation_id"}
         if acc['password_reset_operation'] == operation_id:
-            if acc['password_reset_actor'] != uid:
+            if acc['password_reset_actor'] != uid or not verify_password(new, acc["password_hash"]):
                 return {"ok": False, "error": "operation_id"}
             return {"ok": True, "replayed": True, "password_review_pending": bool(acc['password_review_pending'])}
         if acc['password_review_pending']:
-            return {"ok": False, "error": "Смена уже ожидает подтверждения владельца. Обновите список."}
+            return {"ok": False, "error": "Смена уже ожидает подтверждения руководителя. Обновите список."}
         try:
             _assert_uid_owned(conn, acc)
         except UIDConflict as exc:
             return {"ok": False, "error": str(exc)}
         actor = f"manager:{uid}:{manager.get('name') or ''}"
-        conn.execute("UPDATE accounts SET password_hash=?, must_change_password=1, status='awaiting',"
-                     "approvals='[]',activated_by=NULL,activated_at=NULL,failed_attempts=0,locked_until=NULL,"
-                     "password_review_pending=1,password_reset_operation=?,password_reset_actor=?,updated_at=? WHERE id=?",
+        conn.execute("UPDATE accounts SET password_hash=?, must_change_password=0,"
+                     "failed_attempts=0,locked_until=NULL,password_reset_operation=?,password_reset_actor=?,updated_at=? WHERE id=?",
                      (hash_password(new),operation_id,uid,_now(),acc['id']))
+        conn.execute('INSERT INTO account_password_reset_receipts(account_id,operation_id,actor_uid) VALUES(?,?,?)',
+                     (acc['id'],operation_id,uid))
         _revoke_account_tokens(conn, acc['id'], f"account:password-reset:{actor}")
-        _approval_event(conn, acc['id'], None, uid, actor, 'password_reset', 'pending', ip,
-                        f"operation={operation_id}; owner approval required")
+        _approval_event(conn, acc['id'], None, uid, actor, 'password_reset', 'approved', ip,
+                        f"operation={operation_id}; permanent password")
         conn.commit()
-    return {"ok": True, "password_review_pending": True}
+    return {"ok": True, "password_review_pending": False}
 
 
 def _owner_approver(conn, by: str) -> bool:
@@ -496,6 +518,8 @@ def _mint_token(conn: sqlite3.Connection, account: sqlite3.Row,
     """Выпустить/ротировать токен нужного классА по роли: сотрудник —
     agent_devices (телефон и ПК одним классом), руководитель/аналитик —
     manager_devices (там обязателен telegram_id из managers)."""
+    if device_row['login_channel']:
+        _revoke_slot_tokens(conn, device_row['id'], 'account:login-replaced')
     raw = secrets.token_urlsafe(32)
     now = _now()
     token_table = "manager_devices" if account["role"] in PRIVILEGED else "agent_devices"
@@ -646,22 +670,20 @@ def login(username: str, password: str, *, device: dict, entrance: str,
                     "и отправьте очередь перед сменой аккаунта."}
         conn.execute("UPDATE accounts SET failed_attempts=0, locked_until=NULL WHERE id=?",
                      (row["id"],))
-        dev = conn.execute(
-            "SELECT * FROM account_devices WHERE account_id=? AND fingerprint=? AND kind=? "
-            "AND status<>'revoked' ORDER BY id DESC LIMIT 1",
-            (row["id"], fingerprint, device_kind)).fetchone()
+        dev = rollback_access.find_device(conn, row["id"], fingerprint, device_kind, entrance)
         if dev is None:
             cur = conn.execute(
                 "INSERT INTO account_devices(account_id,kind,fingerprint,label,status,"
-                "entrance,gps,first_seen) VALUES(?,?,?,?,?,?,?,?)",
+                "entrance,gps,first_seen,login_channel) VALUES(?,?,?,?,?,?,?,?,?)",
                 (row["id"], device_kind, fingerprint, label[:120], "pending",
-                 entrance, gps_text, _now()))
+                 entrance, gps_text, _now(), entrance))
             dev = conn.execute("SELECT * FROM account_devices WHERE id=?",
                                (cur.lastrowid,)).fetchone()
         else:
-            conn.execute("UPDATE account_devices SET last_seen=?, label=?, gps=CASE WHEN ?<>'' "
-                         "THEN ? ELSE gps END WHERE id=?",
-                         (_now(), label[:120], gps_text, gps_text, dev["id"]))
+            conn.execute("UPDATE account_devices SET last_seen=?,label=?,login_channel=?,entrance=?,"
+                         "gps=CASE WHEN ?<>'' THEN ? ELSE gps END WHERE id=?",
+                         (_now(), label[:120], entrance, entrance, gps_text, gps_text, dev["id"]))
+            dev=conn.execute('SELECT * FROM account_devices WHERE id=?',(dev['id'],)).fetchone()
         if pc:
             conn.execute('UPDATE account_devices SET public_key=? WHERE id=?',(pc['public_key'],dev['id']))
             dev=conn.execute('SELECT * FROM account_devices WHERE id=?',(dev['id'],)).fetchone()
@@ -676,14 +698,32 @@ def login(username: str, password: str, *, device: dict, entrance: str,
         approved_pc = _approved_staff_pc(conn,row['id'])
         root_grant=conn.execute('SELECT next_pc_allowed FROM account_admin_grants WHERE account_id=?',(row['id'],)).fetchone()
         root_next=bool(root_grant and root_grant['next_pc_allowed'] and row['role']=='analyst' and device_kind=='desktop')
-        first_privileged = row['role'] in PRIVILEGED and row['status']=='active' and (not ever or root_next)
+        reset_grant=conn.execute('SELECT actor FROM account_reset_device_grants '
+            'WHERE account_id=? AND kind=? AND consumed_at IS NULL',(row['id'],device_kind)).fetchone()
+        reset_next=bool(reset_grant and row['role'] in ('manager','security','full'))
+        first_privileged = row['role'] in PRIVILEGED and row['status']=='active' and (not ever or root_next or reset_next)
         if dev['status']=='pending' and first_privileged:
             if root_next:
                 conn.execute('UPDATE account_admin_grants SET next_pc_allowed=0 WHERE account_id=?',(row['id'],))
-            conn.execute("UPDATE account_devices SET status='active',approved_by='account:first-login',approved_at=? WHERE id=?",(_now(),dev['id']))
-            _approval_event(conn,row['id'],dev['id'],int(row['telegram_id'] or 0),'account:first-login','device','approved',ip,'first device after account approval')
+            approver = 'account:owner-password-reset' if reset_next else 'account:first-login'
+            if reset_next:
+                conn.execute('UPDATE account_reset_device_grants SET consumed_at=?,device_id=? '
+                    'WHERE account_id=? AND kind=?',(_now(),dev['id'],row['id'],device_kind))
+            rollback_access.replace_previous(conn,dev,_now(),approver,_revoke_slot_tokens)
+            conn.execute("UPDATE account_devices SET status='active',approved_by=?,approved_at=? WHERE id=?",(approver,_now(),dev['id']))
+            _approval_event(conn,row['id'],dev['id'],int(row['telegram_id'] or 0),approver,'device','approved',ip,
+                f"owner reset by {reset_grant['actor']}" if reset_next else 'first device after account approval')
+            dev=conn.execute('SELECT * FROM account_devices WHERE id=?',(dev['id'],)).fetchone()
+        if dev['status']=='pending' and rollback_access.can_replace(conn,row,dev,datetime.now(timezone.utc)):
+            approver='account:rollback-relogin'
+            rollback_access.replace_previous(conn,dev,_now(),approver,_revoke_slot_tokens)
+            conn.execute("UPDATE account_devices SET status='active',approved_by=?,approved_at=? WHERE id=?",
+                         (approver,_now(),dev['id']))
+            _approval_event(conn,row['id'],dev['id'],int(row['telegram_id'] or 0),approver,
+                            'rollback_relogin','approved',ip,entrance)
             dev=conn.execute('SELECT * FROM account_devices WHERE id=?',(dev['id'],)).fetchone()
         token = _mint_token(conn, row, dev)
+        session_revision = conn.execute('SELECT agent_dev_id FROM account_devices WHERE id=?',(dev['id'],)).fetchone()[0]
         account_active = row["status"] == "active"
         device_active = dev["status"] == "active"
         action = "ok" if (account_active and device_active) else "ok_pending"
@@ -692,6 +732,7 @@ def login(username: str, password: str, *, device: dict, entrance: str,
                  ip=ip, gps=gps_text)
         conn.commit()
         return {"action": action, "token": token, "employee": row["employee"],
+                "login_channel": entrance, "session_revision": session_revision,
                 "username": row["username"], "role": row["role"],
                 "uid": row["telegram_id"],
                 "office": row["office"] or "",
@@ -711,13 +752,15 @@ def device_gate_by_token(token_table: str, row_id: int) -> tuple[str, str]:
             "SELECT a.status AS astatus, a.employee AS employee, d.status AS dstatus, "
             "a.id AS account_id, a.created_by AS created_by, a.role AS role,a.telegram_id AS telegram_id, "
             "a.must_change_password AS change_password, a.password_review_pending, d.id AS device_id, d.kind AS device_kind, d.gps AS gps, "
-            "d.gps_exception_until AS gps_exception_until, d.gps_seen_at AS gps_seen_at "
+            "d.gps_exception_until AS gps_exception_until, d.gps_seen_at AS gps_seen_at, "
+            "d.approved_by,d.login_channel,d.agent_dev_id,d.token_table "
             "FROM accounts a JOIN account_devices d ON d.account_id=a.id "
             "JOIN account_token_sessions s ON s.device_id=d.id "
             "WHERE s.token_table=? AND s.token_id=?", (token_table, row_id)).fetchone()
         if row is None:
             return "blocked", ""
-        if row["astatus"] == "disabled" or row["dstatus"] == "revoked":
+        if (row["astatus"] == "disabled" or row["dstatus"] == "revoked" or not row['login_channel']
+                or row['agent_dev_id']!=row_id or row['token_table']!=token_table):
             return "blocked", row["employee"]
         live_role=conn.execute('SELECT name,role FROM managers WHERE telegram_id=?',(row['telegram_id'],)).fetchone()
         if ((row['role'] in PRIVILEGED and (not live_role or str(live_role['role'] or 'manager')!=row['role']
@@ -732,7 +775,8 @@ def device_gate_by_token(token_table: str, row_id: int) -> tuple[str, str]:
         if row['password_review_pending']:
             return ('password' if row['change_password'] else 'pending'), row['employee']
         strict=account_policy.strict(connection=conn)
-        if (strict and row['role']=='agent' and not _approved_staff_pc(conn,row['account_id'])
+        if (strict and row['role']=='agent' and row['approved_by']!='account:rollback-relogin'
+                and not _approved_staff_pc(conn,row['account_id'])
                 and not (row['device_kind']=='phone' and _approved_mobile_identity(conn,row['device_id']))):
             return 'pending',row['employee']
         if row["astatus"] == "active" and row["dstatus"] == "active":
@@ -835,8 +879,12 @@ def approve_account(username: str, by: str, *, _connection=None, actor_uid=0, ip
             return {"ok": False, "error": "Аккаунт закрыт; сначала enable."}
         password_review = bool(row['password_review_pending'])
         if password_review:
-            if not _owner_approver(conn, by):
-                return {"ok": False, "error": "После смены пароля доступ подтверждает только владелец."}
+            from config import ADMIN_ID
+            manager, team = _manager_review_context(actor_uid, actor_uid == ADMIN_ID) if _connection is not None and actor_uid else (None, set())
+            scoped_leader = bool(manager and by == f"manager:{actor_uid}:{manager.get('name') or ''}"
+                                 and _reviewable(conn, row, actor_uid, manager, team))
+            if not (_owner_approver(conn, by) or scoped_leader):
+                return {"ok": False, "error": "После смены пароля доступ подтверждает свой руководитель."}
             if row['must_change_password']:
                 return {"ok": False, "error": "Сотрудник ещё не сменил временный пароль на личный."}
         import account_policy
@@ -872,11 +920,7 @@ def approve_account(username: str, by: str, *, _connection=None, actor_uid=0, ip
 
 
 def approve_device(device_id: int, by: str, *, _connection=None, actor_uid=0, ip="") -> dict:
-    """Подтвердить устройство (сотруднику — с первого подтверждения,
-    руководителю/аналитику — тоже с одного администратора). Активация нового
-    ТЕЛЕФОНА гасит прежний телефон аккаунта: сменить — значит сменить.
-    Под BEGIN IMMEDIATE — как approve_account: одновременные подтверждения
-    двух администраторов иначе теряют одно (lost update на approvals)."""
+    """Confirm a device and replace the old login within its channel atomically."""
     with (db.connect() if _connection is None else nullcontext(_connection)) as conn:
         if _connection is None:
             conn.execute("BEGIN IMMEDIATE")
@@ -888,7 +932,7 @@ def approve_device(device_id: int, by: str, *, _connection=None, actor_uid=0, ip
         if not acc or acc["status"] == "disabled" or dev["status"] == "revoked":
             return {"ok": False, "error": "Аккаунт или устройство отозвано. Выполните новый вход."}
         if acc['password_review_pending']:
-            return {"ok": False, "error": "После смены пароля сначала требуется подтверждение владельца."}
+            return {"ok": False, "error": "После смены пароля сначала требуется подтверждение руководителя."}
         import account_policy
         if (acc["created_by"] == "self-registration" or (acc['role']=='agent' and account_policy.strict(connection=conn))) and _connection is None:
             return {"ok": False, "error": "Устройство сотрудника подтверждает свой руководитель."}
@@ -897,18 +941,12 @@ def approve_device(device_id: int, by: str, *, _connection=None, actor_uid=0, ip
         table = dev["token_table"] or "agent_devices"
         activated = dev["status"] == "active" or len(approvals) >= need
         if activated and dev["status"] != "active":
+            if dev['login_channel'] and not rollback_access.pending_token_current(conn,dev):
+                return {"ok": False, "error": "Сотруднику нужно войти заново."}
+            rollback_access.replace_previous(conn,dev,_now(),f"account:new-login:{by}",_revoke_slot_tokens)
             conn.execute("UPDATE account_devices SET status='active', approved_by=?, "
                          "approved_at=?, approvals=? WHERE id=?",
                          (by, _now(), json.dumps(approvals), device_id))
-            if dev["kind"] in ("phone", "desktop"):
-                old = conn.execute(
-                    "SELECT id, agent_dev_id, token_table FROM account_devices "
-                    "WHERE account_id=? AND kind=? AND status='active' AND id<>?",
-                    (dev["account_id"], dev['kind'], device_id)).fetchall()
-                for row in old:
-                    conn.execute("UPDATE account_devices SET status='revoked', revoked_at=? "
-                                 "WHERE id=?", (_now(), row["id"]))
-                    _revoke_slot_tokens(conn,row['id'],f"account:new-{dev['kind']}:{by}")
         else:
             conn.execute("UPDATE account_devices SET approvals=? WHERE id=?",
                          (json.dumps(approvals), device_id))
@@ -946,18 +984,22 @@ def _privileged_names(conn):
     return {db._name_key(name) for name in names if name}
 
 
-def _reviewable(conn, acc, uid, manager, team):
+def _reviewable(conn, acc, uid, manager, team, *, declared=None, privileged=None):
+    keys = {db._name_key(acc['employee'])} if acc else set()
     if acc:
-        import staff_roster
-        listed=[r for r in staff_roster.rows(conn,active_only=False)
-                if db._name_key(r['employee'])==db._name_key(acc['employee'])]
-        if listed and any(not r['active'] or (r['manager_uid'] is not None and r['manager_uid']!=uid) for r in listed):
+        from team_entry import families
+        declared=families(conn) if declared is None else declared
+        listed=[r for r in declared if db._name_key(acc['employee']) in r['keys']]
+        if len(listed)>1 or any(not r['active'] or (r['manager_uid'] is not None and r['manager_uid']!=uid) for r in listed):
             return False
+        if listed:
+            keys=listed[0]['keys']
+            if any(keys & r['keys'] for r in declared if r['employee_id']!=listed[0]['employee_id']):return False
     return bool(acc and manager and acc["role"] == "agent" and acc["status"] != "disabled"
-                and db._name_key(acc["employee"]) in team
+                and keys & team
                 and acc["telegram_id"] != uid
                 and db._name_key(acc["employee"]) != db._name_key(manager.get("name"))
-                and db._name_key(acc["employee"]) not in _privileged_names(conn)
+                and not keys & (_privileged_names(conn) if privileged is None else privileged)
                 and not conn.execute("SELECT 1 FROM managers WHERE telegram_id=?", (acc["telegram_id"],)).fetchone())
 
 
@@ -1002,12 +1044,16 @@ def manager_approve(uid: int, *, username="", device_id=None, is_owner=False, ip
                if device else conn.execute("SELECT * FROM accounts WHERE username=?", (normalize_username(username),)).fetchone())
         import account_policy
         if (not _reviewable(conn, acc, uid, manager, team)
-                or (acc and acc['password_review_pending'])
                 or (device_id is not None and (not device or device["status"] == "revoked"))):
             _approval_event(conn, acc["id"] if acc else None, device_id, uid, actor,
                             "device" if device_id is not None else "account", "denied", ip, "scope, role or state")
             conn.commit()
             return {"ok": False, "error": "account"}
+        if (device and device['status']=='pending' and device['login_channel']
+                and not rollback_access.pending_token_current(conn,device)):
+            return {"ok": False, "error": "Сотруднику нужно войти заново."}
+        if acc['password_review_pending'] and acc['must_change_password']:
+            return {'ok':False,'error':'Сотрудник ещё не сменил временный пароль на личный.'}
         if acc['created_by']=='self-registration' or account_policy.strict(connection=conn):
             if device is None:
                 return {'ok':False,'error':'Выберите заявку компьютера или телефона сотрудника.'}
@@ -1017,9 +1063,9 @@ def manager_approve(uid: int, *, username="", device_id=None, is_owner=False, ip
                 _approval_event(conn,acc['id'],device['id'],uid,actor,'pc_observation','approved',ip,'Employee and PC observed in person')
             elif device['kind']=='phone':
                 _approval_event(conn,acc['id'],device['id'],uid,actor,'phone_identity','approved',ip,'Manager confirmed employee identity and phone; no prior PC required')
-            if acc['status']!='active':
-                first=approve_account(acc['username'],actor,_connection=conn,actor_uid=uid,ip=ip)
-                if not first.get('ok'): return first
+        if acc['status']!='active' or acc['password_review_pending']:
+            first=approve_account(acc['username'],actor,_connection=conn,actor_uid=uid,ip=ip)
+            if not first.get('ok'): return first
         if device_id is None:
             result = approve_account(acc["username"], actor, _connection=conn, actor_uid=uid, ip=ip)
         else:
@@ -1141,6 +1187,7 @@ def set_status(username: str, status: str, by: str) -> dict:
         # Re-enabling an account must go through its normal approval policy.
         if status == "active":
             status = "awaiting"
+        conn.execute("DELETE FROM account_reset_device_grants WHERE account_id=?", (row['id'],))
         conn.execute("UPDATE accounts SET status=?, approvals='[]', activated_by=NULL, "
                      "activated_at=NULL, updated_at=? WHERE id=?",
                      (status, _now(), row["id"]))

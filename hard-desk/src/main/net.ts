@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { createHash, randomBytes, sign } from "node:crypto";
 import { preparedEnroll, readDraft, writeDraft, pcIdentity } from "./store";
-import { cacheGeneration, cacheGet, cachePut, cacheRemove, clearCache, readFieldToken, readSettings, readToken, wipe, wipeField, writeFieldToken, writeSettings, writeToken } from "./store";
+import { cacheGeneration, cacheGet, cachePut, cacheRemove, clearCache, readFieldSession, readFieldToken, readLocalFieldToken, readSettings, readToken, saveSharedFieldLogin, wipe, wipeField, writeFieldToken, writeSettings, writeToken, type FieldSession } from "./store";
 import { clearCallQueue, readCallQueue, writeCallQueue, type CallQueue } from "./store";
 import { serverOrigin, splitLink } from "./link";
 import { fetchBuffered } from "./transport";
@@ -327,7 +327,16 @@ function fieldOk(path: string): boolean {
   return FIELD_PATH.test(path) || FIELD_PATH_EXACT.has(path);
 }
 
+function fieldEraseBlock(): ApiResult | undefined {
+  if (readFieldSession().revoked !== "server") return;
+  fieldIsEnrolled();
+  if (readFieldSession().revoked === "server") return {ok:false,status:409,kind:"server",
+    text:"Не удалось очистить данные прежнего входа. Закройте другие программы и повторите вход."};
+}
+
 export async function enrollField(raw: string): Promise<ApiResult> {
+  const blocked = fieldEraseBlock();
+  if (blocked) return blocked;
   const link = splitLink(raw);
   if (!link) return { ok: false, status: 0, kind: "nolink", text: "Это не похоже на ссылку входа — вставьте её целиком." };
   const base = link.base || readSettings().fieldServer || readSettings().server || "";
@@ -393,6 +402,8 @@ export async function accountStaff(server: string): Promise<ApiResult> {
 }
 
 export async function accountRegister(server: string, employee: string, username: string, password: string): Promise<ApiResult> {
+  const blocked = fieldEraseBlock();
+  if (blocked) return blocked;
   const base = serverOrigin(server || readSettings().fieldServer || "");
   if (!base) return { ok: false, status: 400, text: "Проверьте адрес сервера." };
   if (readCallQueue()?.entries.length) return { ok: false, status: 409,
@@ -423,19 +434,21 @@ export async function accountRegister(server: string, employee: string, username
  *  сохраняется как обычный полевой — конструктор дальше не различает. Сервер
  *  до подтверждения владельца отвечает pending только на /api/bootstrap. */
 export async function accountLogin(server: string, username: string, password: string): Promise<ApiResult> {
+  const blocked = fieldEraseBlock();
+  if (blocked) return blocked;
   const base = serverOrigin(String(server || "").trim() || readSettings().fieldServer || readSettings().server || "");
   if (!base) return { ok: false, status: 0, kind: "nolink", text: "Неизвестен адрес сервера. Войдите один раз по ссылке или укажите адрес сервера из инструкции." };
   const name = deviceName();
-  const fp = desktopFingerprint();
   const previous = readSettings(), pending = readCallQueue();
-  const previousToken = readFieldToken(), previousOwner = callOwner(), previousGeneration = cacheGeneration();
-  const current = () => readFieldToken() === previousToken && readSettings().fieldServer === previous.fieldServer && cacheGeneration() === previousGeneration;
+  const previousToken = readLocalFieldToken(), previousOwner = callOwner(), previousGeneration = cacheGeneration();
+  const current = () => readLocalFieldToken() === previousToken && readSettings().fieldServer === previous.fieldServer && cacheGeneration() === previousGeneration;
   const hasPending = !!pending?.entries.length;
   if (hasPending && (base !== previous.fieldServer || !previous.fieldDevice?.telegram_id ||
       pending?.owner !== previousOwner))
     return { ok: false, status: 409, kind: "forbidden", text: "Сначала отправьте звонки прежнего входа. Очередь сохранена на этом компьютере." };
   let res: Response;
   try {
+    const fp = desktopFingerprint();
     res = await request(base + "/api/account/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -457,7 +470,8 @@ export async function accountLogin(server: string, username: string, password: s
   }
   if (!res.ok) return { ok: false, status: res.status, kind: "server", text: `Сервер ответил ошибкой ${res.status}.` };
   const data = (await res.json().catch(() => null)) as
-    { action?: string; token?: string; employee?: string; username?: string; uid?: number; role?: string; must_change_password?: boolean; error?: string } | null;
+    { action?: string; token?: string; employee?: string; username?: string; uid?: number; role?: string; must_change_password?: boolean; error?: string;
+      login_channel?: "internal" | "public"; session_revision?: number } | null;
   if (!current()) return changedAuthority();
   if (!data?.token || (data.action !== "ok" && data.action !== "ok_pending") || data.role !== "agent")
     return { ok: false, status: 0, kind: "server", text: "Сервер не подтвердил роль сотрудника. Прежний вход сохранён." };
@@ -468,11 +482,19 @@ export async function accountLogin(server: string, username: string, password: s
   if (latestQueue?.entries.length && (base !== previous.fieldServer ||
       latestQueue.owner !== previousOwner || previous.fieldDevice?.telegram_id !== data.uid))
     return { ok: false, status: 409, kind: "forbidden", text: "На компьютере остались звонки прежнего сотрудника. Сначала отправьте их или восстановите его вход; очередь сохранена." };
+  const {uid, login_channel: loginChannel, session_revision: revision} = data;
+  let sharedChannel: "internal" | "public" | undefined;
+  if (data.action === "ok" && !data.must_change_password && typeof uid === "number" && typeof revision === "number" &&
+      (loginChannel === "internal" || loginChannel === "public")) {
+    saveSharedFieldLogin({origin: base, uid, channel: loginChannel, revision, token: data.token});
+    sharedChannel = loginChannel;
+  }
   writeFieldToken(data.token);
   // uid (внутренний номер аккаунта) — тот же слот, что у входа по ссылке:
   // стабильный владелец очереди между ротациями токена и сохранённая
   // идентичность при wipeField (иначе 401 орфанил собственную очередь).
-  writeSettings({ fieldServer: base, fieldDevice: { name, employee: data.employee || "", username: data.username || "", telegram_id: data.uid } });
+  writeSettings({ fieldServer: base, fieldDevice: { name, employee: data.employee || "", username: data.username || "", telegram_id: data.uid,
+    loginChannel: sharedChannel } });
   // The stable server+uid owner is unchanged. Keep the live queue: it may have
   // received new records or acknowledgements while the login request was pending.
   return { ok: true, status: 200, data: { action: data.action, employee: data.employee, username: data.username, must_change_password: !!data.must_change_password } };
@@ -542,10 +564,26 @@ export function flushCallQueue(): Promise<Map<string, ApiResult>> {
   return flushingCalls;
 }
 
+function closeRevokedFieldSession(expected: FieldSession, discardWork: boolean): ApiResult {
+  try {
+    if (!wipeField({expected,discardWork})) return changedAuthority();
+  } catch (error) {
+    if (!discardWork || readFieldSession().revoked !== "server") throw error;
+  }
+  onRevoked();
+  return {ok:false,status:401,kind:"revoked",text:REVOKED};
+}
+
+export function fieldIsEnrolled(): boolean {
+  const fieldSession = readFieldSession();
+  if (fieldSession.revoked) closeRevokedFieldSession(fieldSession, fieldSession.revoked === "server");
+  return Boolean(readFieldToken() && readSettings().fieldServer);
+}
+
 export async function callField(method: string, path: string, query?: Record<string, unknown>, body?: unknown,
                                 opts: { binary?: boolean; cache?: boolean; sendingQueue?: boolean; revalidated?: boolean } = {}): Promise<ApiResult> {
   const server = readSettings().fieldServer;
-  const token = readFieldToken();
+  const fieldSession = readFieldSession(), {token} = fieldSession;
   if (method === "POST" && path === "/api/local/call_queue/clear") {
     // Полная очистка очереди прежнего входа (запрещённый вход нового сотрудника,
     // повреждённый файл очереди). UI показывает подтверждение с числом записей.
@@ -558,6 +596,7 @@ export async function callField(method: string, path: string, query?: Record<str
       return { ok: true, status: 200, data: { dropped } };
     } catch (error) { return { ok: false, status: 0, kind: "server", text: String(error) }; }
   }
+  if (fieldSession.revoked) return closeRevokedFieldSession(fieldSession,fieldSession.revoked==="server");
   if (!server || !token) return { ok: false, status: 0, kind: "nolink", text: "Приложение ещё не знает, кто вы." };
   if (path === "/api/local/preferences") return localPreferences(method, query, body, callOwner());
   if (path === "/api/local/draft") {
@@ -677,11 +716,7 @@ export async function callField(method: string, path: string, query?: Record<str
     return t;
   }
   if (!current()) return invalidated();
-  if (res.status === 401) {
-    wipeField({discardWork:true});
-    onRevoked();
-    return { ok: false, status: 401, kind: "revoked", text: REVOKED };
-  }
+  if (res.status === 401) return closeRevokedFieldSession(fieldSession,true);
   if (res.status === 403) {
     clearCache();
     // Руководитель/аналитик по логину-паролю до двух подтверждений: честный
@@ -719,7 +754,8 @@ export async function callField(method: string, path: string, query?: Record<str
 export async function uploadField(path: string, query: Record<string, unknown>, filePath: string,
                                   ext: string): Promise<ApiResult> {
   const server = readSettings().fieldServer;
-  const token = readFieldToken();
+  const fieldSession = readFieldSession(), {token} = fieldSession;
+  if (fieldSession.revoked) return closeRevokedFieldSession(fieldSession,fieldSession.revoked==="server");
   if (!server || !token) return { ok: false, status: 0, kind: "nolink", text: "Приложение ещё не знает, кто вы." };
   const generation = cacheGeneration();
   const current = () => readSettings().fieldServer === server && readFieldToken() === token && generation === cacheGeneration();
@@ -743,11 +779,7 @@ export async function uploadField(path: string, query: Record<string, unknown>, 
     return troubleOf(err);
   }
   if (!current()) return changedAuthority();
-  if (res.status === 401) {
-    wipeField({discardWork:true});
-    onRevoked();
-    return { ok: false, status: 401, kind: "revoked", text: REVOKED };
-  }
+  if (res.status === 401) return closeRevokedFieldSession(fieldSession,true);
   if (!res.ok) {
     const code = await errorCode(res);
     if (!current()) return changedAuthority();
@@ -760,11 +792,15 @@ export async function uploadField(path: string, query: Record<string, unknown>, 
 
 export async function logoutField(): Promise<void> {
   const server = readSettings().fieldServer;
-  const token = readFieldToken();
+  const fieldSession = readFieldSession(), {token} = fieldSession;
+  if (fieldSession.revoked) {
+    closeRevokedFieldSession(fieldSession, fieldSession.revoked === "server");
+    return;
+  }
+  if (!wipeField({expected:fieldSession})) return;
   if (server && token) {
     try {
       await request(server + "/api/agent/device/logout", { method: "POST", headers: { "X-App-Token": token } }, 5000);
     } catch { /* нет связи — токен всё равно стираем, аналитик отзовёт */ }
   }
-  if (readSettings().fieldServer === server && readFieldToken() === token) wipeField();
 }
