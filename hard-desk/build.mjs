@@ -32,6 +32,7 @@ mkdirSync(join(out, "setup"), { recursive: true });
 await build({entryPoints:[join(here,"setup-ui","setup.ts")],bundle:true,format:"iife",target:["chrome130"],outfile:join(out,"setup","setup.js"),logLevel:"warning"});
 await build({entryPoints:[join(here,"setup-ui","setup.css")],bundle:true,outfile:join(out,"setup","setup.css"),loader:{".woff2":"file",".svg":"dataurl"},assetNames:"fonts/[name]",logLevel:"warning"});
 cpSync(join(here,"setup-ui","index.html"),join(out,"setup","index.html"));
+cpSync(join(here,'icons','icon.ico'),join(out,'setup','icon.ico'));
 function registryKey(id) {
   const namespace=Buffer.from('50e065bc313411e69bab38c9862bdaf3','hex');
   const bytes=createHash('sha1').update(namespace).update(id).digest().subarray(0,16);

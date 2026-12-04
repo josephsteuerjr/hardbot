@@ -59,7 +59,7 @@ app.whenReady().then(async () => {
       }
       const code = (await build({entryPoints:[path.join(__dirname,'../src/main/updates.ts')],
         bundle:true,platform:'node',format:'cjs',write:false,external:['electron','electron-updater'],
-        define:{__HARD_PRODUCT__:JSON.stringify(product)},plugins:[{name:'test-key',setup(build){
+        define:{__HARD_PRODUCT__:JSON.stringify(product),__HARD_TRANSITION_ORIGIN__:'""',__HARD_TRANSITION_PUBLIC_KEY__:'""'},plugins:[{name:'test-key',setup(build){
           build.onLoad({filter:/release-public-key\.json$/},()=>({contents:JSON.stringify({pem:publicKey}),loader:'json'}));
         }}]})).outputFiles[0].text;
       const module = {exports:{}};

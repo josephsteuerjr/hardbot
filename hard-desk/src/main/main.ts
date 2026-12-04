@@ -7,7 +7,8 @@
 // Страница приходит своим протоколом hard://app — её же файлы лежат в out/ui.
 import { BrowserWindow, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, nativeTheme,
   net as enet, protocol, screen, shell } from "electron";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, dirname, extname, join, normalize, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { accountLogin, accountStaff, accountRegister, accountManagerLogin, call, callField, deviceName, enroll, enrollField, fieldIsEnrolled, flushCallQueue, logout, logoutField, setRevokedHandler, uploadField } from "./net";
@@ -133,7 +134,9 @@ if (!(FIXED_PRODUCT ? fixedInstance : app.requestSingleInstanceLock())) {
 } else {
   app.on("second-instance", (_event, argv) => { if (!argv.includes("--tray")) show(); });
   app.whenReady().then(async () => {
-    await resumeTransition().catch(() => log("Не удалось подтвердить перенесённый вход. Прежний вход и очередь сохранены."));
+    await resumeTransition().then(note => { if (note) log("Переход с CRM: " + note + "."); },
+      error => log("Переход с CRM: вход прежней программы не перенесён (" + String((error as Error)?.message || error).slice(0, 200) +
+        "). Откройте вход по логину и паролю; данные прежней CRM сохранены."));
     start();
   });
 }
@@ -157,11 +160,38 @@ function start() {
   });
   wireIpc();
   makeTray();
+  watchInstallerExit();
   startUpdates(s => { if (s.phase === "error") quitting = false; win?.webContents.send("hard:update", s); }, log);
   if (!FIXED_PRODUCT) stopLegacyPult(log);
   if (MODE === "analyst") startBackend(log).catch((e) => log("питон-сторона: " + String(e.message || e)));
   // Автозапуск с Windows открывает пульт сразу в трее: окно — по щелчку.
   if (!process.argv.includes("--tray")) show();
+}
+
+// The installer's helper asks through a file next to the other programs' requests
+// and waits. An open form is the only reason to keep running.
+function watchInstallerExit(): void {
+  if (process.platform !== "win32") return;
+  const name = createHash("sha256").update(process.execPath.toLowerCase()).digest("hex") + ".request";
+  const request = join(process.env.LOCALAPPDATA || "", "Hard", "installer-requests", name);
+  let checking = false;
+  const timer = setInterval(() => {
+    if (checking) return;
+    let age: number;
+    try { age = Date.now() - statSync(request).mtimeMs; } catch { return; }
+    if (age < 0 || age > 35000) return;
+    checking = true;
+    void (async () => {
+      try {
+        if (win && !win.isDestroyed() && await win.webContents.executeJavaScript('!!document.querySelector(\'[data-hard-dirty="1"]\')')) return;
+        quitting = true;
+        app.quit();
+      } catch { /* Keep running and let the installer retry. */ }
+      finally { checking = false; }
+    })();
+  }, 350);
+  timer.unref();
+  app.once("will-quit", () => clearInterval(timer));
 }
 
 // ------------------------------------------------------------------ статика

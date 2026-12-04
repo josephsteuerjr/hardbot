@@ -53,9 +53,12 @@ async function quitApp(port,p){
  const executable=path.join(target,'hard-soft.exe');const before=hashes(data);
  const testActive=process.env.HARD_SETUP_QA_SKIP_ACTIVE!=='1';
  if(testActive){const active=launch(executable,['--tray','--inspect=23473']);await pause(3500);assert.equal(active.exitCode,null);
- let blocked=spawnSync(path.join(target,'resources/process-check.exe'),[target,'hard-soft.exe'],{windowsHide:true,timeout:10000});assert.equal(blocked.status,2);
- blocked=spawnSync(frontend,['/S','/D='+target],{env,windowsHide:true,timeout:20000});assert.equal(blocked.status,2);assert.ok(fs.existsSync(executable));assert.deepEqual(hashes(data),before);
- await quitApp(23473,active);
+ let running=spawnSync(path.join(target,'resources/process-check.exe'),[target,'hard-soft.exe'],{windowsHide:true,timeout:10000});assert.equal(running.status,2);
+ // The wizard closes the running application itself before the transaction,
+ // as the update started from the red button needs, and keeps the work.
+ const closedSilently=spawnSync(frontend,['/S','/D='+target],{env,windowsHide:true,timeout:120000});assert.equal(closedSilently.status,0,(closedSilently.stderr||'').slice(-500));
+ for(let i=0;i<100&&active.exitCode===null;i++)await pause(100);assert.notEqual(active.exitCode,null,'the running application was left open');
+ assert.ok(fs.existsSync(executable));assert.deepEqual(hashes(data),before);
  }
  // Verify the actual public SFX argument pass-through, including unquoted /D.
  run(outer,['/S','/D='+target],{},180000);assert.ok(fs.existsSync(executable));assert.deepEqual(hashes(data),before);fixture(data,false);
@@ -64,7 +67,7 @@ async function quitApp(port,p){
  const removing=await remote.evaluate('window.setup.state()');assert.equal(removing.removing,true);assert.equal(path.resolve(removing.target),target);await remote.screenshot('uninstall.png');
  const removed=await remote.evaluate('window.setup.apply("")');assert.equal(removed.ok,true,removed.message);assert.equal(fs.existsSync(executable),false);assert.deepEqual(hashes(data),before);fixture(data,false);
  await remote.evaluate('setTimeout(()=>window.setup.finish(false),100);true');remote.close();
- fs.writeFileSync(path.join(lab,'RESULTS.json'),JSON.stringify({qaProductId:true,realIpc:true,folderWithSpaces:true,selectedProfileImported:true,realDpapi:true,sourceUnchanged:true,activeAppBlocked:testActive?'passed':'separately tested',silentSfxReinstall:true,customUninstall:true,keysQueueDraftPreserved:true},null,2));
+ fs.writeFileSync(path.join(lab,'RESULTS.json'),JSON.stringify({qaProductId:true,realIpc:true,folderWithSpaces:true,selectedProfileImported:true,realDpapi:true,sourceUnchanged:true,activeAppClosedByWizard:testActive?'passed':'separately tested',silentSfxReinstall:true,customUninstall:true,keysQueueDraftPreserved:true},null,2));
  fs.copyFileSync(path.join(lab,'RESULTS.json'),path.join(base,'RESULTS.json'));fs.writeFileSync(path.join(base,'LATEST.json'),JSON.stringify({lab}));
  console.log('Real custom installer QA passed: source migration, DPAPI, spaced path, SFX silent reinstall and custom removal with preserved work.');
 })().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{

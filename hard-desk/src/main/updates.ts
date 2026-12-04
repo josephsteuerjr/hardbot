@@ -2,7 +2,7 @@ import { app, net } from "electron";
 import { NsisUpdater } from "electron-updater";
 import { createHash } from "node:crypto";
 import { createReadStream, statSync, unlinkSync } from "node:fs";
-import { PRODUCT_ID, RELEASE_URL } from "./product";
+import { PRODUCT_ID, RELEASE_URL, UPDATER_CACHE_NAME } from "./product";
 import publicKey from "./release-public-key.json";
 declare const __HARD_TRANSITION_PUBLIC_KEY__: string;
 import { matchUpdate, verifyRelease, type SignedRelease } from "./update-policy";
@@ -21,7 +21,8 @@ export function updateState(): UpdateState { return { ...state }; }
 export function startUpdates(onState: (s: UpdateState) => void, log: (s: string) => void): void {
   notify = onState;
   if (!app.isPackaged || !PRODUCT_ID) return;
-  updater = new NsisUpdater({ provider: "generic", url: RELEASE_URL, channel: PRODUCT_ID, useMultipleRangeRequest: false });
+  updater = new NsisUpdater({ provider: "generic", url: RELEASE_URL, channel: PRODUCT_ID, useMultipleRangeRequest: false,
+    ...(UPDATER_CACHE_NAME ? { updaterCacheDirName: UPDATER_CACHE_NAME } : {}) });
   updater.autoDownload = false;
   updater.autoInstallOnAppQuit = false;
   updater.allowDowngrade = false;

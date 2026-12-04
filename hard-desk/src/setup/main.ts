@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,10 +13,13 @@ import { pathToFileURL } from "node:url";
 const rawFs = require("original-fs") as typeof import("node:fs");
 
 let win: BrowserWindow | null = null, busy = false, completed = false, removing = false;
-let target = "", candidates: OldProfile[] = [], profile = "", preview = false;
+let target = "", candidates: OldProfile[] = [], profile = "", preview = false, automaticUpdate = false;
 const product = FIXED_PRODUCT!;
 const helper = () => join(process.resourcesPath, "process-check.exe");
 const exeName = () => "hard-" + product.id + ".exe";
+// The wizard window is grouped under its own identity, so the taskbar shows
+// the product icon instead of the default Electron one.
+const wizardId = () => product.appId + ".setup" + (process.env.HARD_SETUP_QA_BUILD ? "_setupqa" : "");
 function option(name: string): string { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] || "" : ""; }
 function checkRoot(root: string): void {
   if (!isAbsolute(root) || !existsSync(join(root, "Uninstall hard-" + product.id + ".exe")) || !existsSync(join(root, exeName())) || resolve(root).toLowerCase() === resolve(profile).toLowerCase()) throw new Error("Не найдена установленная программа");
@@ -47,6 +50,39 @@ function registration(): string {
   execFileSync(helper(), ["registration", keys[product.id], file], { windowsHide: true, timeout: 8000, stdio: "ignore" });
   return String(jsonFile(file)?.path || "");
 }
+// Hard was released under another name until 3.4.16. Its shortcuts point to the
+// executable this installation replaces: remove them next to the new ones.
+// Taskbar pins keep working and are left to Windows.
+const FORMER_NAMES: Record<string, string[]> = { hard: ["Взыскание СНГ"] };
+function removeFormerShortcuts(): void {
+  const names = new Set((FORMER_NAMES[product.id] || []).map(name => name + (process.env.HARD_SETUP_QA_BUILD ? " — проверка" : "") + ".lnk"));
+  if (!names.size) return;
+  const installed = resolve(join(target, exeName())).toLowerCase();
+  const folders = [app.getPath("desktop"), join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs")];
+  const visit = (folder: string, depth: number) => {
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const file = join(folder, entry.name);
+      if (entry.isDirectory()) { if (depth > 0) visit(file, depth - 1); }
+      else if (names.has(entry.name)) {
+        try { if (resolve(shell.readShortcutLink(file).target).toLowerCase() === installed) rmSync(file); } catch { /* a shortcut of another copy */ }
+      }
+    }
+  };
+  for (const folder of folders) visit(folder, 1);
+}
+async function closeApplication(root:string,exe:string) {
+  if (await execute(helper(), [root,exe], 8000)===0)return;
+  progress("Завершаем работу программы…");
+  const check = await execute(helper(), ["close",root,exe], 45000);
+  // The application keeps running only for an unsaved form or a send in progress.
+  // Releases 3.4.14–3.4.16 take no request: without a window they are ended by hand.
+  if (check === 2) throw new Error(existsSync(join(root,"resources","setup-exit-v1"))
+    ? "Программа ещё работает: не сохранена изменённая форма или отправляется запись. Сохраните форму, дождитесь отправки или завершите работу программы через значок у часов и нажмите «Повторить»."
+    : "Программа ещё работает. Сохраните изменённую форму, если она открыта, затем кликните правой кнопкой по значку «" + product.name + "» у часов, выберите «Завершить работу» и нажмите «Повторить».");
+  if (check !== 0) throw new Error("Windows не подтвердила завершение программы. Повторите операцию.");
+}
 export function startUninstaller(): void {
   if (!product) { app.exit(2); return; }
   const ready = option("--hard-uninstall-ready");
@@ -65,12 +101,14 @@ export function startUninstaller(): void {
     // ShowWindow call on Windows, even after BrowserWindow.show().
     const p = spawn(join(temporary, exeName()), ["--hard-uninstall-ready", root, ...forwarded], { detached: true, windowsHide: false, stdio: "ignore" }); p.unref();
     app.exit(0);
-  } catch { app.exit(2); }
+  }
+  catch { app.exit(2); }
 }
 export function startInstaller(): void { if (!product) { app.exit(2); return; } boot(); }
 function boot(): void {
   preview = process.argv.includes("--setup-preview");
   app.setName(product.name + " — мастер");
+  if (process.platform === "win32") app.setAppUserModelId(wizardId());
   const user = mkdtempSync(join(tmpdir(), "hard-wizard-profile-"));
   app.setPath("userData", user);
   app.once("will-quit", () => {
@@ -82,17 +120,23 @@ function boot(): void {
       }
     } catch { /* OS temporary-directory cleanup remains available */ }
   });
-  profile = process.env.HARD_SETUP_QA_DATA || join(process.env.LOCALAPPDATA || "", "Hard", product.id, "data");
+  profile = process.env.HARD_SETUP_QA_DATA || join(process.env.LOCALAPPDATA || "", "Hard", product.dataName, "data");
   app.whenReady().then(async () => {
     if (!removing) target = registration() || join(process.env.LOCALAPPDATA || "", "Programs", "hard-" + product.id);
-    const d = process.argv.find(a => /^\/D=/i.test(a)); if (d && !removing) target = resolve(d.slice(3));
+    const d = process.argv.find(a => /^\/D=/i.test(a));
+    if (d && !removing) target = resolve(d.slice(3));
     if (removing) { checkRoot(target); const registered = registration(); if (!registered || resolve(registered).toLowerCase() !== resolve(target).toLowerCase()) throw new Error("Папка не совпадает с установленной программой"); }
-    if (!preview && process.argv.some(a => /^\/S$/i.test(a))) {
+    const silent = process.argv.some(a => /^\/S$/i.test(a));
+    // electron-updater starts the wizard silently with --updated. The window
+    // shows progress, applies the transaction and closes by itself.
+    automaticUpdate = silent && !preview && !removing && process.argv.includes("--updated");
+    if (!preview && silent && !automaticUpdate) {
       const code = await apply(""); app.exit(code.ok ? 0 : 2); return;
     }
-    if (!removing) candidates = discoverProfiles(product.id, { appData: app.getPath("appData"), localAppData: process.env.LOCALAPPDATA, home: app.getPath("home"),
+    if (!removing && !automaticUpdate) candidates = discoverProfiles(product.id, { appData: app.getPath("appData"), localAppData: process.env.LOCALAPPDATA, home: app.getPath("home"),
       shortcuts: [app.getPath("desktop"), join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs")], readShortcut: p => shell.readShortcutLink(p) }, profile);
-    win = new BrowserWindow({ width: 960, height: 700, minWidth: 820, minHeight: 610, frame: false, show: false, backgroundColor: "#f4e4cf", title: product.name + (removing ? " — удаление" : " — установка"),
+    win = new BrowserWindow({ width: 960, height: 700, minWidth: 820, minHeight: 610, frame: false, thickFrame: false, show: false, backgroundColor: "#f8eee0", title: product.name + (removing ? " — удаление" : " — установка"),
+      icon: join(__dirname, 'setup', 'icon.ico'),
       webPreferences: { preload: join(__dirname, "setup-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false } });
     const url = pathToFileURL(join(__dirname, "setup", "index.html")).href;
     function trusted(e: Electron.IpcMainInvokeEvent): void { if (e.sender !== win?.webContents || e.senderFrame !== win.webContents.mainFrame || e.senderFrame.url !== url) throw new Error("Недопустимый запрос"); }
@@ -115,13 +159,15 @@ function boot(): void {
     win.on("close", e => { if (busy) e.preventDefault(); });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (e, next) => { if (next !== url) e.preventDefault(); });
-    await win.loadURL(url); win.show();
+    await win.loadURL(url);
+    if (process.platform === "win32") await execute(helper(), ["window", win.getNativeWindowHandle().readBigUInt64LE().toString(), String(process.pid)], 8000);
+    win.show();
     if (preview && process.env.HARD_SETUP_SHOT) { await new Promise(r => setTimeout(r, 800)); const shot = await win.webContents.capturePage(); writeFileSync(process.env.HARD_SETUP_SHOT, shot.toPNG()); app.quit(); }
   }).catch(() => { if (win) win.webContents.send("setup:progress", "Не удалось открыть мастер. Повторите запуск установщика."); else app.exit(2); });
   app.on("window-all-closed", () => app.quit());
 }
-function state() { return { name: product.name, version: app.getVersion(), removing, target, visible: win?.isVisible() ?? false, current: hasProfile(profile, product.id),
-  candidates: candidates.map(c => ({ source: c.source, label: c.label, last: c.last, kind: c.kind })), preview }; }
+function state() { return { name: product.name, version: app.getVersion(), removing, target, visible: win?.isVisible() ?? false, installed: existsSync(join(target, exeName())), current: hasProfile(profile, product.id),
+  candidates: candidates.map(c => ({ source: c.source, label: c.label, last: c.last, kind: c.kind })), preview, automaticUpdate }; }
 function progress(text: string) { win?.webContents.send("setup:progress", text); }
 async function apply(source: string): Promise<{ ok: boolean; message?: string }> {
   if (busy || completed || preview) return { ok: false, message: preview ? "Это предварительный просмотр" : "Дождитесь окончания операции" };
@@ -129,12 +175,21 @@ async function apply(source: string): Promise<{ ok: boolean; message?: string }>
   try {
     const candidate = source ? candidates.find(c => c.source === source) : null;
     if (source && (!candidate || hasProfile(profile, product.id))) throw new Error("Действующий вход уже сохранён. Перенос поверх него запрещён.");
-    if (candidate && !profilesAt(source, product.id).some(c => c.fingerprint === candidate.fingerprint)) throw new Error("Прежние настройки изменились. Выберите их заново.");
-    progress("Проверяем, закрыта ли программа…");
-    const check = await execute(helper(), [target, exeName()], 10000);
-    if (check !== 0) throw new Error("Закройте " + product.name + " через значок у часов и нажмите «Повторить».");
+    const dataLocation = relative(target, profile);
+    if (!dataLocation || (!isAbsolute(dataLocation) && !/^\.\.(?:[\\/]|$)/.test(dataLocation)))
+      throw new Error("Папка программы содержит рабочий профиль. Для сохранения данных нужна другая папка программы.");
+    const payload = join(process.resourcesPath, "application-installer.exe");
+    if (removing) checkRoot(target);
+    else {
+      progress("Проверяем файл установки…");
+      const manifest = jsonFile(join(process.resourcesPath, "setup-payload.json"));
+      if (!manifest || manifest.product !== product.id || manifest.version !== app.getVersion() ||
+          createHash("sha512").update(readFileSync(payload)).digest("base64") !== manifest.sha512)
+        throw new Error("Установщик повреждён. Используйте новую копию файла.");
+    }
+    await closeApplication(target,exeName());
     if (removing) {
-      checkRoot(target); progress("Удаляем программу… Настройки и очередь остаются.");
+      progress("Удаляем программу…");
       // Run an independent copy with NSIS's explicit _?= root. Otherwise the
       // uninstaller relaunches itself and its first process may exit early.
       const native = join(app.getPath("userData"), "native-remove.exe");
@@ -142,15 +197,16 @@ async function apply(source: string): Promise<{ ok: boolean; message?: string }>
       const code = await executeNsis(native, ["/S", "/currentuser", "_?=" + target]);
       for (let i = 0; i < 100 && existsSync(join(target, exeName())); i++) await new Promise(r => setTimeout(r, 200));
       if (code !== 0 || existsSync(join(target, exeName())) || registration()) throw new Error("Удаление не завершено. Настройки сохранены; повторите операцию.");
+      removeFormerShortcuts();
     } else {
-      const payload = join(process.resourcesPath, "application-installer.exe");
-      const manifest = jsonFile(join(process.resourcesPath, "setup-payload.json"));
-      if (!manifest || manifest.product !== product.id || manifest.version !== app.getVersion() || createHash("sha512").update(readFileSync(payload)).digest("base64") !== manifest.sha512) throw new Error("Установщик повреждён. Используйте новую копию файла.");
       progress("Устанавливаем " + product.name + "…");
       // electron-updater passes --force-run to the OUTER wizard. Forward it
       // to NSIS, which owns launching the installed executable after replacement.
       const code = await executeNsis(payload, ["/S", "/currentuser", ...process.argv.filter(a => a === "--updated" || a === "--force-run"), "/D=" + target]);
-      if (code !== 0 || !existsSync(join(target, exeName()))) throw new Error("Установка не завершена. Закройте программу и повторите.");
+      if (code !== 0 || !existsSync(join(target, exeName()))) throw new Error(code === 2
+        ? "Не удалось заменить файлы прежней версии. Повторите обновление через несколько секунд."
+        : "Windows не завершила установку. Повторите операцию.");
+      removeFormerShortcuts();
       if (candidate) { progress("Переносим выбранные настройки…"); importData(candidate.source, profile, product.id); }
     }
     completed = true; return { ok: true };

@@ -3,7 +3,8 @@
 // на другую машину или под другого пользователя файл токена ничего не даёт.
 import { app, safeStorage } from "electron";
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createDecipheriv, createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 export interface Settings {
@@ -22,25 +23,89 @@ const file = (name: string) => join(dir(), name);
 const sharedDir = () => process.env.HARD_USER_DATA ? join(process.env.HARD_USER_DATA, "shared")
   : join(process.env.LOCALAPPDATA || app.getPath("appData"), "Hard", "shared");
 
-/** One installation key shared by Hard and Soft for this Windows user. */
-export function pcIdentity(): { privateKey: string; publicKey: string; fingerprint: string } {
-  const base = sharedDir();
-  mkdirSync(base, { recursive: true });
-  const target = join(base, "pc-identity.bin");
-  if (!existsSync(target)) {
-    const pair = generateKeyPairSync("ed25519");
-    const publicRaw = pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32);
-    const value = JSON.stringify({ privateKey: pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-      publicKey: publicRaw.toString("base64"), fingerprint: createHash("sha256").update(publicRaw).digest("hex") });
-    const staged = target + ".tmp-" + randomUUID();
-    try {
-      writeFileSync(staged, seal(value), { flag: "wx", flush: true });
-      linkSync(staged,target);
-    }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    finally { rmSync(staged,{force:true}); }
+// Protected record formats of the replaced version: Windows DPAPI, an AES-GCM
+// envelope with a Windows-wrapped key, or Electron safeStorage.
+const DIRECT = Buffer.from("CRM-DPAPI-1\n"), ENVELOPE = Buffer.from("CRM-DPAPI-AES-1\n"), ELECTRON = Buffer.from("CRM-ELECTRON-1\n");
+export function unprotectWindows(bytes: Buffer): Buffer {
+  return execFileSync(join(process.resourcesPath, "process-check.exe"), ["unseal"], {
+    input: bytes, windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024,
+  });
+}
+export function openReplacedRecord(bytes: Buffer): string {
+  const starts = (prefix: Buffer) => bytes.subarray(0, prefix.length).equals(prefix);
+  if (starts(ELECTRON)) {
+    if (!safeStorage.isEncryptionAvailable()) throw Error("Шифрование Windows недоступно.");
+    return safeStorage.decryptString(bytes.subarray(ELECTRON.length));
   }
-  return JSON.parse(open(readFileSync(target)));
+  if (starts(DIRECT)) return unprotectWindows(bytes.subarray(DIRECT.length)).toString("utf8");
+  if (!starts(ENVELOPE)) throw Error("Неизвестный формат защищённых данных.");
+  const size = bytes.readUInt32BE(ENVELOPE.length), offset = ENVELOPE.length + 4;
+  if (size < 32 || size > 2048 || bytes.length < offset + size + 28) throw Error("Повреждён защищённый файл.");
+  const end = offset + size + 12, key = unprotectWindows(bytes.subarray(offset, offset + size));
+  try {
+    if (key.length !== 32) throw Error("Некорректный ключ Windows.");
+    const cipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(end - 12, end));
+    cipher.setAAD(bytes.subarray(0, end));
+    cipher.setAuthTag(bytes.subarray(-16));
+    return Buffer.concat([cipher.update(bytes.subarray(end, -16)), cipher.final()]).toString("utf8");
+  } finally { key.fill(0); }
+}
+
+type PcIdentity = { privateKey: string; publicKey: string; fingerprint: string };
+// A refused decryption leaves its error on the OpenSSL queue of this thread, and
+// the next key read from a PEM string reports it. Records are therefore checked
+// by their own public part and never parsed here; signing with them is unaffected.
+function pcKeyOf(saved: unknown): PcIdentity | undefined {
+  try {
+    const { privateKey, publicKey, fingerprint } = saved as PcIdentity;
+    const raw = Buffer.from(publicKey, "base64");
+    if (typeof privateKey !== "string" || !privateKey.includes("PRIVATE KEY") || raw.length !== 32 ||
+        raw.toString("base64") !== publicKey || createHash("sha256").update(raw).digest("hex") !== fingerprint) throw Error("Ключ компьютера не совпал.");
+    return { privateKey, publicKey, fingerprint };
+  } catch { return undefined; }
+}
+function newPcKey(): PcIdentity {
+  const pair = generateKeyPairSync("ed25519");
+  const raw = pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+  return { privateKey: pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    publicKey: raw.toString("base64"), fingerprint: createHash("sha256").update(raw).digest("hex") };
+}
+function readablePcKey(path: string): PcIdentity | undefined {
+  try { return pcKeyOf(JSON.parse(open(readFileSync(path)))); } catch { return undefined; }
+}
+/** The key the replaced version kept for this computer. */
+function replacedPcKey(): PcIdentity | undefined {
+  for (const candidate of [file("pc-identity.profile.bin"), join(sharedDir(), "pc-identity.dpapi")]) {
+    try {
+      const found = pcKeyOf(JSON.parse(openReplacedRecord(readFileSync(candidate))));
+      if (found) return found;
+    } catch { /* absent, damaged or protected for another Windows user */ }
+  }
+  return undefined;
+}
+function savePcKey(target: string, identity: PcIdentity): void {
+  const staged = target + ".tmp-" + randomUUID();
+  try {
+    writeFileSync(staged, seal(JSON.stringify(identity)), { flag: "wx", flush: true });
+    linkSync(staged, target);
+  }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  finally { rmSync(staged, { force: true }); }
+}
+/** One installation key shared by Hard and Soft for this Windows user. A record
+ * another profile protected is left alone: this profile then keeps its own key. */
+export function pcIdentity(): PcIdentity {
+  const base = sharedDir(), shared = join(base, "pc-identity.bin"), own = file("pc-identity.bin");
+  mkdirSync(base, { recursive: true });
+  const found = readablePcKey(shared);
+  if (found) return found;
+  if (!existsSync(shared)) savePcKey(shared, replacedPcKey() ?? newPcKey());
+  const fromShared = readablePcKey(shared);
+  if (fromShared) return fromShared;
+  if (!existsSync(own)) savePcKey(own, replacedPcKey() ?? newPcKey());
+  const fromOwn = readablePcKey(own);
+  if (!fromOwn) throw new Error("Не удалось сохранить ключ компьютера в профиле Windows.");
+  return fromOwn;
 }
 
 function ensure(): void {

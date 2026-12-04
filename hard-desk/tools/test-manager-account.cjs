@@ -51,7 +51,8 @@ const electron = {
 };
 function load(name) {
   const code = esbuild.buildSync({ entryPoints: [path.join(root, 'src/main', name + '.ts')], bundle: true,
-    platform: 'node', format: 'cjs', external: ['electron'], write: false }).outputFiles[0].text;
+    platform: 'node', format: 'cjs', external: ['electron'], write: false,
+    define: { __HARD_TRANSITION_ORIGIN__: '""', __HARD_TRANSITION_PUBLIC_KEY__: '""' } }).outputFiles[0].text;
   const module = { exports: {} };
   vm.runInNewContext(code, { module, exports: module.exports, Buffer, Response, URLSearchParams,
     AbortController, setTimeout, clearTimeout, process:{env:{HARD_USER_DATA:temp}}, require: name => name === 'electron' ? electron : require(name) });

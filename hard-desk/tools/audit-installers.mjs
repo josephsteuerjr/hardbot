@@ -29,7 +29,8 @@ const version=JSON.parse(readFileSync(join(here,'package.json'))).version;
 const backendManifest=JSON.parse(execFileSync(process.env.HARD_BUILD_PYTHON || 'python',
   [join(here,'tools/backend_sources.py')],{encoding:'utf8'}));
 const nodeOptions={bundle:true,platform:'node',format:'cjs',target:'node22',external:['electron','electron-updater','original-fs'],logLevel:'warning',write:false};
-const expectedUi = await build({ entryPoints: [join(here, 'ui/app.ts')], bundle: true, format: 'iife', target: ['chrome130'], logLevel: 'warning', write: false });
+// build.mjs inlines the same values into every production installer.
+const productionDefines=id=>({__HARD_PRODUCT__:JSON.stringify(id),__HARD_TRANSITION_ORIGIN__:'""',__HARD_TRANSITION_PUBLIC_KEY__:'""'});
 const preload=await build({...nodeOptions,entryPoints:[join(here,'src/preload.ts')]});
 const tray=await build({entryPoints:[join(here,'ui/tray.ts')],bundle:true,format:'iife',target:['chrome130'],logLevel:'warning',write:false});
 const styles=await build({entryPoints:[join(here,'ui/styles/index.css')],bundle:true,outfile:join(here,'out/ui/app.css'),
@@ -37,7 +38,7 @@ const styles=await build({entryPoints:[join(here,'ui/styles/index.css')],bundle:
 const setupPreload=await build({...nodeOptions,entryPoints:[join(here,'src/setup/preload.ts')]});
 const setupUi=await build({entryPoints:[join(here,'setup-ui/setup.ts')],bundle:true,format:'iife',target:['chrome130'],logLevel:'warning',write:false});
 const setupStyles=await build({entryPoints:[join(here,'setup-ui/setup.css')],bundle:true,outfile:join(here,'out/setup/setup.css'),loader:{'.woff2':'file','.svg':'dataurl'},assetNames:'fonts/[name]',logLevel:'warning',write:false});
-const setupStatic=[['out/setup-preload.js',setupPreload.outputFiles[0].contents],['out/setup/setup.js',setupUi.outputFiles[0].contents],['out/setup/index.html',readFileSync(join(here,'setup-ui/index.html'))],...setupStyles.outputFiles.map(f=>[relative(here,f.path),f.contents])];
+const setupStatic=[['out/setup-preload.js',setupPreload.outputFiles[0].contents],['out/setup/setup.js',setupUi.outputFiles[0].contents],['out/setup/index.html',readFileSync(join(here,'setup-ui/index.html'))],['out/setup/icon.ico',readFileSync(join(here,'icons/icon.ico'))],...setupStyles.outputFiles.map(f=>[relative(here,f.path),f.contents])];
 const staticFiles=[['out/preload.js',preload.outputFiles[0].contents],['out/ui/tray.js',tray.outputFiles[0].contents],
   ...['index.html','tray.html'].map(name=>['out/ui/'+name,readFileSync(join(here,'ui',name))]),
   ...styles.outputFiles.map(file=>[relative(here,file.path),file.contents])];
@@ -62,7 +63,7 @@ for (const id of selectedProducts) {
     const outerAsar=join(unpacked,'resources/app.asar');
     const outerPackage=JSON.parse(extractFile(outerAsar,'package.json').toString());
     if(JSON.stringify(JSON.parse(extractFile(outerAsar,'out/setup-registry.json').toString()))!==JSON.stringify(productionRegistry))throw new Error('Non-production wizard registry identity: '+id);
-    const setupExpected=await build({...nodeOptions,entryPoints:[join(here,'src/setup/entry.ts')],define:{__HARD_PRODUCT__:JSON.stringify(id)}});
+    const setupExpected=await build({...nodeOptions,entryPoints:[join(here,'src/setup/entry.ts')],define:productionDefines(id)});
     const receipt=JSON.parse(readFileSync(join(unpacked,'resources/setup-payload.json'),'utf8'));
     if(outerPackage.name!==`hard-setup-${id}`||outerPackage.version!==version||outerPackage.main!=='out/setup-main.js'
       ||receipt.product!==id||receipt.version!==version||receipt.sha512!==createHash('sha512').update(readFileSync(component)).digest('base64')
@@ -82,7 +83,10 @@ for (const id of selectedProducts) {
   if (!existsSync(packed)) throw new Error('Missing actual installer ASAR: '+id);
   auditRuntimeDependencies(packed);
   const expected = await build({ bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'electron-updater', 'original-fs'],
-    logLevel: 'warning', entryPoints: [join(here, 'src/main/launcher.ts')], write: false, define: { __HARD_PRODUCT__: JSON.stringify(id) } });
+    logLevel: 'warning', entryPoints: [join(here, 'src/main/launcher.ts')], write: false, define: productionDefines(id) });
+  // build.mjs compiles the interface with the same values, so it depends on the product too.
+  const expectedUi = await build({ entryPoints: [join(here, 'ui/app.ts')], bundle: true, format: 'iife', target: ['chrome130'], logLevel: 'warning', write: false,
+    define: productionDefines(id) });
   if (sha(extractFile(packed, join('out', 'main.js'))) !== sha(expected.outputFiles[0].contents)
     || sha(extractFile(packed, join('out', 'ui', 'app.js'))) !== sha(expectedUi.outputFiles[0].contents)
     || staticFiles.some(([name,bytes])=>sha(extractFile(packed,normalize(name)))!==sha(bytes))) stale.push(id);
