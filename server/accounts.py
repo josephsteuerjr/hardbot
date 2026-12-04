@@ -714,14 +714,19 @@ def login(username: str, password: str, *, device: dict, entrance: str,
             _approval_event(conn,row['id'],dev['id'],int(row['telegram_id'] or 0),approver,'device','approved',ip,
                 f"owner reset by {reset_grant['actor']}" if reset_next else 'first device after account approval')
             dev=conn.execute('SELECT * FROM account_devices WHERE id=?',(dev['id'],)).fetchone()
-        if dev['status']=='pending' and rollback_access.can_replace(conn,row,dev,datetime.now(timezone.utc)):
-            approver='account:rollback-relogin'
-            rollback_access.replace_previous(conn,dev,_now(),approver,_revoke_slot_tokens)
-            conn.execute("UPDATE account_devices SET status='active',approved_by=?,approved_at=? WHERE id=?",
-                         (approver,_now(),dev['id']))
-            _approval_event(conn,row['id'],dev['id'],int(row['telegram_id'] or 0),approver,
-                            'rollback_relogin','approved',ip,entrance)
-            dev=conn.execute('SELECT * FROM account_devices WHERE id=?',(dev['id'],)).fetchone()
+        if dev['status'] == 'pending':
+            known = rollback_access.trusted_manager_device(conn, row, dev)
+            if known or rollback_access.can_replace(conn, row, dev, datetime.now(timezone.utc)):
+                action = 'trusted_device_relogin' if known else 'rollback_relogin'
+                approver = 'account:trusted-device-relogin' if known else 'account:rollback-relogin'
+                rollback_access.replace_previous(conn, dev, _now(), approver, _revoke_slot_tokens)
+                conn.execute("UPDATE account_devices SET status='active',approved_by=?,approved_at=? WHERE id=?",
+                             (approver, _now(), dev['id']))
+                _approval_event(conn, row['id'], dev['id'], int(row['telegram_id'] or 0), approver,
+                                action, 'approved', ip, entrance)
+                dev = conn.execute('SELECT * FROM account_devices WHERE id=?',(dev['id'],)).fetchone()
+        elif row['role'] in rollback_access.MANAGER_SESSION_ROLES and dev['status'] == 'active':
+            rollback_access.replace_previous(conn, dev, _now(), 'account:login-replaced', _revoke_slot_tokens)
         token = _mint_token(conn, row, dev)
         session_revision = conn.execute('SELECT agent_dev_id FROM account_devices WHERE id=?',(dev['id'],)).fetchone()[0]
         account_active = row["status"] == "active"
@@ -1311,13 +1316,13 @@ def revoke_account_device(device_id: int, *, by: str = "operator") -> bool:
         return False
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        device = conn.execute("SELECT id,account_id,status FROM account_devices WHERE id=?",
+        device = conn.execute("SELECT id,account_id,status,slot_replaced_at FROM account_devices WHERE id=?",
                               (device_id,)).fetchone()
         if device is None:
             return False
         _revoke_slot_tokens(conn, device_id, by)
-        if device["status"] != "revoked":
-            conn.execute("UPDATE account_devices SET status='revoked',revoked_at=? WHERE id=?",
+        if device["status"] != "revoked" or device["slot_replaced_at"]:
+            conn.execute("UPDATE account_devices SET status='revoked',revoked_at=?,slot_replaced_at=NULL WHERE id=?",
                          (_now(), device_id))
             _approval_event(conn, device["account_id"], device_id, 0, by,
                             "device", "revoked", detail=f"operator:account_device#{device_id}")

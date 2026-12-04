@@ -5,6 +5,7 @@ from ipaddress import ip_address, ip_network
 import os
 
 
+MANAGER_SESSION_ROLES = frozenset({'manager', 'full'})
 PROXY_HEADER = 'X-Rimborso-Login-Client'
 TRUSTED_PROXIES = frozenset(ip_address(s.strip()) for s in os.getenv('HARD_LOGIN_PROXY_PEERS', '').split(',') if s.strip())
 INTERNAL_NETWORKS = tuple(ip_network(s.strip()) for s in os.getenv('HARD_LOGIN_INTERNAL_NETWORKS', '').split(',') if s.strip())
@@ -40,8 +41,10 @@ def init_schema(conn):
         conn.execute("ALTER TABLE account_devices ADD COLUMN login_channel TEXT CHECK(login_channel IN ('internal','public'))")
     if 'slot_replaced_at' not in columns:
         conn.execute('ALTER TABLE account_devices ADD COLUMN slot_replaced_at TEXT')
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS unique_active_account_channel ON account_devices(account_id,login_channel) "
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS unique_active_account_channel_kind "
+                 "ON account_devices(account_id,login_channel,kind) "
                  "WHERE login_channel IS NOT NULL AND status='active'")
+    conn.execute("DROP INDEX IF EXISTS unique_active_account_channel")
     conn.execute('CREATE TABLE IF NOT EXISTS account_password_reset_receipts ('
                  'account_id INTEGER NOT NULL, operation_id TEXT NOT NULL, actor_uid INTEGER NOT NULL, '
                  'PRIMARY KEY(account_id,operation_id))')
@@ -64,6 +67,10 @@ def find_device(conn, account_id, fingerprint, kind, login_channel):
                           (account_id, fingerprint, kind, login_channel)).fetchone()
     if device:
         return device
+    if manager_uses_device_slots(conn, account_id):
+        # A legacy approval can still authorize a fresh login, but only after
+        # checking the latest approval/revocation for the same installation.
+        return None
     if conn.execute("SELECT 1 FROM account_devices WHERE account_id=? AND login_channel=? AND status='active'",
                     (account_id, login_channel)).fetchone():
         return None
@@ -72,18 +79,47 @@ def find_device(conn, account_id, fingerprint, kind, login_channel):
                         (account_id, fingerprint, kind)).fetchone()
 
 
+def manager_uses_device_slots(conn, account_id):
+    role = conn.execute('SELECT role FROM accounts WHERE id=?', (account_id,)).fetchone()
+    return bool(role and role[0] in MANAGER_SESSION_ROLES)
+
+
+def latest_device_decision(conn, device):
+    return conn.execute(
+        "SELECT status,approved_at,slot_replaced_at FROM account_devices "
+        "WHERE account_id=? AND kind=? AND fingerprint=? AND status IN ('active','revoked') "
+        "AND (approved_at IS NOT NULL OR status='revoked') "
+        "ORDER BY COALESCE(revoked_at,approved_at,first_seen) DESC,id DESC LIMIT 1",
+        (device['account_id'], device['kind'], device['fingerprint'])).fetchone()
+
+
+def trusted_manager_device(conn, account, device):
+    if (account['role'] not in MANAGER_SESSION_ROLES or account['status'] != 'active'
+            or not account['activated_at'] or account['must_change_password']
+            or account['password_review_pending']):
+        return False
+    decision = latest_device_decision(conn, device)
+    return bool(decision and decision['approved_at']
+                and (decision['status'] == 'active' or decision['slot_replaced_at']))
+
+
 def can_replace(conn, account, device, now):
     if (REPLACEMENT_UNTIL is None or now >= REPLACEMENT_UNTIL or account['role'] not in {'agent', 'manager', 'security', 'full', 'analyst'}
             or account['status'] != 'active' or not account['activated_at']
             or account['must_change_password'] or account['password_review_pending']):
         return False
-    manual = conn.execute("SELECT slot_replaced_at FROM account_devices WHERE account_id=? AND kind=? AND fingerprint=? "
-                          "AND (login_channel=? OR login_channel IS NULL) AND status='revoked' ORDER BY id DESC LIMIT 1",
-                          (account['id'], device['kind'], device['fingerprint'], device['login_channel'])).fetchone()
+    if account['role'] in MANAGER_SESSION_ROLES:
+        previous = latest_device_decision(conn, device)
+        manually_revoked = bool(previous and previous['status'] == 'revoked' and not previous['slot_replaced_at'])
+    else:
+        previous = conn.execute("SELECT slot_replaced_at FROM account_devices WHERE account_id=? AND kind=? AND fingerprint=? "
+                                "AND (login_channel=? OR login_channel IS NULL) AND status='revoked' ORDER BY id DESC LIMIT 1",
+                                (account['id'], device['kind'], device['fingerprint'], device['login_channel'])).fetchone()
+        manually_revoked = bool(previous and not previous[0])
     if account['role']=='analyst' and not conn.execute(
             'SELECT 1 FROM account_admin_grants WHERE account_id=?',(account['id'],)).fetchone():
         return False
-    return not (manual and not manual[0]) and bool(conn.execute(
+    return not manually_revoked and bool(conn.execute(
         "SELECT 1 FROM account_devices WHERE account_id=? AND status='active' AND approved_at IS NOT NULL "
         "AND (?='agent' OR kind=?) LIMIT 1",(account['id'],account['role'],device['kind'])).fetchone())
 
@@ -91,10 +127,15 @@ def can_replace(conn, account, device, now):
 def replace_previous(conn, device, revoked_at, by, revoke_tokens):
     if not device['login_channel']:
         return
-    old = conn.execute(
-        "SELECT id FROM account_devices WHERE account_id=? AND status='active' AND id<>? "
-        "AND (login_channel=? OR (login_channel IS NULL AND entrance=? AND approved_at IS NOT NULL))",
-        (device['account_id'],device['id'],device['login_channel'],device['login_channel'])).fetchall()
+    match = "SELECT id FROM account_devices WHERE account_id=? AND status='active' AND id<>? "
+    key = (device['account_id'], device['id'])
+    if manager_uses_device_slots(conn, device['account_id']):
+        old = conn.execute(match + "AND kind=?", (*key, device['kind'])).fetchall()
+    else:
+        channel = device['login_channel']
+        old = conn.execute(match + "AND (login_channel=? OR "
+                           "(login_channel IS NULL AND entrance=? AND approved_at IS NOT NULL))",
+                           (*key, channel, channel)).fetchall()
     for row in old:
         conn.execute("UPDATE account_devices SET status='revoked',revoked_at=?,slot_replaced_at=? WHERE id=?",
                      (revoked_at, revoked_at, row['id']))
