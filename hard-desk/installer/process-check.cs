@@ -103,6 +103,7 @@ class ProcessCheck {
     if (close && modern)
       return Running(program).Count == 0 && Running(backend).Count == 0 ? 0 : RequestExit(program, backend);
     var deadline = Stopwatch.StartNew();
+    bool refused = false;
     do {
       var apps = Running(program);
       var workers = Running(backend);
@@ -115,19 +116,36 @@ class ProcessCheck {
         if (apps.Contains(pid)) windows.Add(window);
         return true;
       },IntPtr.Zero);
-      // Older releases understand ENDSESSION_CLOSEAPP. Respect any veto before
-      // asking a process to exit, even when all its windows are hidden.
+      // Older releases understand ENDSESSION_CLOSEAPP. A window that answers "no"
+      // keeps an unsaved form: such a program is left to its user.
       var accepted = new List<IntPtr>();
       bool veto = false;
       foreach (var window in windows) {
-        if (Send(window,QueryEndSession,IntPtr.Zero,CloseForUpdate)) accepted.Add(window);
-        else veto = true;
+        var answer = Ask(window,QueryEndSession);
+        if (answer > 0) accepted.Add(window);
+        else if (answer == 0) refused = veto = true;
       }
       foreach (var window in accepted)
         Send(window,EndSession,veto ? IntPtr.Zero : CloseForUpdate,CloseForUpdate);
+      // Without a window there is nobody to ask, and waiting helps nobody.
+      if (windows.Count == 0 && deadline.ElapsedMilliseconds >= 1500) break;
       Thread.Sleep(350);
     } while (deadline.ElapsedMilliseconds < 30000);
-    return Running(program).Count == 0 && Running(backend).Count == 0 ? 0 : 2;
+    // The program had its time to leave by itself and refused nothing. Ending its
+    // process is the last resort and needs no elevation for the same user.
+    return refused ? 2 : EndByForce(program, backend);
+  }
+  static int EndByForce(string program, string backend) {
+    foreach (var id in Running(program)) {
+      try { using (var process = Process.GetProcessById((int)id)) process.Kill(); }
+      catch (Exception) { /* Still counted below. */ }
+    }
+    var deadline = Stopwatch.StartNew();
+    while (deadline.ElapsedMilliseconds < 8000) {
+      if (Running(program).Count == 0 && Running(backend).Count == 0) return 0;
+      Thread.Sleep(250);
+    }
+    return 2;
   }
   static int RequestExit(string program, string backend) {
     var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Hard","installer-requests");
@@ -152,6 +170,12 @@ class ProcessCheck {
   static bool Send(IntPtr window,uint message,IntPtr wparam,IntPtr lparam) {
     IntPtr result;
     return SendMessageTimeout(window,message,wparam,lparam,AbortIfHung,600,out result)!=IntPtr.Zero && result!=IntPtr.Zero;
+  }
+  // 1: the window agreed. 0: it refused. -1: it did not answer.
+  static int Ask(IntPtr window,uint message) {
+    IntPtr result;
+    if (SendMessageTimeout(window,message,IntPtr.Zero,CloseForUpdate,AbortIfHung,600,out result)==IntPtr.Zero) return -1;
+    return result==IntPtr.Zero ? 0 : 1;
   }
   static string ImageName(Process process) {
     var handle = OpenProcess(0x1000, false, process.Id);

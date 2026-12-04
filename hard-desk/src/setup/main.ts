@@ -76,11 +76,9 @@ async function closeApplication(root:string,exe:string) {
   if (await execute(helper(), [root,exe], 8000)===0)return;
   progress("Завершаем работу программы…");
   const check = await execute(helper(), ["close",root,exe], 45000);
-  // The application keeps running only for an unsaved form or a send in progress.
-  // Releases 3.4.14–3.4.16 take no request: without a window they are ended by hand.
-  if (check === 2) throw new Error(existsSync(join(root,"resources","setup-exit-v1"))
-    ? "Программа ещё работает: не сохранена изменённая форма или отправляется запись. Сохраните форму, дождитесь отправки или завершите работу программы через значок у часов и нажмите «Повторить»."
-    : "Программа ещё работает. Сохраните изменённую форму, если она открыта, затем кликните правой кнопкой по значку «" + product.name + "» у часов, выберите «Завершить работу» и нажмите «Повторить».");
+  // The helper ends any program that did not refuse to leave. One that is still
+  // running refused: an unsaved form or a send in progress is kept for the user.
+  if (check === 2) throw new Error("Программа ещё работает: не сохранена изменённая форма или отправляется запись. Сохраните форму, дождитесь отправки или завершите работу программы через значок у часов (правой кнопкой мыши — «Завершить работу») и нажмите «Повторить».");
   if (check !== 0) throw new Error("Windows не подтвердила завершение программы. Повторите операцию.");
 }
 export function startUninstaller(): void {
