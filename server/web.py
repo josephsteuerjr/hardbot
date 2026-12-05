@@ -423,6 +423,19 @@ async def _big_json(payload, request: web.Request) -> web.Response:
     return response
 
 
+def _read_screen(handler):
+    """GET-экран: повторные чтения одного запроса не ходят в базу.
+
+    На время запроса открывает db.read_scope(): соединение остаётся одним на
+    поток, а активность работников, справочник и настройки читаются один раз.
+    Только для ручек-чтений — у записи (выездник, импорт, входы) области нет."""
+    @functools.wraps(handler)
+    async def wrapped(request: web.Request) -> web.Response:
+        with db.read_scope():
+            return await handler(request)
+    return wrapped
+
+
 def _day_team(mgr: dict, team: list[str], iso: str) -> list[str]:
     """Команда за день: живой состав плюс те, кто в этот день выезжал, даже
     если с них с тех пор сняли договоры (digest_data.window_team)."""
@@ -4387,11 +4400,18 @@ def _map_auth(request: web.Request) -> tuple[str, str]:
 # телеграм-callback наружу не выходят (у направленца состав живой, индексы
 # поехали бы между запросами). ADMIN-байпас принадлежности кейса из _person
 # здесь НЕ повторяется: у владельца нужный сотрудник и так есть в team.
+@_read_screen
 async def _manager_summary(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     iso, today, prev, nxt = _manager_date(request)
-    team = _day_team(mgr, team, iso)
-    data = digest_data.summary_data(mgr, iso, employees=team)
+
+    def build() -> tuple[list[str], dict]:
+        # Команда за день и сводка — в рабочем потоке: в цикле событий они
+        # останавливали весь сервер на секунду с лишним.
+        scoped = _day_team(mgr, team, iso)
+        return scoped, digest_data.summary_data(mgr, iso, employees=scoped)
+
+    team, data = await asyncio.to_thread(build)
     # 'ei' — индекс телеграм-callback, во вкладке он не нужен и провоцирует
     # клиент на него опереться.
     for r in data.get("display", []):
@@ -4406,6 +4426,7 @@ async def _manager_summary(request: web.Request) -> web.Response:
                           **data})
 
 
+@_read_screen
 async def _manager_employee_view(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     iso, today, prev, nxt = _manager_date(request)
@@ -4522,6 +4543,7 @@ def _team_portfolio(team: list[str], profile: str) -> dict:
             'persons':len(items),'contracts':sum(r['n'] for r in items),'asof':workday.today().isoformat()}
 
 
+@_read_screen
 async def _manager_portfolio(request: web.Request) -> web.Response:
     uid,mgr,team = await asyncio.to_thread(_manager_gate,request)
     profile = request.query.get('mode','hard')
@@ -4544,6 +4566,7 @@ async def _manager_portfolio(request: web.Request) -> web.Response:
     return _manager_json(data)
 
 
+@_read_screen
 async def _manager_period(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     iso, today, prev, nxt = _manager_date(request)
@@ -4553,13 +4576,18 @@ async def _manager_period(request: web.Request) -> web.Response:
         days = 7
     span = days if days in (7, 30) else 7
     start = (db._as_date(iso) - timedelta(days=span - 1)).isoformat()
-    team = digest_data.window_team(mgr, team, start, iso)
-    data = digest_data.period_data(mgr, iso, days, employees=team)
+
+    def build() -> tuple[list[str], dict]:
+        scoped = digest_data.window_team(mgr, team, start, iso)
+        return scoped, digest_data.period_data(mgr, iso, days, employees=scoped)
+
+    team, data = await asyncio.to_thread(build)
     await asyncio.to_thread(db.audit_access, uid, "digest_view", detail=f"period {iso} {data['days']}")
     return _manager_json({**await asyncio.to_thread(_manager_envelope, mgr, team, iso, today, prev, nxt, uid),
                           **data})
 
 
+@_read_screen
 async def _manager_promises(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     iso, today, prev, nxt = _manager_date(request)
@@ -4608,12 +4636,16 @@ def _stats_envelope(mgr, team, rng, uid) -> dict:
 # встаёт ВЕСЬ сервер: выездник в поле в этот момент не может ни открыть
 # карточку, ни сохранить выезд. Та же ошибка уже была с индексом приоритета
 # (9 сентября) — считаем в отдельном потоке, соединение SQLite у него своё.
+@_read_screen
 async def _manager_stats(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
-    data = await asyncio.to_thread(
-        functools.partial(digest_data.stats_data, mgr, rng, employees=team))
+
+    def build() -> tuple[list[str], dict]:
+        scoped = _range_team(mgr, team, rng)
+        return scoped, digest_data.stats_data(mgr, rng, employees=scoped)
+
+    team, data = await asyncio.to_thread(build)
     await asyncio.to_thread(db.audit_access, uid, "digest_view",
                     detail=f"stats {rng['from']}..{rng['to']} team={len(team)} "
                            f"visits={data['totals']['visits']}")
@@ -4623,10 +4655,11 @@ async def _manager_stats(request: web.Request) -> web.Response:
                           "bind_requests": len(db.team_bindings(team)["pending"])})
 
 
+@_read_screen
 async def _manager_stats_employee(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     emp = _manager_employee_q(request, team)
     mode = request.query.get("mode", "")
     if mode not in ("", "soft", "hard"):
@@ -4930,12 +4963,13 @@ async def _manager_plan(request: web.Request) -> web.Response:
     })
 
 
+@_read_screen
 async def _manager_workload(request: web.Request) -> web.Response:
     """Нагрузка команды: норма по расчёту против ручной, темп, разбор дней
     одного сотрудника (?employee=)."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     # GET больше не пересчитывает дорогу по всей команде (?refresh=1): это
     # минута матрицы и запись в настройки «просто за открытие экрана». Дневной
     # кэш обновляется сам — на следующий день.
@@ -5081,6 +5115,7 @@ async def _manager_binds(request: web.Request) -> web.Response:
     return _manager_json(payload)
 
 
+@_read_screen
 async def _manager_cases(request: web.Request) -> web.Response:
     """Случаи за окно по одной плашке сводки: тап по числу — и вот из чего оно.
 
@@ -5088,7 +5123,7 @@ async def _manager_cases(request: web.Request) -> web.Response:
     открывает его выезды, а не всей команды."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     metric = (request.query.get("metric") or "visits").strip()
     country = (request.query.get("country") or "").strip()[:8]
     office = (request.query.get("office") or "").strip()[:64]
@@ -5107,12 +5142,13 @@ async def _manager_cases(request: web.Request) -> web.Response:
     return _manager_json({**_stats_envelope(mgr, team, rng, uid), **data})
 
 
+@_read_screen
 async def _manager_stats_xlsx(request: web.Request) -> web.Response:
     """Та же статистика книгой Excel. Токен — только в заголовке (как у фото):
     ссылка с токеном осела бы в истории браузера."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     body = await asyncio.to_thread(
         functools.partial(digest_data.stats_xlsx, mgr, rng, employees=team))
     await asyncio.to_thread(db.audit_access, uid, "digest_export",
@@ -5246,7 +5282,7 @@ async def _manager_activity(request: web.Request) -> web.Response:
     """Лента: выезды с пометками, открытия карточек, фото, входы — за окно."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     q = request.query
     kinds = {k for k in (q.get("kinds") or "").split(",") if k} or None
     try:
@@ -5262,20 +5298,22 @@ async def _manager_activity(request: web.Request) -> web.Response:
     return _manager_json(data)
 
 
+@_read_screen
 async def _control_overview(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     data = await asyncio.to_thread(functools.partial(
         control.overview, mgr, team, rng, office=(request.query.get("office") or "").strip()))
     await asyncio.to_thread(db.audit_access, uid, "control_view", detail=f"overview {rng['from']}..{rng['to']}")
     return _manager_json(data)
 
 
+@_read_screen
 async def _control_soft(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     data = await asyncio.to_thread(functools.partial(
         control.activity, mgr, team, rng, kinds={"call"},
         office=(request.query.get("office") or "").strip(),
@@ -5321,32 +5359,35 @@ async def _control_call_review(request: web.Request) -> web.Response:
     return _manager_json(data)
 
 
+@_read_screen
 async def _control_assignments(request: web.Request) -> web.Response:
     """Журнал закреплений: кому приехали договоры и чьи это были (контур СБ)."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     data = await asyncio.to_thread(control.assignments, mgr, team, rng)
     await asyncio.to_thread(db.audit_access, uid, "control_view",
                     detail=f"assignments {rng['from']}..{rng['to']}")
     return _manager_json(data)
 
 
+@_read_screen
 async def _control_access(request: web.Request) -> web.Response:
     """Лента выдачи входов: кто кому выдал/отозвал доступ (контур СБ)."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     data = await asyncio.to_thread(control.access_log, rng, team)
     await asyncio.to_thread(db.audit_access, uid, "control_view", detail=f"access {rng['from']}..{rng['to']}")
     return _manager_json(data)
 
 
+@_read_screen
 async def _control_day(request: web.Request) -> web.Response:
     """Гео-запись одного дня по времени: отрезки движения, выезды, SOS."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     emp = _manager_employee_q(request, team)
     day = (request.query.get("date") or rng["to"]).strip()
     data = await asyncio.to_thread(control.day_story, mgr, team, emp, day)
@@ -5356,11 +5397,12 @@ async def _control_day(request: web.Request) -> web.Response:
     return _manager_json(data)
 
 
+@_read_screen
 async def _control_geo_days(request: web.Request) -> web.Response:
     """Дни окна, по которым у сотрудника есть гео-запись или выезды."""
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     emp = _manager_employee_q(request, team)
     data = await asyncio.to_thread(control.geo_days, mgr, team, rng, emp)
     await asyncio.to_thread(db.audit_access, uid, "control_view", target=emp,
@@ -5383,6 +5425,7 @@ def _all_employees() -> list[str]:
             "SELECT DISTINCT employee FROM visits WHERE TRIM(COALESCE(employee,'')) <> ''")})
 
 
+@_read_screen
 async def _admin_control(request: web.Request, kind: str) -> web.Response:
     await asyncio.to_thread(_admin, request)
     rng = _stats_range_q(request)
@@ -5460,10 +5503,11 @@ async def _admin_control_geo_days(request):
     return await _admin_control(request, "geo_days")
 
 
+@_read_screen
 async def _control_flags(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     emp = _manager_employee_q(request, team)
     data = await asyncio.to_thread(control.flags_of, mgr, team, rng, emp)
     if data is None:
@@ -5473,6 +5517,7 @@ async def _control_flags(request: web.Request) -> web.Response:
     return _manager_json(data)
 
 
+@_read_screen
 async def _control_callbacks(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     iso, today, prev, nxt = _manager_date(request)
@@ -5508,10 +5553,11 @@ async def _control_callback(request: web.Request) -> web.Response:
     return _manager_json({"ok": True, "check": chk})
 
 
+@_read_screen
 async def _control_export(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
-    team = _range_team(mgr, team, rng)
+    team = await asyncio.to_thread(_range_team, mgr, team, rng)
     body = await asyncio.to_thread(control.control_xlsx, mgr, team, rng)
     await asyncio.to_thread(db.audit_access, uid, "control_export", detail=f"{rng['from']}..{rng['to']}")
     return web.Response(
@@ -7446,6 +7492,7 @@ async def _admin_geocode(request: web.Request) -> web.Response:
                               "precise": GEOCODER_ALLOW_PUBLIC})
 
 
+@_read_screen
 async def _admin_priority(request: web.Request) -> web.Response:
     await asyncio.to_thread(_admin, request)
     import scoring
@@ -7461,17 +7508,16 @@ async def _admin_priority(request: web.Request) -> web.Response:
                "fresh": fnum("w_fresh", 20)}
     audience = q.get("audience", "courier")
     limit = int(fnum("limit", 60))
-    res = await asyncio.get_event_loop().run_in_executor(
-        None, scoring.priority_from_db, weights, audience, limit)
+    res = await asyncio.to_thread(scoring.priority_from_db, weights, audience, limit)
     return web.json_response(res)
 
 
+@_read_screen
 async def _admin_today(request: web.Request) -> web.Response:
     """Экран «Сегодня» в пульте: выезды по дням, кто молчит, доставка,
     обогащение, реестр — одной ручкой, чтобы владелец не ходил по SSH."""
     await asyncio.to_thread(_admin, request)
-    data = await asyncio.get_event_loop().run_in_executor(
-        None, digest_data.today_overview)
+    data = await asyncio.to_thread(digest_data.today_overview)
     return web.json_response(data)
 
 

@@ -58,9 +58,14 @@ def product_author_names(employee, product='hard'):
     """
     if not employee:
         return [employee]
-    with db.connect() as conn:
-        people = rows(conn, active_only=False)
-    families = [(r, json.loads(r['product_names'])) for r in people]
+    # Экраны спрашивают это десятки раз за запрос; в области чтения считается
+    # один раз на имя, а справочник читается один раз на запрос.
+    return db._memo(("product_author_names", employee, product),
+                    lambda: _product_author_names(employee, product))
+
+
+def _product_author_names(employee, product):
+    families = _families()                      # только читается — копия не нужна
     matches = [(r, names) for r, names in families if r['active'] and
                db._name_key(employee) in {db._name_key(r['employee']),
                    db._name_key(names.get(product, r['employee']))}]
@@ -74,6 +79,16 @@ def product_author_names(employee, product='hard'):
         if owners != {person['employee_id']}:
             return [employee]
     return authors
+
+
+def _families():
+    def load():
+        with db.connect() as conn:
+            people = rows(conn, active_only=False)
+        return [(r, json.loads(r['product_names'])) for r in people]
+    # Справочник большой (сотни строк), а _product_author_names зовёт его на каждое
+    # новое имя; копия на каждый зов стоила на контрольных экранах десятой части времени.
+    return db._memo_shared(("roster_families",), load)
 
 
 def report_employees(employees):
@@ -255,5 +270,6 @@ def apply(items, expected_sha256, *, by, base_sha256=None):
                 (identity,item['office'],item['direction'],json.dumps(item['products']),item['manager_uid'],
                  int(item['active']),expected_sha256,json.dumps(item['offices'],ensure_ascii=False),json.dumps(item['product_names'],ensure_ascii=False)))
         c.commit()
+    db._forget_family('roster_families'); db._forget_family('product_author_names')
     db.audit_access(0,'staff_roster_apply',str(checked['rows']),f'by={by} sha256={expected_sha256}')
     return {'ok':True,'rows':checked['rows'],'sha256':expected_sha256}

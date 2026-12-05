@@ -76,6 +76,14 @@ def _parse_date(v) -> date | None:
     s = str(v or "").strip()[:10]
     if not s:
         return None
+    # Быстрый путь для ISO-даты реестра (ГГГГ-ММ-ДД, обычные цифры): strptime на
+    # каждой дате каждого договора стоил трети экрана «Приоритет». Прочее идёт
+    # прежним путём.
+    if len(s) == 10 and s[4] == "-" and s[7] == "-" and s.isascii() and s.replace("-", "").isdigit():
+        try:
+            return date(int(s[:4]), int(s[5:7]), int(s[8:]))
+        except ValueError:
+            return None
     for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
         try:
             return datetime.strptime(s, fmt).date()
@@ -97,6 +105,7 @@ def features(item: dict, today: date | None = None) -> dict[str, str]:
         res = LEAK
 
     paid_months = _num(item.get("paid_months"))          # платил в прошлые месяцы
+    visits = _num(item.get("visits"))
     age_days = _days_since(item.get("kd_date"), today)
     work_days = _days_since(item.get("assign_date"), today)
 
@@ -114,8 +123,7 @@ def features(item: dict, today: date | None = None) -> dict[str, str]:
         "contact": _norm(item.get("contact_with")),
         "who": _norm(item.get("who")),
         "location": _norm(item.get("location")),
-        "visits": ("0" if _num(item.get("visits")) <= 0
-                   else ("1" if _num(item.get("visits")) == 1 else "2+")),
+        "visits": ("0" if visits <= 0 else ("1" if visits == 1 else "2+")),
     }
 
 
@@ -149,10 +157,11 @@ class Model:
             return 1.0, 1.0
         return float(got[0]), float(got[1])
 
-    def expected(self, item: dict, today: date | None = None) -> float:
-        """Ожидаемый сбор с договора, в валюте портфеля."""
+    def expected(self, item: dict, today: date | None = None, *, feats: dict | None = None) -> float:
+        """Ожидаемый сбор с договора, в валюте портфеля. feats — уже посчитанные
+        признаки (features), если вызывающий их знает."""
         p, a = self.base_p, self.base_a
-        for feature, value in features(item, today).items():
+        for feature, value in (features(item, today) if feats is None else feats).items():
             lp, la = self._pair(feature, value)
             p *= lp
             a *= la
@@ -171,10 +180,10 @@ class Model:
             return value
         return min(value, max(0.0, _num(raw)))
 
-    def contributions(self, item: dict, today: date | None = None) -> list[tuple[str, str, float]]:
+    def contributions(self, item: dict, today: date | None = None, *, feats: dict | None = None) -> list[tuple[str, str, float]]:
         """[(признак, значение, во сколько раз меняет ожидание)], сильные — первыми."""
         out = []
-        for feature, value in features(item, today).items():
+        for feature, value in (features(item, today) if feats is None else feats).items():
             lp, la = self._pair(feature, value)
             if abs(lp * la - 1.0) > 0.02:
                 out.append((feature, value, lp * la))
@@ -190,10 +199,11 @@ _LABEL = {
 }
 
 
-def explain(model: "Model", item: dict, top: int = 3, today: date | None = None) -> list[str]:
+def explain(model: "Model", item: dict, top: int = 3, today: date | None = None,
+            *, feats: dict | None = None) -> list[str]:
     """Короткие человекочитаемые причины: «в РФ ×2.2», «контакта нет ×0.3»."""
     out = []
-    for feature, value, mult in model.contributions(item, today)[:top]:
+    for feature, value, mult in model.contributions(item, today, feats=feats)[:top]:
         name = value if value != MISSING else _LABEL.get(feature, feature)
         out.append(f"{name[:24]} ×{mult:.1f}")
     return out

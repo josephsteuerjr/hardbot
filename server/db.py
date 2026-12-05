@@ -6,6 +6,8 @@
 и таблица `visits` — история выездов (кнопка «История» в карточке).
 """
 
+import contextlib
+import contextvars
 import hashlib
 import hmac
 import json
@@ -16,6 +18,7 @@ import re
 import secrets
 import math
 import sqlite3
+import threading
 import time
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
@@ -534,17 +537,46 @@ class _Connection(sqlite3.Connection):
     connections alive until cyclic GC can exhaust the server's file limit.
     Explicit callers can still use close() and pass the connection through
     nullcontext() when its lifetime belongs to an outer transaction.
+
+    Внутри области чтения (read_scope) соединение переживает свой блок до конца
+    запроса: его закрывает область. Вложенному блоку (внутри чужого «with») область
+    даёт отдельное соединение, как и без области, — своя транзакция и свой close().
+    Явный close() и в области закрывает по-настоящему и помечает соединение —
+    следующий connect() откроет новое.
     """
+
+    _scope = None
+    _closed = False
+    _busy = 0
+
+    def __enter__(self):
+        if self._scope is not None:
+            self._busy += 1
+        return super().__enter__()
 
     def __exit__(self, exc_type, exc_value, traceback):
         try:
             return super().__exit__(exc_type, exc_value, traceback)
         finally:
-            self.close()
+            if self._scope is None:
+                self.close()
+            else:
+                self._busy -= 1
+                if not self._busy and (self._closed or not self._scope.live):
+                    self.close()          # область кончилась или его уже закрыли явно — закрывает последний блок
+
+    def close(self):
+        if self._scope is not None and self._busy:
+            self._closed = True            # close() внутри своего блока: блок ещё использует соединение
+            return
+        self._closed = True
+        self._scope = None
+        super().close()
 
 
-def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=10, factory=_Connection)
+def _open(check_same_thread: bool) -> _Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=10, factory=_Connection,
+                           check_same_thread=check_same_thread)
     try:
         conn.row_factory = sqlite3.Row
         # WAL: бот и Tkinter-пульт пишут в один файл; WAL переживает аварийную
@@ -556,6 +588,126 @@ def connect() -> sqlite3.Connection:
     except BaseException:
         conn.close()
         raise
+
+
+def connect() -> sqlite3.Connection:
+    """Соединение на один блок `with`. В области чтения верхний уровень блока
+    получает одно и то же соединение потока до конца запроса; вложенный блок и
+    тот, кто пришёл, пока на нём висит чужая незакрытая транзакция, — своё
+    (см. read_scope)."""
+    scope = _SCOPE.get()
+    if scope is not None and scope.live:
+        ident = threading.get_ident()
+        conn = scope.connections.get(ident)
+        if conn is None or conn._closed:
+            # Область закрывает соединения из потока запроса, а открываются они
+            # в рабочих потоках — поэтому без привязки к потоку.
+            conn = scope.connections[ident] = _open(check_same_thread=False)
+            conn._scope = scope
+        if not conn._busy and not conn.in_transaction:
+            return conn
+    return _open(check_same_thread=True)
+
+
+# --- Область чтения одного экрана ---------------------------------------------
+# Тяжёлые экраны (сводка руководителя, «Контроль», «Сегодня») за один запрос много
+# раз спрашивают одно и то же: активность всех работников, справочник, настройки.
+# Каждое «with connect()» открывало новое соединение, а SQLite на новом соединении
+# заново читает схему базы — около двух миллисекунд на этой базе, и на экране
+# сводки таких соединений больше тысячи. Поэтому экран-чтение открывает область:
+# внутри неё соединение остаётся одним на поток до конца запроса, а перечисленные
+# ниже чтения (см. _memo) берутся из памяти.
+#
+# Границы. Область открывают ТОЛЬКО ручки-чтения (GET-экраны, @_read_screen в
+# web.py). Для записи выездника, импорта и входов области нет — там всё как
+# раньше. Запись внутри области видна сразу (то же соединение); из кэша сбрасывают
+# свою запись set_setting и reset_role_caches.
+class _ReadScope:
+    __slots__ = ("values", "connections", "live")
+
+    def __init__(self) -> None:
+        self.values: dict = {}
+        self.connections: dict[int, _Connection] = {}
+        self.live = True
+
+
+_SCOPE: contextvars.ContextVar = contextvars.ContextVar("hard_read_scope", default=None)
+
+
+@contextlib.contextmanager
+def read_scope():
+    """Область чтения одного запроса. Вложенная не заводит новую."""
+    outer = _SCOPE.get()
+    if outer is not None:
+        yield outer
+        return
+    scope = _ReadScope()
+    token = _SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        # Сначала помечаем: поток, который область ещё не отпустила, больше не
+        # пользуется ни кэшем, ни соединением.
+        scope.live = False
+        _SCOPE.reset(token)
+        for conn in list(scope.connections.values()):
+            if not conn._busy:
+                conn.close()             # занятый закроет свой блок в __exit__
+        scope.connections.clear()
+
+
+_LEAF = frozenset((str, int, float, bool, type(None), bytes, date, datetime))
+
+
+def _copy_value(value):
+    """Копия для получателя кэша: список, словарь, множество он вправе поправить
+    у себя. sqlite3.Row и прочие объекты возвращаются как есть. Листовые значения
+    (текст, числа, даты) переписываются на месте, без рекурсии: на сводке таких
+    копий за запрос сотни тысяч."""
+    if isinstance(value, dict):
+        return {k: (v if type(v) in _LEAF else _copy_value(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [v if type(v) in _LEAF else _copy_value(v) for v in value]
+    if isinstance(value, set):
+        return {v if type(v) in _LEAF else _copy_value(v) for v in value}
+    if isinstance(value, tuple):
+        return tuple(_copy_value(v) for v in value)
+    return value
+
+
+def _memo(key, compute):
+    """Значение области чтения по ключу; вне области — просто вычислить."""
+    scope = _SCOPE.get()
+    if scope is None or not scope.live:
+        return compute()
+    if key not in scope.values:
+        scope.values[key] = compute()
+    return _copy_value(scope.values[key])
+
+
+def _memo_shared(key, compute):
+    """То же, но без копии — только для внутреннего чтения, которое значение
+    не правит (например, справочник состава внутри product_author_names)."""
+    scope = _SCOPE.get()
+    if scope is None or not scope.live:
+        return compute()
+    if key not in scope.values:
+        scope.values[key] = compute()
+    return scope.values[key]
+
+
+def _forget(key) -> None:
+    scope = _SCOPE.get()
+    if scope is not None and scope.live:
+        scope.values.pop(key, None)
+
+
+def _forget_family(name) -> None:
+    """Сбросить все записи вида (name, ...)."""
+    scope = _SCOPE.get()
+    if scope is not None and scope.live:
+        for key in [k for k in scope.values if k and k[0] == name]:
+            scope.values.pop(key, None)
 
 
 def _bot_snapshot(values, completed_at: str) -> dict | None:
@@ -1894,6 +2046,10 @@ def guest(telegram_id: int) -> dict | None:
 # --- Привязка «кто есть кто» (telegram_id → сотрудник, одноразово) -----------
 def employees_in_registry() -> list[sqlite3.Row]:
     """Список ответственных сотрудников из реестра (для самовыбора)."""
+    return _memo(("employees_in_registry",), _registry_employees)
+
+
+def _registry_employees() -> list[sqlite3.Row]:
     with connect() as conn:
         return conn.execute(
             "SELECT responsible AS employee, COUNT(*) AS contracts FROM clients "
@@ -3083,6 +3239,10 @@ def track_points_between(employee: str, lo_iso: str, hi_iso: str) -> list[dict]:
 
 # --- Настройки --------------------------------------------------------------
 def get_setting(key: str) -> str | None:
+    return _memo(("setting", key), lambda: _read_setting(key))
+
+
+def _read_setting(key: str) -> str | None:
     with connect() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else None
@@ -3096,6 +3256,7 @@ def set_setting(key: str, value: str) -> None:
             (key, str(value)),
         )
         conn.commit()
+    _forget(("setting", key))
 
 
 # --- Руководители (роль дайджеста) ------------------------------------------
@@ -3185,6 +3346,10 @@ def set_employee_city(employee: str, city: str, source: str = "manual") -> None:
 
 def employee_cities() -> dict[str, str]:
     """{ФИО сотрудника: город}. Только заполненные."""
+    return _memo(("employee_cities",), _read_employee_cities)
+
+
+def _read_employee_cities() -> dict[str, str]:
     with connect() as conn:
         return {r["employee"]: r["city"] for r in conn.execute(
             "SELECT employee, city FROM employee_city WHERE TRIM(city) <> ''")}
@@ -3311,13 +3476,17 @@ def employees_by_cities(cities) -> list[str]:
 
 
 def employees_by_direction(direction: str) -> list[str]:
-    """Сотрудники направления — СЧИТАЕМ ЖИВЬЁМ, а не замораживаем списком.
+    """Сотрудники направления — СЧИТАЕМ ЖИВЁМ, а не замораживаем списком.
 
     У руководителя направления состав меняется с каждым разбросом. Замороженный
     список устаревал бы молча: новый сотрудник не появлялся бы в сводке, а
     уволенный оставался бы в ней навсегда. Страну берём из колонки «Страна»
     реестра, а если она пуста — из города, теми же токенами, что и статистика.
     """
+    return _memo(("employees_by_direction", direction), lambda: _employees_by_direction(direction))
+
+
+def _employees_by_direction(direction: str) -> list[str]:
     import country_scope
     out: dict[str, None] = {}
     with connect() as conn:
@@ -3343,6 +3512,10 @@ def employees_by_direction(direction: str) -> list[str]:
 def soft_employees_by_direction(direction: str) -> list[str]:
     """Софт-команда направления — тем же живым способом, что выездная
     (employees_by_direction), но по второй колонке ответственности."""
+    return _memo(("soft_employees_by_direction", direction), lambda: _soft_employees_by_direction(direction))
+
+
+def _soft_employees_by_direction(direction: str) -> list[str]:
     import country_scope
     out: dict[str, None] = {}
     with connect() as conn:
@@ -3457,6 +3630,10 @@ def set_manager(telegram_id: int, name: str, cities: list[str],
 
 
 def get_manager(telegram_id: int) -> dict | None:
+    return _memo(("get_manager", telegram_id), lambda: _read_manager(telegram_id))
+
+
+def _read_manager(telegram_id: int) -> dict | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM managers WHERE telegram_id = ?",
                          (telegram_id,)).fetchone()
@@ -3741,6 +3918,10 @@ def payment_data_freshness(on_date: str | None = None) -> dict:
     Neither the latest payment nor an import timestamp proves that a full
     day's bank statement has arrived. Future source dates remain in the DB.
     """
+    return _memo(("payment_data_freshness", on_date), lambda: _payment_data_freshness(on_date))
+
+
+def _payment_data_freshness(on_date: str | None) -> dict:
     today = _as_date(on_date) if on_date else workday.today()
     if today is None:
         raise ValueError('date')
@@ -3766,6 +3947,10 @@ def visit_authors(date_from: str, date_to: str) -> dict[str, set[str]]:
     Нужно составу команды: сотрудник, с которого сняли все договоры, пропадает
     из «живых» списков (они строятся по реестру), но выезды окна — его работа,
     и в статистике этого окна он обязан остаться."""
+    return _memo(("visit_authors", date_from, date_to), lambda: _visit_authors(date_from, date_to))
+
+
+def _visit_authors(date_from: str, date_to: str) -> dict[str, set[str]]:
     lo, hi = _as_date(date_from), _as_date(date_to)
     if lo is None or hi is None:
         return {}
@@ -3788,6 +3973,10 @@ def visit_authors(date_from: str, date_to: str) -> dict[str, set[str]]:
 
 def call_authors(date_from: str, date_to: str) -> dict[str, set[str]]:
     """Авторы исторических звонков остаются в своей команде за окно."""
+    return _memo(("call_authors", date_from, date_to), lambda: _call_authors(date_from, date_to))
+
+
+def _call_authors(date_from: str, date_to: str) -> dict[str, set[str]]:
     lo, hi = _as_date(date_from), _as_date(date_to)
     if lo is None or hi is None:
         return {}
@@ -3825,8 +4014,27 @@ def employee_called(employee: str, contract_ids) -> bool:
 
 
 def clients_by_ids(contract_ids) -> list[sqlite3.Row]:
-    """Строки clients по номерам договоров (порциями — предел параметров SQLite)."""
+    """Строки clients по номерам договоров (порциями — предел параметров SQLite).
+    В области чтения строки запоминаются: сводка «Софта» спрашивает договоры
+    звонков каждого сотрудника дважды — для звонков и для их истории."""
     ids = sorted({str(c) for c in (contract_ids or ()) if c})
+    scope = _SCOPE.get()
+    if scope is None or not scope.live:
+        return _clients_by_ids(ids)
+    cache = scope.values.setdefault(("client_rows",), {})
+    missing = sorted({value for value in ids if value not in cache})
+    for row in _clients_by_ids(missing):
+        cache[row["contract_id"]] = row
+    for value in missing:
+        cache.setdefault(value, None)           # такого договора в реестре нет
+    out: list[sqlite3.Row] = []
+    for start in range(0, len(ids), 500):       # те же порции и тот же порядок, что у SQL-пути
+        out += sorted((cache[value] for value in ids[start:start + 500] if cache[value] is not None),
+                      key=lambda row: (row["client"], row["contract_id"]))
+    return out
+
+
+def _clients_by_ids(ids: list[str]) -> list[sqlite3.Row]:
     out: list[sqlite3.Row] = []
     with connect() as conn:
         for i in range(0, len(ids), 500):
@@ -4769,6 +4977,9 @@ def reset_role_caches() -> None:
     _registry_names_cache = None
     _managers_index_cache = None
     _chats_index_cache = None
+    # То же — для области чтения экрана: роли, офисы и состав реестра могли измениться.
+    for family in ("get_manager", "employee_cities", "employees_in_registry", "activity_stats"):
+        _forget_family(family)
 
 
 def registry_name_index() -> dict[str, str]:
@@ -5094,12 +5305,79 @@ def _manual_payment_echoes(conn) -> set[tuple]:
     Existing independent observations remain in registry_payments. A matching
     employee echo in latest-payment columns cannot create/replace an observation.
     """
+    return _memo(("manual_payment_echoes",), lambda: _read_manual_payment_echoes(conn))
+
+
+def _read_manual_payment_echoes(conn) -> set[tuple]:
     return {(r["contract_id"],r["paid_at"],registry_payment_amount(r["amount"]),r["currency"] or "")
             for r in conn.execute("SELECT contract_id,paid_at,amount,currency FROM payment_evidence WHERE source IN ('manual','app')")}
 
 
-def calls_for_contracts(contract_ids, until: str) -> list:
+def _calls_json_values(text) -> list:
+    """Элементы JSON-массива (или значений объекта) звонка — как их перебирает
+    json_each; не-JSON и пусто дают пусто."""
+    try:
+        parsed = json.loads(text or "[]")
+    except (ValueError, TypeError):
+        return []
+    if isinstance(parsed, dict):
+        return list(parsed.values())
+    return parsed if isinstance(parsed, list) else [parsed]
+
+
+def _calls_index(until: str):
+    """Журнал звонков до даты until одним проходом: (id строк в порядке прохода,
+    {значение: позиции строк}), где значение — договор звонка или элемент его
+    группы КД. В области чтения строится один раз за запрос."""
+    scope = _SCOPE.get()
+    key = ("calls_index", until)
+    if scope is None or not scope.live:
+        return _build_calls_index(until)
+    if key not in scope.values:
+        scope.values[key] = _build_calls_index(until)
+    return scope.values[key]
+
+
+def _build_calls_index(until: str):
+    with connect() as conn:
+        rows = conn.execute("SELECT id, contract_id, contracts_json FROM calls "
+                            "WHERE created_at<=?", (until,)).fetchall()
+    order, where = [], {}
+    for position, row in enumerate(rows):
+        order.append(row["id"])
+        for value in (row["contract_id"], *_calls_json_values(row["contracts_json"])):
+            if isinstance(value, str):
+                where.setdefault(value, []).append(position)
+    return order, where
+
+
+def _calls_for_contracts_indexed(contract_ids, until: str) -> list:
+    order, where = _calls_index(until)
     ids = sorted(set(contract_ids))
+    if any(not isinstance(value, str) for value in ids):    # сравнение с не-текстом решает SQLite
+        return _calls_for_contracts_sql(ids, until)
+    positions: list[int] = []
+    taken: set[int] = set()
+    # Порциями по 300, как в SQL-пути: там строка попадает на выход в порядке
+    # первой порции, где совпала, — внутри порции в порядке журнала.
+    for start in range(0, len(ids), 300):
+        found = sorted({position for value in ids[start:start + 300]
+                        for position in where.get(value, ()) if position not in taken})
+        taken.update(found)
+        positions += found
+    if not positions:
+        return []
+    wanted = [order[position] for position in positions]
+    fetched = {}
+    with connect() as conn:
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start:start + 500]
+            for row in conn.execute("SELECT * FROM calls WHERE id IN (%s)" % ','.join('?' * len(chunk)), chunk):
+                fetched[row["id"]] = row
+    return [fetched[value] for value in wanted if value in fetched]
+
+
+def _calls_for_contracts_sql(ids, until: str) -> list:
     result = {}
     with connect() as conn:
         for start in range(0, len(ids), 300):
@@ -5113,6 +5391,17 @@ def calls_for_contracts(contract_ids, until: str) -> list:
     return list(result.values())
 
 
+def calls_for_contracts(contract_ids, until: str) -> list:
+    """Звонки по договорам до даты until — свои и по группе КД звонка, в порядке
+    журнала. В области чтения экрана журнал читается одним проходом: сводка
+    «Софта» спрашивает это на каждого сотрудника команды, и каждый спрос был
+    полным проходом по журналу с разбором JSON."""
+    scope = _SCOPE.get()
+    if scope is None or not scope.live:
+        return _calls_for_contracts_sql(sorted(set(contract_ids)), until)
+    return _calls_for_contracts_indexed(contract_ids, until)
+
+
 def first_activity_day() -> str | None:
     with connect() as conn:
         return conn.execute("SELECT MIN(day) FROM (SELECT MIN(created_at) AS day FROM calls "
@@ -5122,6 +5411,11 @@ def first_activity_day() -> str | None:
 def soft_calls_for_employee(employee: str, lo: str | None = None,
                             hi: str | None = None) -> list[sqlite3.Row]:
     """Журнал звонков сотрудника за окно (включительно, по ДНЮ звонка)."""
+    return _memo(("soft_calls_for_employee", employee, lo, hi),
+                 lambda: _soft_calls(employee, lo, hi))
+
+
+def _soft_calls(employee: str, lo: str | None, hi: str | None) -> list[sqlite3.Row]:
     q = ("SELECT * FROM calls WHERE employee = ? ")
     args: list = [employee]
     if lo:
@@ -5519,7 +5813,14 @@ def activity_stats() -> list[dict]:
 
     Сортировка «проблемные сверху»: сначала вовсе без активности, затем по
     убыванию idle_days (кто дольше простаивает), при равенстве — по имени.
+
+    В области чтения экрана считается один раз за запрос: сводка спрашивает
+    активность на каждого сотрудника команды, а это восемь проходов по журналу.
     """
+    return _memo(("activity_stats", workday.today()), _activity_stats)
+
+
+def _activity_stats() -> list[dict]:
     today = workday.today()
     cut7 = (today - timedelta(days=7)).isoformat()    # окна включают границу
     cut30 = (today - timedelta(days=30)).isoformat()

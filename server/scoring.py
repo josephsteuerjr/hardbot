@@ -159,15 +159,27 @@ def _score_expected(items: list[dict], weights: dict, audience: str,
     cluster_w = _norm_weights(weights)["cluster"]
 
     raw, out = [], []
-    for it in items:
+    # Признаки и ожидаемый сбор считаются ОДИН раз на договор: раньше ожидание
+    # считалось дважды (для нормы и для строки), а признаки — трижды (ещё и для
+    # объяснения), и на 12 тысячах договоров это была треть экрана.
+    fast = isinstance(model, scoring_model.Model)
+    feats = [scoring_model.features(it, today) for it in items] if fast else [None] * len(items)
+
+    def expectation(it, f):
+        return model.expected(it, today, feats=f) if fast else model.expected(it, today)
+
+    def reasons(it, f):
+        return (scoring_model.explain(model, it, top=2, today=today, feats=f) if fast
+                else scoring_model.explain(model, it, top=2, today=today))
+
+    expected = [expectation(it, f) for it, f in zip(items, feats)]
+    for it, exp in zip(items, expected):
         cn = city_counts.get(it.get("city"), 0)
         cluster_s = (cn / max_cluster) if max_cluster else 0.0
-        expected = model.expected(it, today)
-        raw.append(expected * (1.0 + cluster_w * cluster_s))
+        raw.append(exp * (1.0 + cluster_w * cluster_s))
     top = max(raw, default=0.0) or 1.0
 
-    for it, value in zip(items, raw):
-        expected = model.expected(it, today)
+    for it, value, f, exp in zip(items, raw, feats, expected):
         res = (it.get("result") or "").strip().lower()
         loc = (it.get("location") or "").strip().lower()
         cn = city_counts.get(it.get("city"), 0)
@@ -175,10 +187,10 @@ def _score_expected(items: list[dict], weights: dict, audience: str,
         purpose = _visit_purpose(loc, audience)
         score = 0.0 if drop else round(value / top * 100.0, 1)
 
-        tags = [_money(expected)]
+        tags = [_money(exp)]
         if purpose:
             tags.append(purpose)
-        tags += scoring_model.explain(model, it, top=2, today=today)
+        tags += reasons(it, f)
         if cn >= 4 and it.get("city") and it["city"] != "—":
             tags.append(f"кластер {it['city']} ({cn})")
 
@@ -189,7 +201,7 @@ def _score_expected(items: list[dict], weights: dict, audience: str,
         out.append({
             **it,
             "debt": _num(it.get("debt")), "visits": _num(it.get("visits")),
-            "expected": round(expected, 1),
+            "expected": round(exp, 1),
             "cluster_s": round((cn / max_cluster) if max_cluster else 0.0, 4),
             "score": score, "mode": "дожим" if scouted else "разведка",
             "purpose": purpose,
@@ -312,6 +324,11 @@ def _visit_snapshot(row) -> dict:
         return {}
 
 
+_ITEM_FIRST_KEYS = ("address", "city", "client_location", "who_at_address", "promise_date", "bot_visit_at",
+                    "partner", "product_type", "contact_with", "assign_date", "kd_date", "country",
+                    "paid_months", "geo_lat", "geo_lon", "geo_precision")
+
+
 def _items_from_db() -> list[dict]:
     import db
     from exchange_contract import OFFICE_RESULT_SNAPSHOT_KEY
@@ -331,14 +348,9 @@ def _items_from_db() -> list[dict]:
     items = []
     for p in persons:
         cs = p["contracts"]
-
-        def first(key):
-            for r in cs:
-                if key in r.keys():
-                    v = r[key]
-                    if v not in (None, ""):
-                        return v
-            return None
+        # Долг договора считаем один раз: раньше его пересчитывали на каждый
+        # запрошенный ключ каждого договора (88 тысяч раз на боевом портфеле).
+        live = [r for r in cs if contract_debt(r) > 0]
 
         def first_live(key):
             """То же, но ТОЛЬКО по договорам, где долг ещё не погашен.
@@ -348,12 +360,24 @@ def _items_from_db() -> list[dict]:
             человека целиком — вместе со вторым, непогашенным долгом. Деньги
             складываются по всем договорам, а исход — нет, поэтому и брать его
             надо там, где ещё есть что взыскивать."""
-            for r in cs:
-                if key in r.keys() and contract_debt(r) > 0:
+            for r in live:
+                if key in r.keys():
                     v = r[key]
                     if v not in (None, ""):
                         return v
             return None
+
+        # «Первое непустое» значение каждого нужного ключа — одним проходом по
+        # договорам человека. Прежде это был проход по договорам на каждый ключ
+        # (184 тысячи проходов на боевом портфеле).
+        head: dict = {}
+        for r in cs:
+            keys = r.keys()
+            for key in _ITEM_FIRST_KEYS:
+                if key not in head and key in keys:
+                    v = r[key]
+                    if v not in (None, ""):
+                        head[key] = v
 
         def outcome(key, snapshot_key=None):
             """Исход визита: сначала ДОКАЗАННЫЙ снимок собственного визита бота,
@@ -364,14 +388,12 @@ def _items_from_db() -> list[dict]:
             не видел исхода собственного визита: человек, которому вчера
             записали «Оплачен», назавтра снова стоял в очереди."""
             if snapshot_key:
-                for r in cs:
-                    if contract_debt(r) <= 0:
-                        continue
+                for r in live:
                     snap = _visit_snapshot(r)
                     v = snap.get(snapshot_key) if snap else None
                     if v not in (None, ""):
                         return v
-            return first_live(key) or first(key)
+            return first_live(key) or head.get(key)
 
         visits = 0
         for r in cs:
@@ -380,27 +402,27 @@ def _items_from_db() -> list[dict]:
         items.append({
             "rep": p["rep"], "client": p["client"], "birth": p["birth_date"],
             "debt": p["total"],
-            "address": first("address"), "city": first("city"),
+            "address": head.get("address"), "city": head.get("city"),
             "visits": visits,
             "result": outcome("overall_result", OFFICE_RESULT_SNAPSHOT_KEY),
-            "location": first_live("client_location") or first("client_location"),
-            "who": first_live("who_at_address") or first("who_at_address") or "",
-            "promise_date": first_live("promise_date") or first("promise_date"),
+            "location": first_live("client_location") or head.get("client_location"),
+            "who": first_live("who_at_address") or head.get("who_at_address") or "",
+            "promise_date": first_live("promise_date") or head.get("promise_date"),
             # Ограничение «не чаще раза в неделю» относится только к реально
             # завершённым визитам, а не к импортному HARD visit_date.
-            "visit_date": first("bot_visit_at"),
+            "visit_date": head.get("bot_visit_at"),
             "partners": p["partners"], "n": p["n"],
             # Признаки модели ожидаемого сбора. Чего нет в реестре — приходит
             # пустым и получает нейтральный лифт, модель от этого не ломается.
-            "partner": first("partner"), "product_type": first("product_type"),
-            "contact_with": first("contact_with"),
-            "assign_date": first("assign_date"), "kd_date": first("kd_date"),
-            "country": first("country"), "paid_months": first("paid_months"),
+            "partner": head.get("partner"), "product_type": head.get("product_type"),
+            "contact_with": head.get("contact_with"),
+            "assign_date": head.get("assign_date"), "kd_date": head.get("kd_date"),
+            "country": head.get("country"), "paid_months": head.get("paid_months"),
             # Готовая точка из БД: её ставит геокодер (или сам выездник меткой).
             # Без неё выдача заново угадывала город через parse_city, а это
             # курируемый список Согда — весь Узбекистан оставался без точек.
-            "lat": first("geo_lat"), "lon": first("geo_lon"),
-            "geo_precision": first("geo_precision"),
+            "lat": head.get("geo_lat"), "lon": head.get("geo_lon"),
+            "geo_precision": head.get("geo_precision"),
         })
     return items
 
