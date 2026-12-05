@@ -14,9 +14,11 @@ from __future__ import annotations
 import rollback_access
 
 import asyncio
+import base64
 import secrets
 import collections
 import functools
+import gzip
 import hashlib
 import hmac
 import html as _html
@@ -389,6 +391,36 @@ _LEAD_ONLY_PATHS = frozenset({"/api/manager/app_links"})
 def _json_error(cls, code: str, **extra):
     """HTTP-ошибка с телом {"error": code}: пульт показывает её словами."""
     return cls(text=json.dumps({"error": code, **extra}), content_type="application/json")
+
+
+def _actor(request: web.Request) -> int:
+    """Кто действовал — для журнала доступа: uid аккаунта этой сессии, иначе
+    владелец. Админ-действия писались под ADMIN_ID или 0, и «кто нажал» в
+    журнале было не найти (ревью 05.12)."""
+    try:
+        return int((request.get('admin_device') or {}).get('account_uid') or 0) or ADMIN_ID
+    except (TypeError, ValueError):
+        return ADMIN_ID
+
+
+def _dump_compact(payload, *, gz: bool) -> bytes:
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return gzip.compress(data, 5) if gz else data
+
+
+async def _big_json(payload, request: web.Request) -> web.Response:
+    """Крупный JSON (/api/bootstrap, /api/cards): сериализация и сжатие — в
+    рабочем потоке, формат компактный (без пробелов и \\u-экранирования
+    кириллицы). web.json_response собирал 14 МБ карточек и жал их в цикле
+    событий: на это время вставали телефоны и пульты (замер 05.12)."""
+    headers = getattr(request, "headers", None)
+    gz = bool(headers) and "gzip" in (headers.get("Accept-Encoding") or "").lower()
+    body = await asyncio.to_thread(_dump_compact, payload, gz=gz)
+    response = web.Response(body=body, content_type="application/json")
+    if gz:
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Vary"] = "Accept-Encoding"
+    return response
 
 
 def _day_team(mgr: dict, team: list[str], iso: str) -> list[str]:
@@ -972,13 +1004,19 @@ async def _raster_tile(request: web.Request) -> web.Response:
     if not tile_limit or not (0 <= tile_x < tile_limit and 0 <= tile_y < tile_limit):
         raise web.HTTPBadRequest(text="tile")
 
+    peer = _tile_peer(request)
+    if not _tile_allowed(peer):
+        raise web.HTTPTooManyRequests(text="tile rate", headers={"Retry-After": "60"})
+    key = (zoom, tile_x, tile_y)
+    hit = _RASTER_CACHE.get(key)
+    if hit:
+        _RASTER_CACHE.move_to_end(key)
+        if hit[0] > time.monotonic():
+            return _tile_response(hit[1], hit[2])
     upstream = f"https://tile.openstreetmap.org/{zoom}/{tile_x}/{tile_y}.png"
     try:
-        async with ClientSession(timeout=ClientTimeout(total=12)) as session:
-            async with session.get(
-                upstream,
-                headers={"User-Agent": "Hardbot/2 map fallback"},
-            ) as response:
+        async with _RASTER_INFLIGHT:
+            async with (await _raster_session()).get(upstream) as response:
                 if response.status != 200:
                     raise web.HTTPBadGateway(text="tile upstream")
                 body = await response.read()
@@ -987,11 +1025,65 @@ async def _raster_tile(request: web.Request) -> web.Response:
         raise web.HTTPBadGateway(text="tile upstream") from exc
     if not body or len(body) > 2 * 1024 * 1024 or not content_type.startswith("image/"):
         raise web.HTTPBadGateway(text="tile payload")
+    content_type = content_type.split(";", 1)[0]
+    _RASTER_CACHE[key] = (time.monotonic() + 86400.0, body, content_type)
+    while len(_RASTER_CACHE) > _RASTER_CACHE_MAX:
+        _RASTER_CACHE.popitem(last=False)
+    return _tile_response(body, content_type)
+
+
+# Растер-прокси — открытый и без гарантий: одна сессия на процесс (на запрос
+# своя — это новые соединения и TLS на каждый тайл), память на N последних
+# тайлов и предел частоты с одного адреса, чтобы прокси не стал бесплатным
+# зеркалом OSM за счёт сервера (ревью 05.12).
+_RASTER_SESSION: tuple[object, ClientSession] | None = None
+_RASTER_CACHE: "collections.OrderedDict[tuple, tuple[float, bytes, str]]" = collections.OrderedDict()
+_RASTER_CACHE_MAX = 400
+_RASTER_HITS: dict[str, list[float]] = {}
+_RASTER_RATE, _RASTER_WINDOW = 600, 60.0      # тайлов в минуту с одного адреса
+_RASTER_INFLIGHT = asyncio.Semaphore(8)
+
+
+def _tile_peer(request: web.Request) -> str:
+    """Адрес клиента тайла: по заголовку шлюза, иначе — сам соединившийся
+    (X-Forwarded-For вне доверенного шлюза подделывается и лимит обходит)."""
+    return rollback_access.client_ip(request) or (request.remote or "?")
+
+
+def _tile_allowed(peer: str) -> bool:
+    now = time.monotonic()
+    hits = [t for t in _RASTER_HITS.get(peer, []) if now - t < _RASTER_WINDOW]
+    hits.append(now)
+    _RASTER_HITS[peer] = hits
+    if len(_RASTER_HITS) > 5000:
+        for stale in [k for k, v in _RASTER_HITS.items() if not v or now - v[-1] > _RASTER_WINDOW]:
+            _RASTER_HITS.pop(stale, None)
+    return len(hits) <= _RASTER_RATE
+
+
+def _tile_response(body: bytes, content_type: str) -> web.Response:
     return web.Response(
         body=body,
-        content_type=content_type.split(";", 1)[0],
+        content_type=content_type,
         headers={"Cache-Control": "public, max-age=86400, stale-if-error=604800"},
     )
+
+
+async def _raster_session() -> ClientSession:
+    global _RASTER_SESSION
+    loop = asyncio.get_running_loop()
+    if _RASTER_SESSION is None or _RASTER_SESSION[0] is not loop or _RASTER_SESSION[1].closed:
+        _RASTER_SESSION = (loop, ClientSession(
+            timeout=ClientTimeout(total=12), headers={"User-Agent": "Hardbot/2 map fallback"}))
+    return _RASTER_SESSION[1]
+
+
+async def _raster_lifecycle(app):
+    yield
+    global _RASTER_SESSION
+    session, _RASTER_SESSION = _RASTER_SESSION, None
+    if session is not None and not session[1].closed:
+        await session[1].close()
 
 
 _priority_refresh_task: asyncio.Task | None = None
@@ -1171,7 +1263,7 @@ async def _bootstrap(request: web.Request) -> web.Response:
     }
     import access_policy
     scope_version = await asyncio.to_thread(access_policy.version, [emp])
-    response = web.json_response({
+    response = await _big_json({
         "ok": True, "uid": uid, "employee": emp,
         "owner_names": staff_roster.principal_names(emp),
         "portfolio_employee": soft_employee if soft_mode else hard_employee,
@@ -1179,9 +1271,8 @@ async def _bootstrap(request: web.Request) -> web.Response:
         "kind": db.get_kind(uid), "lang": lang,
         "persons": persons, "meta": _meta(lang),
         "roles": roles, "diagnostics": diagnostics, "today": workday.today().isoformat(),
-    })
+    }, request)
     response.headers["Server-Timing"] = f"app;dur={diagnostics['server_ms']}"
-    response.enable_compression()
     return response
 
 
@@ -1298,13 +1389,19 @@ async def _route_day(request: web.Request) -> web.Response:
 
 
 async def _bind(request: web.Request) -> web.Response:
+    # Самовыбор по ссылке входа — легаси-путь. В строгом режиме человек входит
+    # только по подтверждённому аккаунту, а ручка оставалась последней открытой
+    # дверью к подтверждённой привязке под любым ФИО для любого токена сотрудника
+    # (ревью 05.12): соседи (/i/, redeem, enroll) уже закрыты так же.
+    if account_policy.strict():
+        raise _json_error(web.HTTPGone, "legacy_cutover")
     uid = await asyncio.to_thread(_uid, request)
     if not uid:
         raise web.HTTPUnauthorized(text="auth")
     # Именно здесь имя нужнее всего: человек выбирает себя из списка, и если он
     # промахнётся, владелец должен видеть в пульте «кто», а не голый номер.
     await asyncio.to_thread(_remember_from_init, request)
-    body = await request.json()
+    body = await _body(request)
     kind = "courier" if body.get("kind") == "courier" else "agent"
     employee = (body.get("employee") or "").strip()
     lang = body.get("lang")
@@ -1348,7 +1445,7 @@ async def _note_add(request: web.Request) -> web.Response:
     договор с таким номером вообще существует.
     """
     uid, emp = await asyncio.to_thread(_auth, request)
-    body = await request.json()
+    body = await _body(request)
     text = (body.get("text") or "").strip()
     if not text:
         raise web.HTTPBadRequest(text="text")
@@ -1374,7 +1471,7 @@ async def _notes(request: web.Request) -> web.Response:
 
 async def _note_delete(request: web.Request) -> web.Response:
     uid, _ = await asyncio.to_thread(_auth, request)
-    body = await request.json()
+    body = await _body(request)
     try:
         nid = int(body.get("id"))
     except (TypeError, ValueError):
@@ -1404,7 +1501,7 @@ def _latlon(lat, lon) -> tuple[float, float] | None:
 async def _marker(request: web.Request) -> web.Response:
     uid, emp = await asyncio.to_thread(_auth, request)
     _require_field_write(uid)
-    body = await request.json()
+    body = await _body(request)
     # Метка — это и есть точка, без неё записывать нечего: отказ, а не NULL.
     # Оболочка на 4xx не повторяет метку, а оставляет её в очереди видимой
     # («не сохранилось») — зацикливания нет. С rep метка переписывает точку
@@ -1900,10 +1997,9 @@ async def _cards(request: web.Request) -> web.Response:
 
     build.add_done_callback(finished)
     payload = await asyncio.shield(build)
-    response = web.json_response(payload)
     diagnostics = payload["diagnostics"]
+    response = await _big_json(payload, request)
     response.headers["Server-Timing"] = f"app;dur={diagnostics['server_ms']}"
-    response.enable_compression()
     return response
 
 
@@ -1954,7 +2050,7 @@ async def _client_event(request: web.Request) -> web.Response:
 async def _save(request: web.Request) -> web.Response:
     uid, emp = await asyncio.to_thread(_auth, request)
     _require_field_write(uid)
-    body = await request.json()
+    body = await _body(request)
     rep = body.get("rep", "")
     row = db.get_client(rep)
     if body.get('kind') in ('call','payment'):
@@ -2876,14 +2972,40 @@ def receipt_dir() -> Path:
 RECEIPT_NOTE_MAX = 500
 
 
+RECEIPT_FIELDS = ("paid_at", "payer", "amount", "note", "visit", "currency")
+
+
+def _receipt_fields(request: web.Request):
+    """Источник реквизитов чека: сначала заголовок X-Receipt-Fields, потом
+    строка запроса (старые оболочки).
+
+    Заголовок — base64 от JSON в UTF-8. Шлюз пишёт в журнал адрес запроса
+    целиком, и сумма, дата и пояснение плательщика шли туда открытым текстом;
+    гео фото по той же причине ходит заголовком (X-Photo-Geo). Не разбирается
+    или велико — игнорируем: очередь телефона повторяет чек теми же полями.
+    """
+    raw = (request.headers.get("X-Receipt-Fields") or "").strip()
+    header: dict = {}
+    if raw and len(raw) <= 8192:
+        try:
+            value = json.loads(base64.b64decode(raw, validate=True).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            value = None
+        if isinstance(value, dict):
+            header = {k: v for k, v in value.items()
+                      if k in RECEIPT_FIELDS and isinstance(v, (str, int, float))}
+    return lambda key, default=None: header[key] if key in header else request.query.get(key, default)
+
+
 def _receipt_query(request: web.Request) -> dict:
     """Поля чека из query. Ошибки ПОЛЯ не роняют чек: оффлайн-очередь хоронит
     запись на любом не-2xx (то же правило, что у нечитаемой суммы в /api/save),
     а непринятое поле возвращается в rejected — нечитаемая сумма не должна
     уничтожать само доказательство платежа."""
+    get = _receipt_fields(request)
     rejected: dict[str, str] = {}
     amount = None
-    raw = (request.query.get("amount") or "").strip().replace(",", ".")
+    raw = (str(get("amount") or "")).strip().replace(",", ".")
     if raw:
         try:
             amount = round(float(raw), 2)
@@ -2893,7 +3015,7 @@ def _receipt_query(request: web.Request) -> dict:
             rejected["amount"] = "format"
             amount = None
     paid_at = None
-    raw_date = (request.query.get("paid_at") or "").strip()
+    raw_date = (str(get("paid_at") or "")).strip()
     if raw_date:
         paid_at = db._as_date(raw_date)
         if paid_at is None:
@@ -2903,14 +3025,14 @@ def _receipt_query(request: web.Request) -> dict:
             # чек остаётся (дата загрузки-то настоящая).
             rejected["paid_at"] = "future"
             paid_at = None
-    payer_is_client = (request.query.get("payer") or "client") != "other"
-    note = (request.query.get("note") or "").strip()[:RECEIPT_NOTE_MAX]
+    payer_is_client = (get("payer") or "client") != "other"
+    note = (str(get("note") or "")).strip()[:RECEIPT_NOTE_MAX]
     if not payer_is_client and not note:
         # «Другое лицо без пояснения» — сам по себе сигнал для СБ, чек принимаем.
         rejected["payer_note"] = "required"
     return {"amount": amount, "paid_at": paid_at, "payer_is_client": payer_is_client,
-            "note": note, "currency": (request.query.get("currency")
-                                       or "").strip()[:8] or None,
+            "note": note, "currency": (str(get("currency") or "")
+                                       .strip()[:8]) or None,
             "rejected": rejected}
 
 
@@ -2928,9 +3050,9 @@ async def _receipt(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="op")
     if request.content_type.lower() != "application/octet-stream":
         raise web.HTTPUnsupportedMediaType(text="receipt content type")
+    get = _receipt_fields(request)
     fields = _receipt_query(request)
-    visit_op = re.sub(r"[^A-Za-z0-9_-]", "",
-                      request.query.get("visit") or "")[:64] or None
+    visit_op = re.sub(r"[^A-Za-z0-9_-]", "", str(get("visit") or ""))[:64] or None
     if visit_op:
         ids = {r["contract_id"] for r in db.person_contracts(rep)}
         with db.connect() as conn:
@@ -3446,12 +3568,15 @@ async def _admin_app_revoke(request: web.Request) -> web.Response:
     телефон, который уже работает, не разлогинивается.
     """
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     try:
         tid = int(body["telegram_id"])
     except (KeyError, TypeError, ValueError):
         raise web.HTTPBadRequest(text="telegram_id")
     scope = "links" if str(body.get("scope") or "all") == "links" else "all"
+    with db.connect() as conn:
+        if accounts.primary_account_id(conn, uid=tid) is not None:
+            raise _json_error(web.HTTPForbidden, accounts.PRIMARY_PROFILE_TEXT)
     n = db.revoke_app_access(tid, scope=scope)
     await asyncio.to_thread(db.audit_access, tid, "app_revoke", detail=f"{scope}:{n}")
     return web.json_response({"ok": True, "revoked": n, "scope": scope})
@@ -3697,7 +3822,7 @@ async def _admin_app_links_bulk(request: web.Request) -> web.Response:
 
 async def _lang(request: web.Request) -> web.Response:
     uid, _ = await asyncio.to_thread(_auth, request)
-    lang = (await request.json()).get("lang", "")
+    lang = (await _body(request)).get("lang", "")
     if lang in ("ru", "uz", "tg"):
         db.set_lang(uid, lang)
     return web.json_response({"ok": True})
@@ -4565,6 +4690,15 @@ def _mask_code(code: str | None) -> str:
     return f"{code[:3]}…" if code else "-"
 
 
+async def _body(request: web.Request):
+    """Тело запроса как JSON; невалидный JSON — 400 {"error":"body"}, а не 500
+    (ревью 05.12: JSONDecodeError в половине POST-ручек оставался необработанным)."""
+    try:
+        return await request.json()
+    except (ValueError, TypeError) as exc:
+        raise _json_error(web.HTTPBadRequest, "body") from exc
+
+
 async def _json_object(request: web.Request) -> dict | None:
     """Тело запроса как JSON-объект; список, строка или мусор — None (→ 400, не 500)."""
     try:
@@ -4768,21 +4902,17 @@ async def _manager_plan(request: web.Request) -> web.Response:
     """
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     if request.method == "POST":
-        body = await request.json()
-        plan = _visit_plan_updates(body.get("plan") if isinstance(body, dict) else None)
+        body = await _json_object(request)
+        if body is None:
+            raise _json_error(web.HTTPBadRequest, "body")
+        plan = _visit_plan_updates(body.get("plan"))
         allowed = set(team)
-        changed = []
-        for employee, norm in plan.items():
-            name = str(employee).strip()
-            if name not in allowed:
-                # Не 403 на весь запрос: руководитель мог сохранять список,
-                # пока состав команды менялся. Пишем своих, чужих пропускаем.
-                continue
-            db.set_visit_plan(name, norm)
-            changed.append(name)
+        # Не 403 на весь запрос: руководитель мог сохранять список,
+        # пока состав команды менялся. Пишем своих, чужих пропускаем.
+        changed = await asyncio.to_thread(db.set_visit_plans,
+                                          {k: v for k, v in plan.items() if str(k).strip() in allowed})
         await asyncio.to_thread(db.audit_access, uid, "visit_plan", detail=f"changed={len(changed)}")
-    plan_map = db.visit_plan_map()
-    common = db.visit_plan_per_day()
+    plan_map, common = await asyncio.to_thread(lambda: (db.visit_plan_map(), db.visit_plan_per_day()))
     # Норма по расчёту (workload.py) — подсказка рядом с ручной: по географии
     # портфеля и измеренному времени у адреса. Считается в потоке: дорожная
     # матрица на команду — не для цикла событий.
@@ -4806,7 +4936,9 @@ async def _manager_workload(request: web.Request) -> web.Response:
     uid, mgr, team = await asyncio.to_thread(_manager_gate, request)
     rng = _stats_range_q(request)
     team = _range_team(mgr, team, rng)
-    refresh = (request.query.get("refresh") or "") == "1"
+    # GET больше не пересчитывает дорогу по всей команде (?refresh=1): это
+    # минута матрицы и запись в настройки «просто за открытие экрана». Дневной
+    # кэш обновляется сам — на следующий день.
     emp = (request.query.get("employee") or "").strip()
     if emp:
         if emp not in team:
@@ -4817,8 +4949,7 @@ async def _manager_workload(request: web.Request) -> web.Response:
     else:
         data = await asyncio.to_thread(
             functools.partial(workload.workload_data, mgr, rng, team,
-                              backends=_routing_backends(), vroom_url=VROOM_URL,
-                              refresh=refresh))
+                              backends=_routing_backends(), vroom_url=VROOM_URL))
     await asyncio.to_thread(db.audit_access, uid, "digest_view",
                     detail=f"workload {rng['from']}..{rng['to']} emp={emp or '-'}")
     return _manager_json({**_stats_envelope(mgr, team, rng, uid), **data})
@@ -4883,7 +5014,7 @@ async def _manager_binds(request: web.Request) -> web.Response:
     if request.method != "POST":
         await asyncio.to_thread(db.audit_access, uid, "digest_view", detail=f"binds team={len(team)}")
         return _manager_json(_binds_payload(team))
-    body = await request.json()
+    body = await _body(request)
     action = str(body.get("action") or "").strip()
     if action not in _BIND_ACTIONS:
         raise web.HTTPBadRequest(text="action")
@@ -5260,7 +5391,7 @@ async def _admin_control(request: web.Request, kind: str) -> web.Response:
         data = await asyncio.to_thread(functools.partial(
             control.callbacks, None, _all_employees(), iso,
             office=(request.query.get("office") or "").strip()))
-        await asyncio.to_thread(db.audit_access, ADMIN_ID, "control_view", detail=f"admin callbacks {iso}")
+        await asyncio.to_thread(db.audit_access, _actor(request), "control_view", detail=f"admin callbacks {iso}")
         return web.json_response(digest_data._public(
             {**data, "prev_date": prev, "next_date": nxt, "today": today}))
     if kind == "flags":
@@ -5290,7 +5421,7 @@ async def _admin_control(request: web.Request, kind: str) -> web.Response:
         data = await asyncio.to_thread(functools.partial(
             control.overview, None, _all_employees(), rng,
             office=(request.query.get("office") or "").strip()))
-    await asyncio.to_thread(db.audit_access, ADMIN_ID, "control_view",
+    await asyncio.to_thread(db.audit_access, _actor(request), "control_view",
                     detail=f"admin {kind} {rng['from']}..{rng['to']}")
     resp = web.json_response(digest_data._public(data))
     resp.headers["Cache-Control"] = "no-store"
@@ -5370,7 +5501,10 @@ async def _control_callback(request: web.Request) -> web.Response:
     chk = db.control_record(vid, outcome, str(body.get("note") or ""), uid)
     if chk is None:
         raise _json_error(web.HTTPNotFound, "not_selected")
-    await asyncio.to_thread(db.audit_access, uid, "control_check", target=str(vid), detail=outcome)
+    # В журнале — прежний вердикт и новый: иначе поправка была неотличима от первого решения.
+    was = ((chk or {}).get("previous") or {}).get("outcome") or ""
+    await asyncio.to_thread(db.audit_access, uid, "control_check", target=str(vid),
+                            detail=f"{outcome}" + (f" (было: {was})" if was else ""))
     return _manager_json({"ok": True, "check": chk})
 
 
@@ -5411,19 +5545,31 @@ async def _admin_manager_device_revoke(request: web.Request) -> web.Response:
         body = {}
     try:
         if body.get("id") is not None:
-            n = int(accounts.revoke_approved_device("manager_devices", int(body["id"]), by="operator:admin"))
-        elif body.get("telegram_id") is not None and body.get("all"):
+            device_id = int(body["id"])
             with db.connect() as conn:
+                primary = conn.execute(
+                    "SELECT 1 FROM accounts a JOIN account_admin_grants g ON g.account_id=a.id "
+                    "WHERE g.granted_by='ssh-root' AND a.id=(SELECT account_id FROM manager_devices WHERE id=?)",
+                    (device_id,)).fetchone()
+            if primary:
+                raise _json_error(web.HTTPForbidden, accounts.PRIMARY_PROFILE_TEXT)
+            n = int(accounts.revoke_approved_device("manager_devices", device_id, by="operator:admin"))
+        elif body.get("telegram_id") is not None and body.get("all"):
+            tid = int(body["telegram_id"])
+            with db.connect() as conn:
+                if accounts.primary_account_id(conn, uid=tid) is not None:
+                    raise _json_error(web.HTTPForbidden, accounts.PRIMARY_PROFILE_TEXT)
                 ids = [r[0] for r in conn.execute("SELECT id FROM manager_devices "
-                       "WHERE telegram_id=? AND revoked_at IS NULL", (int(body["telegram_id"]),))]
+                       "WHERE telegram_id=? AND revoked_at IS NULL", (tid,))]
             n = sum(accounts.revoke_approved_device("manager_devices", dev_id, by="operator:admin")
                     for dev_id in ids)
         else:
             raise ValueError
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(text="id")
-    await asyncio.to_thread(db.audit_access, ADMIN_ID, "pult_revoke",
-                    detail=json.dumps(body, ensure_ascii=False)[:200])
+    principal = str((request.get('admin_device') or {}).get('account_approver') or '')
+    await asyncio.to_thread(db.audit_access, _actor(request), "pult_revoke",
+                    detail=json.dumps({"body": body, "by": principal}, ensure_ascii=False)[:200])
     return web.json_response({"ok": True, "revoked": n})
 
 
@@ -5627,14 +5773,22 @@ async def _admin_staff_roster(request):
         with db.connect() as conn:
             rows=staff_roster.rows(conn,active_only=False)
             managers=[dict(r) for r in conn.execute('SELECT telegram_id,name,role FROM managers')]
-        return web.json_response({'ok':True,'employees':rows,'managers':managers})
+            base=staff_roster.state_sha256(conn)
+            # Ссылка на удалённого руководителя — показываем как пустую: такого
+            # руководителя больше нет, а с ним предпросмотр справочника не проходил.
+            confirmers={r['telegram_id'] for r in managers
+                        if (r['role'] or 'manager') in ('manager','full')}
+            healed=[r for r in rows if r['manager_uid'] is not None and r['manager_uid'] not in confirmers]
+            for r in healed: r['manager_uid']=None
+        return web.json_response({'ok':True,'employees':rows,'managers':managers,'base_sha256':base})
     body=await _json_object(request)
     if not body: raise _json_error(web.HTTPBadRequest,'body')
     actor=request.get('admin_device') or {}
     try:
         if body.get('apply'):
             result=await asyncio.to_thread(staff_roster.apply,body.get('items'),str(body.get('expected_sha256') or ''),
-                by=str(actor.get('account_approver') or actor.get('id') or 'operator'))
+                by=str(actor.get('account_approver') or actor.get('id') or 'operator'),
+                base_sha256=str(body.get('base_sha256') or '') or None)
         else: result=await asyncio.to_thread(staff_roster.preview,body.get('items'))
     except ValueError as exc: return web.json_response({'ok':False,'error':str(exc)},status=400)
     return web.json_response(result,status=200 if result.get('ok') else 409)
@@ -5682,10 +5836,16 @@ async def _account_password(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         raise _json_error(web.HTTPBadRequest, "body")
     _admin_too_many_fails(request)
+    # Токен, с которым меняют пароль, переживает смену; остальные устройства
+    # этого аккаунта отзываются (accounts.change_password). Смена первого
+    # (выданного) пароля идёт тем же токеном ожидающего устройства — его
+    # тоже сохраняем, иначе человек оказывался вне входа сразу после смены.
+    found = _account_device_of_request(request, allowing_exit=True)
     result = await asyncio.to_thread(accounts.change_password,
                                      str(body.get("username") or ""),
                                      str(body.get("current") or ""),
-                                     str(body.get("new") or ""))
+                                     str(body.get("new") or ""),
+                                     keep_token=(found[2], found[0]) if found else None)
     if not result.get("ok"):
         _admin_auth_failed(request, scope="account")
         return web.json_response(result, status=403)
@@ -5872,9 +6032,9 @@ async def _admin_account_action(request):
         with db.connect() as conn:
             if action=='revoke':
                 if type(body.get('device_id')) is not int: raise _json_error(web.HTTPBadRequest,'device_id')
-                primary=conn.execute("SELECT 1 FROM account_admin_grants g JOIN account_devices d ON d.account_id=g.account_id WHERE d.id=? AND g.granted_by='ssh-root'",(body['device_id'],)).fetchone()
+                primary=accounts.primary_account_id(conn,device_id=body['device_id'])
             else:
-                primary=conn.execute("SELECT 1 FROM account_admin_grants g JOIN accounts a ON a.id=g.account_id WHERE a.username=? AND g.granted_by='ssh-root'",(username,)).fetchone()
+                primary=accounts.primary_account_id(conn,username=username)
         if primary:
             raise _json_error(web.HTTPForbidden,'Первичный профиль владельца: смените свой пароль в разделе «Подключение». Восстановление и замена компьютера доступны там же после проверки IP и root-пароля.')
     if action=='create':
@@ -5988,7 +6148,7 @@ async def _admin_agent_device_revoke(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(text="id")
     n = accounts.revoke_approved_device("agent_devices", dev_id, by="operator:admin")
-    await asyncio.to_thread(db.audit_access, ADMIN_ID, "desk_revoke", detail=str(dev_id))
+    await asyncio.to_thread(db.audit_access, _actor(request), "desk_revoke", detail=str(dev_id))
     return web.json_response({"ok": True, "revoked": int(n)})
 
 
@@ -6153,7 +6313,7 @@ def _admin(request: web.Request) -> None:
                     'JOIN accounts a ON a.id=g.account_id WHERE g.account_id=?',(linked['account_id'],)).fetchone()
             root_manager=bool(grant and grant['granted_by']=='ssh-root' and grant['role'] in {'manager','full'})
             if gate=='ok' and grant and (root_manager or grant['role']=='analyst' or (grant['role']=='full' and grant['telegram_id']==ADMIN_ID)):
-                request['admin_device']={**dict(linked),'role':'operator','account_approver':grant['principal'],'account_session':True}
+                request['admin_device']={**dict(linked),'role':'operator','account_approver':grant['principal'],'account_uid':grant['telegram_id'],'account_session':True}
                 _admin_auth_ok(request)
                 return
         raise _json_error(web.HTTPForbidden,'account_admin_access_denied')
@@ -6202,6 +6362,11 @@ _ADMIN_FAIL_LIMIT = 20       # неудач за окно с одного адр
 def _admin_peer(request: web.Request) -> str:
     if request.get('login_ingress_peer'):
         return request['login_ingress_peer']
+    # pc_challenge / password / root_challenge не решают канал входа, но адрес
+    # клиента шлюз сообщает им тем же заголовком: считать промахи по нему, а не
+    # по адресу шлюза, за которым сидит вся компания.
+    if rollback_access.client_ip(request):
+        return rollback_access.client_ip(request)
     from trusted_proxy import peer
     return peer(request.remote or "?", request.headers.get("X-Forwarded-For") or "",
                 (db.get_setting("trusted_proxies") or "").split(","))
@@ -6293,7 +6458,7 @@ def _admin_master_key_only(request: web.Request) -> None:
 async def _admin_device_enroll(request: web.Request) -> web.Response:
     """Обменять мастер-ключ на токен этой машины. Токен показывается один раз."""
     _admin_master_key_only(request)
-    body = await request.json()
+    body = await _body(request)
     try:
         made = db.enroll_admin_device(body.get("device_id") or "",
                                       body.get("name") or "")
@@ -6443,8 +6608,9 @@ async def _admin_stats(request: web.Request) -> web.Response:
 async def _admin_period(request: web.Request) -> web.Response:
     await asyncio.to_thread(_admin, request)
     if request.method == "POST":
-        b = await request.json()
+        b = await _body(request)
         db.set_period(b.get("from", ""), b.get("to", ""))
+        await asyncio.to_thread(db.audit_access, _actor(request), "period_set", str(db.get_period()))
     f, t = db.get_period()
     return web.json_response({"ok": True, "from": f or "", "to": t or ""})
 
@@ -6511,7 +6677,7 @@ async def _admin_registry_columns_save(request: web.Request) -> web.Response:
     журнал доступа: по нему видно, кто и когда переопределил колонку.
     """
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     device = db.admin_device_by_token(request.headers.get("X-Device-Token") or "")
     author = (device["name"] if device else "мастер-ключ")
     try:
@@ -6537,7 +6703,7 @@ async def _admin_import_authorize(request: web.Request) -> web.Response:
              "error": "HTTP-регистрация разрешений выключена: зарегистрируйте proof "
                       "на сервере — import_authorization.py register"},
             status=403)
-    body = await request.json()
+    body = await _body(request)
     source_kind = body.get("source_kind")
     if source_kind not in db.IMPORT_SOURCE_KINDS:
         return web.json_response(
@@ -6563,7 +6729,7 @@ async def _admin_import_json(request: web.Request) -> web.Response:
     personal ↔ master обслуживает только registry_cycle.
     """
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     refused = await asyncio.to_thread(_expand_sheets_delta, body)
     if refused:
         return web.json_response(refused, status=409)
@@ -6799,8 +6965,15 @@ IMPORT_BASES_KEEP = 3
 
 
 def _import_bases_dir() -> Path:
+    """Каталог снимков реестра для разностного импорта: полный грид в gzip,
+    то есть все ПД должников, — тем же правом, что и сама база. На Linux —
+    0700; Windows прав Unix не держит, каталог наследует права профиля службы."""
     d = Path(db.DB_PATH).parent / "import_bases"
     d.mkdir(exist_ok=True)
+    try:
+        d.chmod(0o700)
+    except OSError:
+        pass
     return d
 
 
@@ -6810,12 +6983,20 @@ def _remember_import_base(grid) -> str:
     digest = hashlib.sha256(raw).hexdigest()
     d = _import_bases_dir()
     path = d / f"{digest}.json.gz"
+    tmp = path.with_name(path.name + ".tmp")
     if path.exists():
         os.utime(path)
     else:
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(gzip.compress(raw, 6))
-        os.replace(tmp, path)
+        try:
+            tmp.write_bytes(gzip.compress(raw, 6))
+            os.replace(tmp, path)
+        except BaseException:
+            # Прерванная запись не оставляет недописанный снимок рядом с базой
+            # (ревью 05.12): очередь телефона и пульт повторят предпросмотр.
+            tmp.unlink(missing_ok=True)
+            raise
+    for stale in d.glob("*.json.gz.tmp"):
+        stale.unlink(missing_ok=True)
     for old in sorted(d.glob("*.json.gz"), key=lambda x: x.stat().st_mtime,
                       reverse=True)[IMPORT_BASES_KEEP:]:
         old.unlink(missing_ok=True)
@@ -6859,7 +7040,7 @@ async def _admin_import_preview_json(request: web.Request) -> web.Response:
     404 и остановится, а не отправит якобы preview в старый write-handler.
     """
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     refused = await asyncio.to_thread(_expand_sheets_delta, body)
     if refused:
         return web.json_response(refused, status=409)
@@ -6939,7 +7120,7 @@ async def _admin_chats(request: web.Request) -> web.Response:
 async def _admin_chats_set(request: web.Request) -> web.Response:
     """Настройка беседы из пульта: {chat_id, enabled?, employees?}."""
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     try:
         chat_id = int(body["chat_id"])
     except (KeyError, TypeError, ValueError):
@@ -6972,7 +7153,7 @@ async def _admin_export_json(request: web.Request) -> web.Response:
             {"error": "фильтры сотрудников и дат доступны только для mode=full"},
             status=409,
         )
-    try:
+    def read():
         rows = (
             db.registry_rows(
                 employees=employees or None,
@@ -6981,10 +7162,7 @@ async def _admin_export_json(request: web.Request) -> web.Response:
             )
             if full else db.enrichment_rows()
         )
-    except ValueError as exc:
-        return web.json_response({"error": str(exc)}, status=409)
-    return web.json_response(
-        {
+        return {
             "data_exchange_contract": DATA_EXCHANGE_CONTRACT,
             "fields": db.export_schema(),
             "rows": rows,
@@ -6995,9 +7173,16 @@ async def _admin_export_json(request: web.Request) -> web.Response:
                 "visit_to": visit_to,
                 "rows": len(rows),
             },
-        },
-        headers=_NO_STORE,
-    )
+        }
+    # Полный слепок реестра (десятки МБ): чтение из SQLite и сериализация — в
+    # рабочем потоке, иначе при занятой БД стоит весь сервер (ревью 05.12).
+    try:
+        payload = await asyncio.to_thread(read)
+        response = await _big_json(payload, request)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=409)
+    response.headers.update(_NO_STORE)
+    return response
 
 
 async def _admin_enrichment_ledger(request: web.Request) -> web.Response:
@@ -7110,7 +7295,7 @@ async def _admin_employees(request: web.Request) -> web.Response:
 async def _admin_visit_plan(request: web.Request) -> web.Response:
     """Нормы выездов из пульта: POST {plan:{ФИО: норма}}; 0 — вернуть к общей."""
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     plan = _visit_plan_updates(body.get("plan") if isinstance(body, dict) else None)
     for employee, norm in plan.items():
         db.set_visit_plan(str(employee), norm)
@@ -7138,13 +7323,13 @@ async def _admin_unassign(request: web.Request) -> web.Response:
     """Снять договоры с сотрудника: {employee, contract_ids:[…]}. Клиенты остаются
     в реестре без ответственного и пропадают из миниаппа сотрудника. {ok, n}."""
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     employee = (body.get("employee") or "").strip()
     ids = body.get("contract_ids") or []
     if not employee or not isinstance(ids, list) or not ids:
         raise web.HTTPBadRequest(text="employee/contract_ids")
     n = db.unassign_clients(employee, ids)
-    await asyncio.to_thread(db.audit_access, ADMIN_ID, "unassign", employee, str(n))
+    await asyncio.to_thread(db.audit_access, _actor(request), "unassign", employee, str(n))
     return web.json_response({"ok": True, "n": n})
 
 
@@ -7173,7 +7358,7 @@ async def _admin_recalled(request: web.Request) -> web.Response:
               "debt": debt.contract_debt(r), "unit": debt.unit([r["partner"]])}
              for r in data["rows"]]
     # Оптовая выдача ПД (до 5000 ФИО с долгами) — след в журнал обязателен.
-    await asyncio.to_thread(db.audit_access, ADMIN_ID or 0, "recalled_list", reason, str(data["shown"]))
+    await asyncio.to_thread(db.audit_access, _actor(request), "recalled_list", reason, str(data["shown"]))
     return web.json_response({"reason": reason, "totals": data["totals"],
                               "by_employee": data["by_employee"],
                               "shown": data["shown"], "limit": data["limit"],
@@ -7185,7 +7370,7 @@ async def _admin_bind(request: web.Request) -> web.Response:
     Создать/обновить с approved=1 — работник с этим id сразу привязан к клиентам
     (без самовыбора в боте). Upsert через db.set_bind (по employee и telegram_id)."""
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     try:
         tid = int(body["telegram_id"])
     except (KeyError, TypeError, ValueError):
@@ -7195,14 +7380,18 @@ async def _admin_bind(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="employee required")
     kind = "courier" if body.get("kind") == "courier" else "agent"
     db.set_bind(tid, employee, kind)
+    await asyncio.to_thread(db.audit_access, _actor(request), "bind_fix", str(tid),
+                            f"{employee} kind={kind}")
     return web.json_response({"ok": True, "telegram_id": tid,
                               "employee": employee, "kind": kind})
 
 
 async def _admin_unbind(request: web.Request) -> web.Response:
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     db.unbind(int(body["telegram_id"]))
+    await asyncio.to_thread(db.audit_access, _actor(request), "mgr_unbind",
+                            str(int(body["telegram_id"])))
     return web.json_response({"ok": True})
 
 
@@ -7222,7 +7411,7 @@ async def _admin_bot_token(request: web.Request) -> web.Response:
     процесс подхватит после РЕСТАРТА (env читается на старте) — сами НЕ перезапускаем.
     Токен НЕ логируем и НЕ возвращаем. Ответ: {ok, need_restart:true}."""
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     token = (body.get("token") or "").strip()
     if not _TOKEN_RE.match(token):
         raise web.HTTPBadRequest(text="bad token format")
@@ -7232,6 +7421,7 @@ async def _admin_bot_token(request: web.Request) -> web.Response:
         logging.warning("set_bot_token: write failed (%s)", type(e).__name__)
         raise web.HTTPInternalServerError(text="cannot persist token")
     logging.info("BOT_TOKEN changed via admin API (restart required to apply)")
+    await asyncio.to_thread(db.audit_access, _actor(request), "bot_token_set", "")
     return web.json_response({"ok": True, "need_restart": True})
 
 
@@ -7293,17 +7483,27 @@ async def _admin_activity(request: web.Request) -> web.Response:
                               "generated_at": datetime.now().isoformat(timespec="seconds")})
 
 
-async def _admin_managers(request: web.Request) -> web.Response:
-    """Экран «Руководители» в пульте: список руководителей + справочники для форм
-    (города и сотрудники из реестра, карта город→команда) + настройки автопуша."""
-    await asyncio.to_thread(_admin, request)
+def _managers_payload() -> dict:
+    """Данные экрана «Руководители» — одним синхронным куском для рабочего
+    потока: чтение реестра и city_employees в цикле событий держало телефоны."""
     today = workday.today().isoformat()
     managers = db.list_managers()
+    # Строки, у которых есть личный профиль, помечаем: первичный профиль владельца
+    # пульт показывает только для чтения, аккаунт руководителя — подсказкой в
+    # панели правки (ревью 05.12: строка владельца выглядела обычным руководителем,
+    # и «Сохранить»/«Удалить» на ней закрывали единственный административный вход).
+    with db.connect() as conn:
+        primary = accounts.primary_account_uid(conn)
+        linked = {r[0]: r[1] for r in conn.execute(
+            "SELECT telegram_id, username FROM accounts WHERE telegram_id IS NOT NULL")}
+    for m in managers:
+        m["owner_root"] = bool(primary and m["telegram_id"] == primary)
+        m["account_username"] = linked.get(m["telegram_id"])
     for m in managers:
         # Расхождение написаний ФИО роль/реестр: у таких портфель у руководителя
         # не открывается (доступ матчит точно), хотя отбивки приходят.
         m["spelling_mismatch"] = len(db.manager_spelling_mismatches(m))
-    return web.json_response({
+    return {
         "managers": managers,
         "next_local_id": db.next_local_manager_id(),
         "cities": db.cities_in_registry(),
@@ -7324,7 +7524,14 @@ async def _admin_managers(request: web.Request) -> web.Response:
             "promise_last_run": db.get_setting("promise_last_run") or "",
             "delivery": db.push_summary(today),
         },
-    })
+    }
+
+
+async def _admin_managers(request: web.Request) -> web.Response:
+    """Экран «Руководители» в пульте: список руководителей + справочники для форм
+    (города и сотрудники из реестра, карта город→команда) + настройки автопуша."""
+    await asyncio.to_thread(_admin, request)
+    return web.json_response(await asyncio.to_thread(_managers_payload))
 
 
 async def _admin_employee_cities(request: web.Request) -> web.Response:
@@ -7337,7 +7544,7 @@ async def _admin_employee_cities(request: web.Request) -> web.Response:
     городу (managers.cities)."""
     await asyncio.to_thread(_admin, request)
     if request.method == "POST":
-        body = await request.json()
+        body = await _body(request)
         pairs = body.get("cities")
         if not isinstance(pairs, dict):
             raise web.HTTPBadRequest(text="cities")
@@ -7371,9 +7578,15 @@ async def _admin_employee_cities(request: web.Request) -> web.Response:
 
 
 async def _admin_manager_save(request: web.Request) -> web.Response:
-    """Создать/обновить руководителя: {telegram_id:int, name:str, cities:[str], employees:[str]}."""
+    """Создать/обновить руководителя: {telegram_id:int, name:str, cities:[str], employees:[str]}.
+
+    Правка строки синхронизирует личный профиль этого руководителя (имя, роль):
+    оба гейта блокируют аккаунт, если строка и профиль разошлись. Строка первичного
+    профиля владельца не редактируется (ревью 05.12)."""
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _json_object(request)
+    if not isinstance(body, dict):
+        raise _json_error(web.HTTPBadRequest, 'body')
     try:
         tid = int(body["telegram_id"])
     except (KeyError, TypeError, ValueError):
@@ -7385,8 +7598,8 @@ async def _admin_manager_save(request: web.Request) -> web.Response:
     # любая правка руководителя направления в пульте молча сбрасывала бы его в
     # обычный список — и живой состав сотрудников превращался бы в замороженный.
     direction = body.get("direction")
+    prev = db.get_manager(tid)
     if direction is None:
-        prev = db.get_manager(tid)
         direction = (prev or {}).get("direction") or None
     # Личные рубильники приходят только теми ключами, что прислал пульт:
     # старый пульт их не шлёт, и «Сохранить» не должно ничего переключать.
@@ -7401,14 +7614,37 @@ async def _admin_manager_save(request: web.Request) -> web.Response:
     role = body.get("role")
     if role is not None and str(role) not in db.MANAGER_ROLES:
         raise web.HTTPBadRequest(text="role")
-    try:
-        db.set_manager(tid, name, cities, employees, direction=direction,
-                       pushes=pushes or None, office_cities=offices,
-                       role=str(role) if role is not None else None)
-    except ValueError as exc:
-        return web.json_response({"error": str(exc)}, status=409)
-    # account — КТО владеет этим telegram_id по данным бота (или null, если бот его
-    # не видел). «name» — всего лишь подпись оператора, права получает владелец id;
+    role = str(role) if role is not None else None
+    # Строка — источник истины для гейта аккаунта: её действующая роль (пустая
+    # читается как «руководитель») синхронизируется с профилем и тогда, когда
+    # пульт роль не прислал.
+    row_role = role or (prev or {}).get("role") or "manager"
+    by = 'principal:' + str((request.get('admin_device') or {}).get('account_approver') or '')
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if accounts.primary_account_id(conn, uid=tid) is not None:
+            conn.rollback()
+            return web.json_response({"error": accounts.PRIMARY_PROFILE_TEXT}, status=403)
+        try:
+            db.set_manager(tid, name, cities, employees, direction=direction,
+                           pushes=pushes or None, office_cities=offices, role=role, _conn=conn)
+        except ValueError as exc:
+            conn.rollback()
+            return web.json_response({"error": str(exc)}, status=409)
+        synced = accounts.sync_manager_account(conn, tid, name=name, role=row_role, by=by)
+        if not synced.get('ok'):
+            conn.rollback()
+            return web.json_response({"error": synced["error"]}, status=403)
+        if role is not None and role not in ('manager', 'full'):
+            # Подтверждать входы команды может только руководитель: справочник
+            # больше не указывает на этого человека как на подтверждающего.
+            conn.execute("UPDATE staff_roster SET manager_uid=NULL WHERE manager_uid=?", (tid,))
+        conn.commit()
+    db.audit_access(_actor(request), "manager_edit", str(tid),
+                    detail=f"by={by} name={name!r} role={role or '-'} account={synced.get('account') or '-'} "
+                           f"synced={','.join(synced.get('changed') or []) or '-'}")
+    # account — КТО владеет этим telegram_id по данным бота (или null, если бот
+    # его не видел). «name» — лишь подпись оператора, права получает владелец id;
     # пульт сверяет одно с другим и показывает расхождение сразу, а не через неделю.
     return web.json_response({"ok": True, "manager": db.get_manager(tid),
                               "account": db.guest(tid)})
@@ -7416,12 +7652,29 @@ async def _admin_manager_save(request: web.Request) -> web.Response:
 
 async def _admin_manager_delete(request: web.Request) -> web.Response:
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _json_object(request)
     try:
         tid = int(body["telegram_id"])
     except (KeyError, TypeError, ValueError):
         raise web.HTTPBadRequest(text="telegram_id")
-    db.delete_manager(tid)
+    by = 'principal:' + str((request.get('admin_device') or {}).get('account_approver') or '')
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if accounts.primary_account_id(conn, uid=tid) is not None:
+            conn.rollback()
+            return web.json_response({"error": accounts.PRIMARY_PROFILE_TEXT}, status=403)
+        # Удаление строки без роли оставило бы личный профиль руководителя
+        # закрытым навсегда («Роль аккаунта и внутреннего ID расходятся»).
+        linked = conn.execute("SELECT username FROM accounts WHERE telegram_id=?", (tid,)).fetchone()
+        if linked:
+            conn.rollback()
+            return web.json_response({"error": "У этого руководителя есть личный профиль «%s». "
+                                                "Сначала удалите его в «Профили и устройства»." % linked[0],
+                                      "username": linked[0]}, status=409)
+        before = db.get_manager(tid) or {}
+        db.delete_manager(tid, _conn=conn)
+        conn.commit()
+    db.audit_access(_actor(request), "manager_delete", str(tid), detail=f"name={before.get('name')!r} by={by}")
     return web.json_response({"ok": True})
 
 
@@ -7442,7 +7695,7 @@ async def _admin_photo_geo(request: web.Request) -> web.Response:
     # нет — в журнале это ADMIN_ID, как у остальных операторских действий.
     uid = ADMIN_ID or 0
     if request.method == "POST":
-        b = await request.json()
+        b = await _body(request)
         if "retention_days" in b:
             try:
                 days = int(b.get("retention_days"))
@@ -7479,7 +7732,7 @@ async def _admin_digest_settings(request: web.Request) -> web.Response:
     сегодня — «не работает» становится проверяемым фактом без захода на сервер."""
     await asyncio.to_thread(_admin, request)
     if request.method == "POST":
-        b = await request.json()
+        b = await _body(request)
         for key, setting in (("time", "digest_time"), ("promise_time", "promise_time")):
             raw = (b.get(key) or "").strip()
             if raw:
@@ -7539,7 +7792,7 @@ async def _admin_push_test(request: web.Request) -> web.Response:
     await asyncio.to_thread(_admin, request)
     import digest
     from notify import classify_send_error
-    body = await request.json()
+    body = await _body(request)
     kind = str(body.get("kind") or "").strip()
     if kind not in (db.PUSH_DIGEST, db.PUSH_PROMISE, db.PUSH_VISIT):
         raise web.HTTPBadRequest(text="kind")
@@ -7650,7 +7903,7 @@ async def _admin_notify(request: web.Request) -> web.Response:
     (pult/daily_cycle.py) — он работает по расписанию и без этого молчит. Молчание
     планировщика опаснее ошибки: незамеченный сбой = сутки без обмена данными."""
     await asyncio.to_thread(_admin, request)
-    body = await request.json()
+    body = await _body(request)
     text = str(body.get("text") or "").strip()
     if not text:
         raise web.HTTPBadRequest(text="text required")
@@ -7854,6 +8107,13 @@ async def _security_headers(request: web.Request, resp: web.StreamResponse) -> N
     else:
         headers.setdefault("X-Frame-Options", "DENY")
         headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    # JSON с данными должников и людьми не должен оставаться в кэше браузера и
+    # промежуточных узлов: ответ входа с токеном и разрозненные ручки ставили
+    # no-store поштучно, остальные — нет (ревью 05.12). Тайлы и статику под
+    # /api/ с их собственным сроком не трогает: они не JSON.
+    if (request.path.startswith(("/api/", "/admin/"))
+            and "json" in (headers.get("Content-Type") or "")):
+        headers.setdefault("Cache-Control", "no-store")
 
 
 # Предел тела запроса. Прокси перед приложением режут тело и сами (встроенный
@@ -7933,6 +8193,7 @@ def build_app(bot=None) -> web.Application:
     app.cleanup_ctx.append(notification_outbox.lifecycle)
     import audit_spool
     app.cleanup_ctx.append(audit_spool.lifecycle)
+    app.cleanup_ctx.append(_raster_lifecycle)
     import transition_mobile
     mobile_cutover = transition_mobile.install(app)
     if not mobile_cutover:

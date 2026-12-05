@@ -3,7 +3,7 @@
 const { app, BrowserWindow } = require('electron');
 const { buildSync } = require('esbuild');
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
-const lab = path.resolve(__dirname, '../../_local/adversarial-review-2026-10-12/runs/crm-identity');
+const lab = path.resolve(process.env.HARD_QA_ROOT || path.join(__dirname, '../../_local/adversarial-review-2026-10-12/runs'), 'crm-identity');
 fs.mkdirSync(lab, { recursive: true }); app.setPath('userData', path.join(lab, 'profile-' + Date.now()));
 app.disableHardwareAcceleration();
 app.whenReady().then(async () => {

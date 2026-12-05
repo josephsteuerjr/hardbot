@@ -96,6 +96,9 @@ class Stop(SystemExit):
 CARRY: dict[str, tuple[str, str]] = {
     "registry_payments": ("история оплат реестра для операционной воронки",
                           "COALESCE(contract_id,'') IN (SELECT kd FROM sel_kd)"),
+    "registry_monthly_totals": (
+        "помесячные оплаты реестра по КД — данные взыскания, как registry_payments",
+        "COALESCE(contract_id,'') IN (SELECT kd FROM sel_kd)"),
     "clients": (
         "портфели: договоры, адреса, суммы, закрепление",
         "COALESCE(responsible,'') IN (SELECT name FROM sel_emp)"),
@@ -194,6 +197,20 @@ DROP_ALL: dict[str, str] = {
     "account_approval_events": "журнал подтверждений доступа прежней установки — остаётся в исходном архиве, не в портфеле",
     "account_phone_requests": "одноразовые запросы телефона и подтверждения другого канала прежней установки — не переносить",
     "control_checks": "контрольный обзвон той установки: ссылается на её id выездов",
+    "control_check_log": "история вердиктов обзвона той установки: те же id выездов и проверяющие",
+    "account_client_versions": "версии клиентов — телеметрия аккаунтов и устройств той установки",
+    "account_password_reset_receipts": "квитанции восстановления паролей: аккаунт и действующий той установки",
+    "account_reset_device_grants": "разрешение заменить компьютер после восстановления — выданный доступ; "
+                                   "неизрасходованное переезжать не может",
+    "employee_board_visibility": "видимость людей на доске — раскладка личного состава той установки, "
+                                 "сверяется заново, как staff_roster",
+    "team_work_operations": "журнал идемпотентности доски задач: актёры и результаты той установки",
+    "staff_task_events": "история задач доски: ссылки на задачи и идентичности той установки",
+    "staff_task_steps": "шаги задач доски — те же ссылки на задачи той установки",
+    "staff_tasks": "задачи доски ссылаются на идентичности и авторов той установки, которые при частичном "
+                   "переносе не едут; отбор по сотруднику для них не определён",
+    "enrichment_receipts": "квитанции доставленного обогащения общие для всей установки (одна квитанция — "
+                           "КД разных людей), к портфелю не привязаны; реестр доставленного едет в enrichment_ledger",
     "managers": "руководители и их рассылки с ПД должников — чужая настройка",
     "report_chats": "беседы для отчётов принадлежат старому боту",
     "report_chat_employees": "закрепление за теми же чужими беседами",
@@ -215,6 +232,7 @@ KEYS: dict[str, tuple[str, ...]] = {
     "office_actions": ("op_id",),
     "office_action_contracts": ("op_id", "contract_id"),
     "registry_payments": ("contract_id", "paid_at", "currency"),
+    "registry_monthly_totals": ("contract_id", "month"),
     "clients": ("contract_id",),
     "payment_evidence": ("op",),
     "assignment_events": ("contract_id", "window_to", "employee", "prev_employee"),

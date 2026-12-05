@@ -4,8 +4,8 @@
 import { api, hard, setEmployeeProfile, type Shell } from "./kit/api";
 import { DEFAULT_SERVER } from "../src/main/product";
 import { currentLanguage, setLanguage } from "./kit/i18n";
-import { $, esc, toast } from "./kit/dom";
-import { bare, go, mountShell, refresh, setHead, setSections, setWho, type Section } from "./kit/shell";
+import { $, closeLightbox, esc, toast } from "./kit/dom";
+import { bare, closePanel, go, mountShell, refresh, setHead, setSections, setWho, type Section } from "./kit/shell";
 import { startHeartbeat } from "./kit/heartbeat";
 import { activity } from "./views/activity";
 import { workspace } from "./views/workspace";
@@ -22,7 +22,7 @@ import { today } from "./analyst/today";
 import { people } from "./analyst/people";
 import { managers } from "./analyst/managers";
 import { accounts } from "./analyst/accounts";
-import { conn, maint } from "./analyst/system";
+import { conn, maint, onPultBound } from "./analyst/system";
 import { mail } from "./analyst/mail";
 import { priority, registry } from "./analyst/registry";
 import { fieldHelp, portfolio, hardEmployeeSections } from "./views/field";
@@ -55,7 +55,18 @@ async function startAnalyst() {
   try { if (st.account_session) first = localStorage.getItem("hard.section") || first; } catch { /* */ }
   if (!list.some((s) => s.id === first)) first = "dash";
   await go(first);
-  if (st.bound) startHeartbeat(async () => {
+  if (st.bound) analystPulse();
+}
+
+/** Пульс связи аналитика — один на окно. Начинается, как только пульт привязан: на
+ *  старте или после привязки. Раньше он запускался только для пульта, который был
+ *  привязан при старте, и свежепривязанный оставался без индикатора связи до
+ *  перезапуска. Отзыв питон-сторона присылает словами «…отозван…». */
+let pulsing = false;
+function analystPulse(): void {
+  if (pulsing) return;
+  pulsing = true;
+  startHeartbeat(async () => {
     const r = await hard.local("/admin", { method: "GET", path: "/admin/devices.json", timeout: 15 });
     if (r.ok) return "live";
     const e = r.error || "";
@@ -366,9 +377,12 @@ async function startAgent() {
 if (ANALYST) {
   mountShell(`Взыскание СНГ — Аналитик`);
   hard.on("revoked", () => {
+    // Панель и снимок закрытого входа уходят вместе с его разделами.
     setWho("");setSections([conn]);$("view-inner").replaceChildren();
+    closePanel(true);closeLightbox();
     void go("conn");toast("Доступ отозван. Локальный вход удалён. Войдите в действующий аккаунт.");
   });
+  onPultBound(analystPulse);
   void startAnalyst();
 } else if (FIELD) {
   mountShell(`<b>Хард</b> · приложение сотрудника`);

@@ -1,6 +1,6 @@
 // Copy once before Chromium opens its encryption profile. The source is retained.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import type { ProductId } from "./product";
@@ -44,6 +44,13 @@ export function importData(source: string, target: string, product: ProductId): 
     if (backend) {
       const helper = join(process.resourcesPath || join(__dirname, "..", "..", "installer", "bin"), "process-check.exe");
       execFileSync(helper, ["protect", candidate.source, join(stage, "backend-settings.json")], { windowsHide: true, timeout: 10000, stdio: "ignore" });
+      // Ключ компьютера пульта лежит рядом с настройками и раскрыт только своему пользователю Windows.
+      // Без него питон-сторона после переноса выпустит новый ключ, и пульт представится серверу новым
+      // устройством. Берём лишь ключ, который этот пользователь реально открывает (файл могли принести
+      // с другого компьютера или от другой учётной записи): чужой ключ сломал бы вход, а без файла
+      // питон-сторона выпустит новый сама. Публикуется и откатывается вместе с настройками общим циклом.
+      const key = join(dirname(candidate.source), "analyst-pc-key.bin");
+      if (existsSync(key) && unsealed(key, helper)) cpSync(key, join(stage, "analyst-pc-key.bin"));
     } else {
       const drafts = readdirSync(candidate.source).filter(n => /^draft-[a-f0-9]{64}\.bin$/.test(n));
       const files = ["Local State", ...(field ? ["field.key", "calls-pending.bin"] : ["device.key"]), "window-state.json", ...drafts];
@@ -72,6 +79,14 @@ export function importData(source: string, target: string, product: ProductId): 
     }
     throw error;
   } finally { rmSync(stage, { recursive: true, force: true }); }
+}
+/** Открывает ли текущий пользователь Windows этот ключ — тем же помощником, каким программа раскрывает
+ *  свои записи. Раскрытый текст (закрытый ключ пульта) возвращается сюда и нигде не сохраняется. */
+function unsealed(key: string, helper: string): boolean {
+  try {
+    execFileSync(helper, ["unseal"], { input: readFileSync(key), windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024, stdio: ["pipe", "pipe", "ignore"] });
+    return true;
+  } catch { return false; }
 }
 export function queueImport(source: string, target: string, product: ProductId = "soft"): void {
   if (hasProfile(target, product)) throw new Error("В этой программе уже есть настройки.");

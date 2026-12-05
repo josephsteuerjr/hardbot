@@ -47,7 +47,7 @@ removePreviousLoginLink();
 if("serviceWorker" in navigator){
   window.addEventListener("load", function(){
     const mobile=location.pathname==="/mobile" || location.pathname.startsWith("/mobile/");
-    const worker=mobile?"/mobile/sw-4471d04d7bd0df1d.js":"/sw.js";
+    const worker=mobile?"/mobile/sw-9164a69ca9aa002f.js":"/sw.js";
     navigator.serviceWorker.register(worker,{scope:mobile?"/mobile/":"/",updateViaCache:"none"}).catch(function(){});
   });
 }
@@ -220,6 +220,14 @@ a{color:var(--link)}
   padding:13px 4px;margin:0;display:flex;align-items:center;gap:12px;cursor:pointer;
   transition:background var(--dur-1) ease,transform var(--dur-1) var(--ease-out)}
 .pcard:active{background:var(--alt)}
+/* Строки за экраном браузер не раскладывает и не рисует, пока они не подъедут
+   (оболочка 118): на 1500 должников список собирался больше секунды задачами по
+   50–200 мс. Запасная высота ещё не разложенной строки — её ВНУТРЕННЯЯ часть
+   (40.5 px содержимого): паддинги строки (13 px сверху и снизу) и её линия (1.5 px)
+   прибавляются сами, итого те же 68 px у разложенной строки. С запасом 68 px
+   внутренняя высота давала 95.5 px на строку, и полоса прокрутки «прыгала» по
+   мере разметки. Разложенную браузер помнит по-настоящей. Без поддержки — пропускает. */
+.pcard{content-visibility:auto;contain-intrinsic-size:40.5px;contain-intrinsic-size:auto 40.5px}
 .pinfo{flex:1;min-width:0}
 .pchev{color:var(--line-ink);flex:0 0 auto}
 .dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:transparent;border:var(--lw) solid var(--line-ink)}
@@ -700,7 +708,7 @@ const I18N = {
     draftsleft:"Незавершённые карточки (заполнены, но «Сохранить выезд» не нажато)",
     resultreq:"Сначала выберите результат выезда",
     offline:"Оффлайн",datao:"данные на",pend:"ждут отправки",sending:"Отправляю…",
-    savedoff:"Сохранено — уйдёт при связи",queuedn:"в очереди",
+    savedoff:"Сохранено — уйдёт при связи",queuedn:"в очереди",cardupdate:"обновление…",
     savednogeo:"Сохранено без точки GPS",savedoffnogeo:"Сохранено без точки GPS — уйдёт при связи",
     photosending:"Отправляю фото — не закрывайте…",
     photoretake:"фото нужно переснять",photolost:"Фото не сохранилось — снимите его ещё раз",
@@ -769,7 +777,7 @@ const I18N = {
     draftsleft:"Tugallanmagan kartochkalar (to‘ldirilgan, lekin «Chiqishni saqlash» bosilmagan)",
     resultreq:"Avval chiqish natijasini tanlang",
     offline:"Oflayn",datao:"ma’lumot",pend:"yuboriladi",sending:"Yuborilmoqda…",
-    savedoff:"Saqlandi — aloqa paydo bo‘lsa yuboriladi",queuedn:"navbatda",
+    savedoff:"Saqlandi — aloqa paydo bo‘lsa yuboriladi",queuedn:"navbatda",cardupdate:"yangilanmoqda…",
     savednogeo:"GPS nuqtasisiz saqlandi",savedoffnogeo:"GPS nuqtasisiz saqlandi — aloqa paydo bo‘lsa yuboriladi",
     photosending:"Rasm yuborilmoqda — yopmang…",
     photoretake:"rasmni qayta olish kerak",photolost:"Rasm saqlanmadi — qayta oling",
@@ -838,7 +846,7 @@ const I18N = {
     draftsleft:"Корҳои нотамом (пур карда шуд, вале «Сафарро захира кардан» пахш нашуд)",
     resultreq:"Аввал натиҷаи сафарро интихоб кунед",
     offline:"Офлайн",datao:"додаҳо аз",pend:"дар навбат",sending:"Фиристода мешавад…",
-    savedoff:"Захира шуд — ҳангоми алоқа фиристода мешавад",queuedn:"дар навбат",
+    savedoff:"Захира шуд — ҳангоми алоқа фиристода мешавад",queuedn:"дар навбат",cardupdate:"навсозӣ…",
     savednogeo:"Бе нуқтаи GPS захира шуд",savedoffnogeo:"Бе нуқтаи GPS захира шуд — ҳангоми алоқа фиристода мешавад",
     photosending:"Расм фиристода мешавад — пӯшед накунед…",
     photoretake:"расмро аз нав гирифтан лозим",photolost:"Расм захира нашуд — аз нав гиред",
@@ -871,10 +879,26 @@ let FORM_TOUCHED=new Set();
 // Явная очистка типизированного поля (кнопка «Убрать»). «Пусто после касания»
 // очисткой НЕ считается: случайный тап стирал бы офисное обещание во всех КД.
 let FORM_CLEARED=new Set();
+// Первый экран из снимка (оболочка 118). FIRST_SCREEN помнит список, нарисованный из
+// IndexedDB, пока едёт /api/bootstrap: его перерисовывают свежими данными, только если
+// человек ещё не начал работать. Любое касание или ввод ставят USER_TOUCHED — тогда
+// свежие данные уходят только в состояние, а экран не дёргают.
+let FIRST_SCREEN=null, USER_TOUCHED=false;
+// Экран «Срок хранения истёк» (оболочка 118). STATE.notice — он сейчас на экране;
+// EXPIRED_NOTICE — в этой загрузке очищали данные по сроку и человек ещё не узнал.
+let EXPIRED_NOTICE=false;
+for(const type of ["pointerdown","touchstart","keydown","input"])
+  document.addEventListener(type,()=>{USER_TOUCHED=true;},{capture:true,passive:true});
 const L = () => I18N[STATE.lang] || I18N.ru;
 const $ = (id) => document.getElementById(id);
 const enc = encodeURIComponent;
-const money = (n,u) => (n||0).toLocaleString("ru-RU") + (u?(" "+u):"");
+// Форматтер чисел — ОДИН на страницу (оболочка 118): toLocaleString("ru-RU") на каждый
+// вызов строит новый Intl.NumberFormat, и на 1500 строках списка это была треть
+// времени отрисовки. Результат тот же: toLocaleString числа с языком и есть format
+// числа форматтером этого языка. Не число (строка из реестра) — прежним путём:
+// у строки toLocaleString ничего не группирует.
+const NUM_FMT = (typeof Intl!=="undefined" && Intl.NumberFormat) ? new Intl.NumberFormat("ru-RU") : null;
+const money = (n,u) => (NUM_FMT && typeof n==="number" ? NUM_FMT.format(n||0) : (n||0).toLocaleString("ru-RU")) + (u?(" "+u):"");
 // Обновление, которое не надо объяснять словами. Черновик и загрузку фото не
 // прерываем: пока человек заполняет форму, показываем полосу «обновитесь», и
 // перезагружаемся только по его тапу либо когда работа закончена.
@@ -900,6 +924,10 @@ async function reloadForUpdate(){
   // Keep the durable draft and queue; no network success is required to save edits.
   clearTimeout(draftTimer);
   if(saveDraft()===false){ toast("Не удалось сохранить черновик на устройстве. Повторите обновление после сохранения."); return; }
+  // Service worker отдаёт навигацию из кэша (см. sw.js): просим его эту перезагрузку
+  // провести через сеть — иначе «Обновить» вернёт ту же старую копию, пока фон
+  // не докачал свежую.
+  try{ navigator.serviceWorker?.controller?.postMessage({type:"SHELL_REFRESH"}); }catch(e){}
   location.reload();
 }
 
@@ -979,12 +1007,34 @@ const IDB = (()=>{
     all:(s)=>store(s,"readonly").then(o=>p(o.getAll())),
     count:(s)=>store(s,"readonly").then(o=>p(o.count())),
     clear:(s)=>write(s,o=>o.clear()),
-    // Один атомарный снимок портфеля: сотни отдельных транзакций подвешивали
-    // слабые телефоны, а частичный сбой оставлял смесь старых и новых карточек.
-    replace:(s,entries,valid)=>write(s,o=>{
-      o.clear();
-      for(const [k,v] of entries) o.put(v,k);
+    // Замена карточек ОДНОГО контура (Хард либо Софт) — по-прежнему одним транзактом,
+    // но порциями с передачей управления (оболочка 118): 1500 карточек одним циклом
+    // клонировались в IndexedDB одной длинной задачей. Между порциями транзакцию держит
+    // фиктивный get (ключа 0 среди строковых ключей нет): пока его ответ едет, главный
+    // поток успевает отрисовать кадр. keep(key) — true для ключей другого контура: их
+    // не трогаем, и весь кэш больше не читается и не перезаписывается заново. Устаревшее
+    // стираем точечно, по ключам; обрыв на любой порции откатывает транзакцию целиком.
+    replace:(s,entries,valid,keep)=>write(s,o=>{
+      const fresh=new Set(entries.map(e=>e[0]));let i=0;
+      const put=()=>{
+        const end=Math.min(i+80,entries.length);
+        for(;i<end;i++){const [k,v]=entries[i];o.put(v,k);}
+        if(i<entries.length)o.get(0).onsuccess=put;
+      };
+      // Очень старый WebView без getAllKeys — как раньше: стереть всё и записать заново.
+      if(!keep||typeof o.getAllKeys!=="function"){o.clear();put();return;}
+      const keys=o.getAllKeys();
+      keys.onsuccess=()=>{for(const k of keys.result)if(!keep(k)&&!fresh.has(k))o.delete(k);put();};
     },valid),
+    // Подсчёт по условию курсором — по одной записи за шаг, без чтения всего
+    // хранилища одной задачей (счётчик прогрева спрашивают на каждом списке клиентов).
+    countWhere:(s,keep)=>open().then(d=>new Promise((res,rej)=>{
+      let req;
+      try{ req=d.transaction(s,"readonly").objectStore(s).openCursor(); }catch(e){ rej(e); return; }
+      let n=0;
+      req.onsuccess=()=>{const c=req.result;if(!c){res(n);return;}if(keep(c.value))n++;c.continue();};
+      req.onerror=()=>rej(req.error);
+    })),
     // Queue removal and its acknowledgement counter commit together.
     ack:async(key)=>{
       const generation=WIPE_GEN,d=await open();
@@ -1023,6 +1073,7 @@ async function clearLocalData(opts){
   try{
     trackQueueSet(trackQueue().filter(b=>b.employee));
     localStorage.removeItem(WARM_KEY);
+    STATE.warmCount=0;WARM_COUNT_FOR="";   // карточки стёрты — счётчик прогрева обнуляется вместе с ними
     Object.keys(localStorage)
       .filter(k => (k.startsWith("sqlite-draft:") || k.startsWith("sqlite-softdraft:"))
         && (!keepQueue || !ownedDraftKey(k)))
@@ -1058,6 +1109,9 @@ const MOBILE_RETENTION_MS=48*60*60*1000;
 const EXPIRY_KEY="hb_expiry_pending_sqlite_20261203";
 const ERASURE_KEY="hb_erasure_pending_sqlite_20261203";
 const CACHE_EPOCH_KEY="hb_cache_epoch_sqlite_20261203";
+// Кэши оболочки узнаём по префиксу (оболочка 118): имя текущего живёт только в sw.js,
+// здесь перечислять выпуски руками значило пропускать очередной (v118 уже не был в списке).
+const shellCacheLeft=keys=>keys.some(key=>/^hard-shell-v/.test(key));
 let EXPIRING=null;
 function storedCacheEpoch(){try{return localStorage.getItem(CACHE_EPOCH_KEY);}catch(e){return null;}}
 let cacheEpoch=storedCacheEpoch();
@@ -1083,7 +1137,7 @@ function cacheEraseLock(task){
   return navigator.locks?.request ? navigator.locks.request(CACHE_EPOCH_KEY,task) : task();
 }
 function profileStorageKey(key){
-  return key.endsWith("_sqlite_20261203") || /^(sqlite-draft:|sqlite-softdraft:|sqlite-mode:|sqlite-presence:)/.test(key);
+  return key.endsWith("_sqlite_20261203") || /^(sqlite-draft:|sqlite-softdraft:|sqlite-mode:|sqlite-presence:|sqlite-lead-tab:)/.test(key);
 }
 async function localDataEmpty(){
   try{
@@ -1102,6 +1156,7 @@ async function expireWorkCache(expiredAt){
       return false;
     }
     localStorage.removeItem(EXPIRY_KEY);
+    STATE.notice="expired";EXPIRED_NOTICE=true;
     $("app").textContent="Срок хранения данных истёк. Подключитесь к сети, чтобы обновить портфель.";
     return true;
   });
@@ -1136,7 +1191,7 @@ async function purgeProfile(){
     try{clearPendingToken();localStorage.removeItem("hb_device_uuid");}catch(e){}
     // Leave a non-personal erasure barrier if a browser store was temporarily
     // unavailable. A new login cannot revive remnants under the same UID.
-    const erased=await localDataEmpty() && !(await caches.keys()).some(key=>key==="hard-shell-v115"||key==="hard-shell-v116"||key==="hard-shell-v117");
+    const erased=await localDataEmpty() && !shellCacheLeft(await caches.keys());
     if(!erased){POLICY_NOTICE="Очистка данных не завершена: хранилище недоступно. Повторим при открытии приложения.";renderLangs();renderAppAuthGone(true);await updateOffBar();return;}
     try{localStorage.removeItem(ERASURE_KEY);}catch(e){}
     renderLangs();renderAppAuthGone(true);await updateOffBar();
@@ -1175,7 +1230,14 @@ async function ensureAccess(force=false){
     try{
       const r=await ORIGINAL_FETCH("/api/identity",{headers:authHeaders(),signal:ctl.signal,cache:"no-store",redirect:"error"});
       if(generation!==WIPE_GEN||credential!==cacheCredential())return false;
-      if(r.status===401||r.status===403){await purgeProfile("revoked");return false;}
+      // Стираем профиль только по узнаваемому ответу своего сервера: приложение отвечает
+      // здесь 401 с телом «auth» (и никогда 403). Чужой 401/403 — каптивная сеть, прокси
+      // или шлюз между телефоном и сервером — значит «сети нет»: раньше любая такая
+      // страница на пути стирала телефон вместе с неотправленной работой.
+      if(r.status===401||r.status===403){
+        if(r.status===401 && (await r.text()).trim()==="auth"){await purgeProfile("revoked");return false;}
+        throw new Error("access unavailable");
+      }
       if(!r.ok)throw new Error("access unavailable");
       const identity=await r.json();
       if(identity.ok!==true||!identity.uid)throw new Error("invalid identity");
@@ -1233,7 +1295,7 @@ async function wipeDevice(opts){
       });
     }
     if(typeof caches!=="undefined" && caches.keys){
-      await Promise.all([caches.delete("hard-shell-v115"),caches.delete("hard-shell-v116"),caches.delete("hard-shell-v117")]);
+      await Promise.all((await caches.keys()).filter(k=>/^hard-shell-v/.test(k)).map(k=>caches.delete(k)));
     }
   }catch(e){}
   try{ updateOffBar(); }catch(e){}
@@ -1267,17 +1329,30 @@ function tokenIsOut(tk){
 // При недоступном сервере локальная очистка не доказывает отзыв токена.
 async function dropTokenOnServer(tk){
   if(!tk) return true;
+  // Заголовок — по роли входа, как в authHeaders() (оболочка 118): токен руководителя,
+  // СБ и полного доступа живёт в manager_devices, с X-App-Token сервер его не узнаёт
+  // (401), а запасной /api/logout отвечал 200 любому токену — отзыв казался подтверждённым.
+  const role=localStorage.getItem("account_role_sqlite_20261203"), account=!!role;
+  const bearer={[role&&role!=="agent"?"X-Pult-Token":"X-App-Token"]:tk};
   try{
     const ctl=(typeof AbortController!=="undefined")?new AbortController():null;
     const timer=ctl?setTimeout(()=>ctl.abort(),5000):null;
     try{
-      const opts={method:"POST",headers:{"X-App-Token":tk},signal:ctl?ctl.signal:undefined};
-      const account=await fetch("/api/account/logout",opts);
-      if(account.ok) return true;
-      if(account.status!==401 && account.status!==404) return false;
-      // A legacy link token is not an account session. Old servers may not
-      // expose the account endpoint yet; its 404 has the same fallback.
-      return (await fetch("/api/logout",opts)).ok;
+      // Вне обёртки fetch: та перед отправкой требует ensureAccess(), а для ожидающего
+      // подтверждения входа /api/identity даёт uid:0 — «Выйти» не доходил до сервера.
+      const opts={method:"POST",headers:Object.assign(
+        {"X-Client-Version":"3.2.0","X-Shell-Version":String(SHELL_VERSION)},bearer),
+        signal:ctl?ctl.signal:undefined,redirect:"error"};
+      const r=await ORIGINAL_FETCH("/api/account/logout",opts);
+      if(r.ok) return true;
+      // Токен сервер уже не признаёт (401 с телом «auth») — гасить нечего.
+      if(r.status===401 && (await r.text()).trim()==="auth") return true;
+      // Ссылочный (легаси) токен — не аккаунтный сеанс: старый сервер может не знать
+      // аккаунтной ручки (404), его отзывает запасной /api/logout. Для аккаунтного
+      // токен любой иной ответ — отзыв не подтверждён, и мы так и говорим.
+      if(account) return false;
+      if(r.status!==401 && r.status!==404) return false;
+      return (await ORIGINAL_FETCH("/api/logout",opts)).ok;
     }
     finally{ if(timer) clearTimeout(timer); }
   }catch(e){ return false; }
@@ -1332,6 +1407,8 @@ async function loadBootstrapSnapshot(){
   }catch(e){ return null; }
 }
 function cardKey(rep,profile){ return (profile==="soft"?"soft:":"")+rep; }
+// Обратное к cardKey: карточка какого контура лежит под таким ключом хранилища.
+function cardProfileOf(key){ return String(key).startsWith("soft:")?"soft":"hard"; }
 function storeCard(d,rep){
   const gen=WIPE_GEN, credential=cacheCredential(), uid=STATE.uid;
   if(!credential||!STATE.uid) return Promise.resolve();
@@ -1340,12 +1417,23 @@ function storeCard(d,rep){
     ()=>gen===WIPE_GEN&&credential===cacheCredential()&&uid===STATE.uid);
 }
 async function loadCard(rep){
+  // Снимок портфеля здесь больше не читается (оболочка 118): ради его проверки
+  // доставали целиком — на большом портфеле это длинная задача при каждом открытии
+  // карточки. Проверяем то же самое без него: срок хранения, текущий вход и
+  // сотрудник, которого подтвердил сервер. Отметки серверного контакта нет — срок
+  // считаем от самого снимка, как раньше.
   try{
-    const gen=WIPE_GEN, snap=await loadBootstrapSnapshot();
-    if(!snap) return null;
+    if(!await enforceRetention()) return null;
+    const gen=WIPE_GEN, credential=cacheCredential();
+    if(!credential) return null;
+    if(!offlineLeaseValid(null)){
+      const snap=await IDB.get("kv","bootstrap");
+      if(gen!==WIPE_GEN||!snap||snap._credential!==credential||!offlineLeaseValid(snap)) return null;
+    }
+    const uid=STATE.uid;
     const d=await IDB.get("cards",cardKey(rep,STATE.mode));
-    return gen===WIPE_GEN&&d&&d._cacheCredential===snap._credential&&d._cacheUid===snap.uid&&
-      snap._credential===cacheCredential()?d:null;
+    return gen===WIPE_GEN&&d&&d._cacheCredential===credential&&d._cacheUid===uid&&
+      credential===cacheCredential()?d:null;
   }catch(e){ return null; }
 }
 // Прогрев кэша всех карточек одним запросом (только онлайн, в фоне, не блокирует UI).
@@ -1366,7 +1454,38 @@ async function askPersistentStorage(){
   return false;
 }
 
+// Фоновый прогрев не мешает человеку (оболочка 118). Раньше он стартовал сразу за
+// первым экраном: 3,5–14 МБ JSON качались и раскладывались в IndexedDB в те самые
+// секунды, когда человек открывает первую карточку. Теперь — через 10 с после
+// первого экрана и в свободную минуту (requestIdleCallback с потолком 5 с).
+// На экономии трафика и на 2G фонового прогрева нет: кнопка «Загрузить для
+// оффлайна» остаётся. Счётчик и полоса — как раньше.
+let WARM_TIMER=null,WARM_IDLE=null,WARM_RUNNING=false;
+const WARM_DELAY_MS=10000,WARM_IDLE_MS=5000;
+function slowConnection(){
+  const c=navigator.connection;          // Network Information API есть не везде
+  return !!(c&&(c.saveData||/^(slow-2g|2g)$/.test(c.effectiveType||"")));
+}
+function scheduleWarm(){
+  clearTimeout(WARM_TIMER);WARM_TIMER=null;
+  if(WARM_IDLE!==null){try{cancelIdleCallback(WARM_IDLE);}catch(e){}WARM_IDLE=null;}
+  if(WARM_RUNNING||slowConnection())return;
+  WARM_TIMER=setTimeout(()=>{
+    WARM_TIMER=null;
+    if(document.hidden){scheduleWarm();return;}       // свёрнутому приложению — по возвращении
+    const go=()=>{WARM_IDLE=null;void warmCards();};
+    if(typeof requestIdleCallback==="function")WARM_IDLE=requestIdleCallback(go,{timeout:WARM_IDLE_MS});
+    else go();
+  },WARM_DELAY_MS);
+}
+// Прогрев не ходит параллельно: пока один идёт, второй (хоть ручной) молча ждёт его итога в полоске.
 async function warmCards(manual){
+  if(WARM_RUNNING)return;
+  WARM_RUNNING=true;
+  try{ await warmCardsNow(manual); }
+  finally{ WARM_RUNNING=false; if(!manual)prewarmMapLibs(); }
+}
+async function warmCardsNow(manual){
   const t = L(), gen=WIPE_GEN, mode=STATE.mode, credential=cacheCredential(), uid=STATE.uid;
   if(!credential||!uid) return;
   await askPersistentStorage();
@@ -1388,10 +1507,11 @@ async function warmCards(manual){
     _cacheCredential:credential,_cacheUid:uid}]);
   const cacheStarted=performance.now();
   try{
-    const other=(await IDB.all("cards")||[]).filter(d=>d.rep&&(d._profile||"hard")!==profile);
-    if(gen!==WIPE_GEN || mode!==STATE.mode || credential!==cacheCredential() || uid!==STATE.uid) return;
-    await IDB.replace("cards", entries.concat(other.map(d=>[cardKey(d.rep,d._profile),d])),
-      ()=>gen===WIPE_GEN&&mode===STATE.mode&&credential===cacheCredential()&&uid===STATE.uid);
+    // Карточки другого контура остаются на месте: их ключи узнаём без чтения самих
+    // карточек (раньше весь кэш читали и записывали заново).
+    await IDB.replace("cards", entries,
+      ()=>gen===WIPE_GEN&&mode===STATE.mode&&credential===cacheCredential()&&uid===STATE.uid,
+      key=>cardProfileOf(key)!==profile);
   }catch(e){
     clientMetric("warm_error", {cards:reps.length,download_ms:downloadMs});
     if(manual) warmBar(`<div class="sline"><span class="d w"></span><span>⚠️ ${esc(t.warmfail)}</span>
@@ -1401,6 +1521,7 @@ async function warmCards(manual){
   const cacheMs=performance.now()-cacheStarted;
   if(gen!==WIPE_GEN || mode!==STATE.mode || credential!==cacheCredential() || uid!==STATE.uid) return;
   STATE.warmCount = entries.length;
+  WARM_COUNT_FOR = credential+"|"+uid;     // число известно точно — с хранилища его не пересчитываем
   try{ saveProfileValue(WARM_KEY, String(Date.now())); }catch(e){}
   const sd=(j&&j.diagnostics)||{};
   clientMetric("warm_ok", {cards:entries.length,contracts:sd.contracts,
@@ -1412,11 +1533,14 @@ async function warmCards(manual){
 // и заполнялся из warmCards(), а тот без сети не отрабатывает: при каждом входе полоска
 // показывала «⚠️ 0/N» на полном кэше — и именно оффлайн, когда проверить больше нечем.
 // Считаем правду в IndexedDB и перерисовываем полоску, если счёт разошёлся.
+let WARM_COUNT_FOR="";
 async function syncWarmCount(){
   let n; try{
-    const credential=cacheCredential(), uid=STATE.uid;
-    n=((await IDB.all("cards"))||[]).filter(d=>d._cacheCredential===credential&&d._cacheUid===uid).length;
+    const credential=cacheCredential(), uid=STATE.uid, key=credential+"|"+uid;
+    if(WARM_COUNT_FOR===key) return;      // при этом входе уже считали, кэш с тех пор не менялся
+    n=await IDB.countWhere("cards",d=>d._cacheCredential===credential&&d._cacheUid===uid);
     if(credential!==cacheCredential()||uid!==STATE.uid) return;
+    WARM_COUNT_FOR=key;
   }catch(e){ return; }
   if(n === STATE.warmCount) return;
   STATE.warmCount = n;
@@ -1573,7 +1697,20 @@ async function submitSavedOperation(entry,body){
         await enqueue(entry);
       }else await IDB.ack(entry.op_id);
       return {queued:false,data:j};
-    }catch(e){ return generation===WIPE_GEN&&token===appToken()&&queueBelongs(entry)?{queued:true}:null; }
+    }catch(e){
+      if(generation!==WIPE_GEN||token!==appToken()||!queueBelongs(entry)) return null;
+      // Постоянный отказ сервера (4xx, кроме 401/403/408/409) повтором не лечится: «Сохранено —
+      // уйдёт при связи» было бы ложью. Запись, как и после досыла, остаётся в очереди видимой
+      // для разбора, а человек видит отказ и причину (оболочка 118).
+      const status=+String((e&&e.message)||0)||0;
+      // 403 без тела ошибки — не наш отказ (шлюз, каптивная сеть): его разбирает ensureAccess.
+      const refused=status>=400&&status<500&&[401,408,409].indexOf(status)<0&&(status!==403||!!(e&&e.detail));
+      if(refused){
+        entry.failed="server-"+status; entry.failed_at=Date.now();
+        try{ await IDB.put("queue",entry); }catch(err){}
+      }
+      return {queued:true,refused,status,detail:e&&e.detail};
+    }
   }finally{ SAVE_INFLIGHT.delete(entry.op_id); updateOffBar(); }
 }
 
@@ -1581,7 +1718,7 @@ const PHOTO_MAX_BYTES=25*1024*1024;
 // Версия ЭТОЙ оболочки. Сервер отдаёт свою в meta.shellVersion, и если он
 // ушёл вперёд — приложение предложит обновиться само. Держать в синхроне с
 // sw.js: тест test_pwa_shell_lock не даст забыть.
-const SHELL_VERSION=117;
+const SHELL_VERSION=118;
 let LOGIN_GPS=null;
 const ORIGINAL_FETCH=window.fetch.bind(window);
 window.fetch=async(input,init)=>{
@@ -1919,20 +2056,19 @@ async function flushQueue(){
           let bytes;
           try{ bytes=await queuedPhotoBytes(it); }
           catch(e){ await markPhotoFailed(it,"retake"); STATE.online=true; continue; }
-          const q=new URLSearchParams({rep:it.rep,op:it.op_id,
-            paid_at:it.paid_at||"",payer:it.payer_other?"other":"client"});
-          if(Number.isFinite(Number(it.amount))&&Number(it.amount)>0)
-            q.set("amount",String(it.amount));
-          if(it.note) q.set("note",it.note);
-          if(it.visit_op) q.set("visit",it.visit_op);
+          // Реквизиты — заголовком; в адресе только сама загрузка (оболочка 118).
+          const fields={paid_at:it.paid_at||"",payer_other:!!it.payer_other,amount:it.amount,note:it.note,visit_op:it.visit_op};
+          const q=new URLSearchParams({rep:it.rep,op:it.op_id});
           r=await fetch("/api/receipt?"+q.toString(),
-            {method:"POST",signal:ctl.signal,redirect:"error",headers:receiptHeaders(it.ext),body:bytes});
+            {method:"POST",signal:ctl.signal,redirect:"error",headers:receiptHeaders(it.ext,fields),body:bytes});
         }else{it.failed="server-unknown-operation";await IDB.put("queue",it);continue;}
         if(generation!==WIPE_GEN||token!==appToken())break;
         if(r){
           if(r.ok){
             const acknowledgement=await r.json();
-            if(!acknowledgement||acknowledgement.ok!==true)throw new Error("invalid acknowledgement");
+            // Старый сервер на повтор уже удалённой заметки отвечает 200 {ok:false}: заметки на
+            // сервере нет — цель достигнута. Прежде «invalid acknowledgement» ставил очередь навсегда.
+            if(!acknowledgement||(acknowledgement.ok!==true&&!(it.kind==="note_delete"&&acknowledgement.ok===false)))throw new Error("invalid acknowledgement");
             if(acknowledgement.rejected&&Object.keys(acknowledgement.rejected).length){
               it.failed="server-fields"; it.rejected=acknowledgement.rejected; it.failed_at=Date.now();
               await IDB.put("queue",it); STATE.online=true; continue;
@@ -1995,7 +2131,7 @@ async function flushQueueSettled(ms){
 function applyVisitLocally(rep, values){
   const d=STATE.cur;
   if(d && d.rep===rep){
-    d.visited=true; d.visit_date=(new Date()).toISOString().slice(0,10);   // день выезда
+    d.visited=true; d.visit_date=localDay(new Date());   // день выезда
     if(d.form) d.form.forEach(f=>{ if(values[f.key]!=null) f.current=values[f.key]; });
     if(values.visit_comment!=null) d.visit_comment=values.visit_comment;
     if(values.call_comment!=null) d.visit_comment=values.call_comment;  // легаси-черновики
@@ -2625,7 +2761,14 @@ async function api(path, opts){
   const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),30000);
   try{
     const r = await fetch(path, Object.assign({}, opts, {headers:h,signal:ctl.signal,redirect:"error"}));
-    if (!r.ok){let detail;try{detail=await r.json();}catch(e){}const error=new Error(String(r.status));error.detail=detail&&(detail.message||detail.error);throw error;}
+    if (!r.ok){
+      const body=await r.text();let detail=null;
+      try{const j=JSON.parse(body);detail=j&&(j.message||j.error);}catch(e){}
+      const error=new Error(String(r.status));error.detail=detail;
+      // Отказал именно наш сервер во входе (401 с телом «auth»), а не чужой узел на пути.
+      error.auth=r.status===401&&body.trim()==="auth";
+      throw error;
+    }
     const data=await r.json();
     // A response initiated under A must not mutate B's state or rewarm B's
     // cache after a logout, revoked-token replacement or same-token UID change.
@@ -2642,8 +2785,15 @@ function clientMetric(event, metrics){
       body:JSON.stringify({event,metrics:metrics||{}})}).catch(()=>{});
   }catch(e){}
 }
-function toast(t){ const e=$("toast"); e.textContent=t; e.classList.add("show");
-  setTimeout(()=>e.classList.remove("show"),1600); }
+let LAST_TOAST="";
+// ms — how long the message stays (оболочка 118): a refusal with the server's reason
+// must be readable, 1.6 s was not. Without the argument — as before.
+function toast(t,ms){ const e=$("toast"); LAST_TOAST=String(t); e.textContent=t; e.classList.add("show");
+  setTimeout(()=>e.classList.remove("show"),ms||1600); }
+// Постоянный отказ сервера словами, которые человек поймёт (оболочка 118).
+function refusalText(phrase,detail){
+  return phrase+(detail?": "+detail:" сервером")+". Запись лежит в «Разобрать очередь»";
+}
 
 // Courier data uses the same verified device identity and durable outbound queue.
 async function prepareCourier(online){
@@ -2776,6 +2926,79 @@ async function checkPending(){
   if(btn && btn.isConnected){ btn.disabled=false; btn.textContent="Проверить снова"; }
 }
 
+// --- Первый экран из снимка (оболочка 118) -------------------------------------
+// До этого boot() ничего не рисовал, пока не придёт /api/bootstrap (310 КБ на 379
+// должников, 1,5 МБ на 1509) — а такой же портфель лежал в IndexedDB. Теперь:
+// снимок текущего входа + быстрое подтверждение доступа /api/identity → сразу
+// список, bootstrap едет параллельно. Политика владельца не меняется: показывать
+// старые данные можно только после очистки по сроку (enforceRetention — первый
+// в loadBootstrapSnapshot и ensureAccess) и только при «ok» от сервера; 401
+// сервера — как прежде, очистка профиля внутри ensureAccess.
+function firstScreenPristine(){
+  const s=FIRST_SCREEN; if(!s)return false;
+  if(s.gen!==WIPE_GEN||USER_TOUCHED||STATE.cur)return false;
+  return !!(s.plist&&s.q&&document.getElementById("plist")===s.plist&&
+    document.getElementById("q")===s.q&&!s.q.value);
+}
+// Снимок портфеля → экран. Один код для работы без сети и для первого экрана.
+async function showSnapshot(snap){
+  STATE.lang=snap.lang||STATE.lang; renderLangs();
+  setMeta(snap.meta); STATE.persons=snap.persons; STATE.kind=snap.kind||"agent";
+  setPrincipal(snap);
+  dayResumeOnce();
+  // Без roles из снимка руководитель в поле терял и переключатель
+  // портфелей, и вкладку сводки — читалось как поломка приложения.
+  STATE.roles=snap.roles||null;
+  STATE.mode=(snap._mode==="soft")?"soft":"field";
+  await prepareCourier(false);
+  if(STATE.courier)STATE.mode='field';
+  if(STATE.mode==="soft") renderSoftList(); else renderList();
+}
+// Какой портфель просить, ещё не дождавшись identity (оболочка 118): сохранённый
+// выбор сотрудника из снимка — без проверки ролей, их boot узнает из ответа и при
+// необходимости переспросит, как делал всегда.
+function requestedMode(snap){
+  if(!snap||!snap.uid)return "field";
+  try{ return localStorage.getItem(modeKey(snap.uid))==="soft"?"soft":"field"; }catch(e){ return "field"; }
+}
+// Возвращает "soft"/"field", если снимок нарисован, иначе null — boot идёт как раньше.
+// Снимок передаёт boot: он читает его первым, чтобы пустить портфель параллельно.
+async function firstScreenFromSnapshot(snap){
+  if(STATE.uid)return null;                       // не первая загрузка страницы (setLang, setMode, …)
+  if(!snap||!snap.persons||!appToken())return null;
+  if(!await ensureAccess(true))return null;       // отказ сервера и «сети нет» — как раньше
+  const gen=WIPE_GEN;
+  // Снимок другого человека не показываем: сотрудника подтвердил identity, а boot
+  // сам разберётся со сменой сотрудника на устройстве.
+  if(gen!==WIPE_GEN||!appToken()||STATE.uid!==snap.uid)return null;
+  await prepareCourier(false);
+  if(gen!==WIPE_GEN)return null;
+  if(STATE.courier)return null;                   // курьеру нужна сразу свежая форма — обычный путь
+  STATE.roles=snap.roles||null;
+  if(storedMode()==="lead")return null;           // сводка руководителя есть только в сети — обычный путь
+  await showSnapshot(snap);
+  if(gen!==WIPE_GEN)return null;
+  FIRST_SCREEN={gen,plist:$("plist"),q:$("q")}; USER_TOUCHED=false;
+  return STATE.mode==="soft"?"soft":"field";
+}
+// То, что не должно стоять перед первым экраном (оболочка 118): досыл очереди,
+// курьерский контекст и прогрев карточек. Прежде курьерский контекст ждался до
+// списка, а прогрев качал все карточки в те секунды, когда человек открывает первую.
+async function afterFirstScreen(gen,d){
+  try{
+    const flushing=flushQueue();               // досыл накопленного оффлайна (визиты/фото/метки)
+    if(flushing&&typeof flushing.catch==="function")flushing.catch(()=>{});
+    if(STATE.courier)return;                    // карточки курьера приходят с его контекстом
+    await prepareCourier(true);
+    if(gen!==WIPE_GEN)return;
+    if(STATE.courier){
+      // Оказался курьером: список сменяем курьерской формой, снимок — с полевым режимом.
+      STATE.mode='field'; d._mode='field'; cacheBootstrap(d); renderCourier(); return;
+    }
+    scheduleWarm();
+  }catch(e){}
+}
+
 async function boot(){
   if(!await enforceRetention())return;
   if(!appToken()){
@@ -2801,12 +3024,27 @@ async function boot(){
         history.replaceState(null,"",u.pathname+(u.search||"")+(location.hash||""));
       } }catch(e){}
   }
+  // Снимок на экране — переменная функции: её читает и catch ниже (сеть может отказать
+  // уже после первого экрана), а const в try снаружи не видна.
+  let early=null;
   try{
-    let bootMode=storedMode();
-    let d = await api("/api/bootstrap"+(bootMode==="soft"?"?mode=soft":""));
+    // Первый экран из снимка (оболочка 118): снимок текущего входа, подтверждённый
+    // быстрым /api/identity, рисуется сразу. Портфель при этом уже едет (запущен
+    // ниже параллельно): ранний путь его не ждёт, а если он не сложился — круг до
+    // списка не теряется. Не первая загрузка страницы (смена языка, режима,
+    // сотрудника) — как раньше.
+    const saved=STATE.uid?null:await loadBootstrapSnapshot();
+    if(gen!==WIPE_GEN)return;
+    let bootMode=requestedMode(saved);
+    const portfolio=api("/api/bootstrap"+(bootMode==="soft"?"?mode=soft":""));
+    portfolio.catch(()=>{});    // отказ разбирает тот, кто ждёт; выход раньше — не «неперехвачено»
+    early=saved?await firstScreenFromSnapshot(saved):null;
+    if(gen!==WIPE_GEN)return;
+    if(!appToken())return;     // сервер отверг вход: ensureAccess уже очистил телефон и показал экран входа
+    let d = await portfolio;
     // Первый вход ещё не знает ролей. Выбираем доступный портфель после ответа.
     STATE.roles=d.roles||null;
-    const availableMode=storedMode();
+    const availableMode=storedMode(d.uid);
     if(availableMode==="soft" && bootMode!=="soft" && !d.needsOnboarding && !d.pending){
       bootMode="soft";
       d=await api("/api/bootstrap?mode=soft");
@@ -2832,36 +3070,61 @@ async function boot(){
     // keepQueue: дрейф личности руководителя (acting пишет фолбэк allowed[0]
     // при смене состава) не должен стоить выезднику неотправленной очереди.
     if(prev && prev.uid && d.uid && prev.uid !== d.uid){
-      WIPE_GEN++; gen=WIPE_GEN;
+      WIPE_GEN++; gen=WIPE_GEN; FIRST_SCREEN=null;
       const left = await pendingCount();
       await clearLocalData({keepQueue: left > 0});
+      if(early) return boot();   // на экране ещё портфель прежнего человека — его сменяет обычный путь
     }
     if(gen!==WIPE_GEN) return;
-    setBottomNav("clients");   // вкладки видны с первого экрана
+    if(!early)setBottomNav("clients");   // вкладки видны с первого экрана
     setMeta(d.meta, true); STATE.persons=d.persons; STATE.kind=d.kind||"agent";
     setPrincipal(d);
     STATE.roles=d.roles||null;   // роль руководителя: список его сотрудников + текущий
+    dayResumeOnce();
     STATE.mode=bootMode;
     STATE.online=true;
-    await prepareCourier(true);
-    if(gen!==WIPE_GEN)return;
-    if(STATE.courier)STATE.mode='field';
-    d._mode=STATE.mode; cacheBootstrap(d);   // снимок с режимом: оффлайн поднимет тот же портфель
     const renderStarted=performance.now();
-    // Руководитель открывает приложение в своём режиме (сводка), если сам не
-    // выбрал «Выездник»; диплинк на сводку ниже перекроет что угодно.
-    if(STATE.mode==="soft") renderSoftList();
-    else if(storedMode()==="lead" && !(START_TAB==="digest" && !START_TAB_USED)) renderDigest();
-    else renderList();
+    if(early){
+      // Снимок уже на экране: свежий портфель применяем тихо и перерисовываем список,
+      // только пока человек не начал работать (не открыл карточку, ничего не вводил).
+      // Начал — экран не трогаем вообще (человек может быть и на другой вкладке),
+      // обновляем только переключатель режима: роли могли измениться на сервере.
+      if(firstScreenPristine()){ if(STATE.mode==="soft") renderSoftList(); else renderList(); }
+      else renderModeBar();
+      FIRST_SCREEN=null;
+    }else{
+      // Курьерский контекст не держит первый экран (оболочка 118): для всех, кроме
+      // курьеров, /api/courier/context — лишний круг до списка. Курьеру, которого
+      // знаем по прошлому запуску, форму открываем сразу и свежую, как раньше; новый
+      // курьер увидит список на один запрос — его сменит afterFirstScreen.
+      await prepareCourier(false);
+      if(gen!==WIPE_GEN)return;
+      if(STATE.courier)await prepareCourier(true);
+      if(gen!==WIPE_GEN)return;
+      if(STATE.courier)STATE.mode='field';
+      // Руководитель открывает приложение в своём режиме (последняя таблица), если сам не
+      // выбрал «Выездник»; диплинк на сводку ниже перекроет что угодно.
+      if(STATE.mode==="soft") renderSoftList();
+      else if(storedMode()==="lead" && !(START_TAB==="digest" && !START_TAB_USED)){
+        if(storedLeadTab()==="team") renderTeam(); else renderDigest();   // «Сотрудники» или «Сводка»
+      }
+      else renderList();
+    }
+    d._mode=STATE.mode; cacheBootstrap(d);   // снимок с режимом: оффлайн поднимет тот же портфель
     const bd=d.diagnostics||{};
     clientMetric("boot_ok", {persons:STATE.persons.length,
       contracts:bd.contracts,server_ms:bd.server_ms,
       render_ms:performance.now()-renderStarted,
       download_ms:performance.now()-bootStarted});
-    if(!STATE.courier)warmCards(); // courier's assigned canonical cards are cached above
-    flushQueue();                 // досыл накопленного оффлайна (визиты/фото/метки)
-    if(!START_TAB_USED && (START_TAB==="digest" || ['manager','security','full'].includes(localStorage.getItem('account_role_sqlite_20261203'))) && STATE.roles && STATE.roles.manager){
-      START_TAB_USED=true;        // одноразово: boot() зовётся и после actAs/setLang
+    void afterFirstScreen(gen,d);
+    if(EXPIRED_NOTICE){EXPIRED_NOTICE=false;STATE.notice=null;
+      toast("Срок хранения истёк: данные на телефоне очищены, портфель загружен заново",6000);}
+    // Диплинк на сводку (выше он уступил место этому блоку, чтобы поставить дату
+    // пуша) — одноразово: boot() зовётся и после actAs/setLang. Роль аккаунта сама
+    // по себе сводку не открывает (оболочка 118): руководитель, выбравший «Выездник»
+    // или «Софт», возвращается в свой режим — выбор хранится на телефоне.
+    if(!START_TAB_USED && START_TAB==="digest" && STATE.roles && STATE.roles.manager){
+      START_TAB_USED=true;
       DG.date=START_DATE||null;
       renderDigest();
     }
@@ -2876,33 +3139,30 @@ async function boot(){
     // Кэш здесь НЕ поднимаем (сервер доступен и отказал): мёртвый вход подменяем
     // кандидатом (новая ссылка, start_url ярлыка), а нечем — стираем портфель с
     // телефона и просим новую ссылку у аналитика (onAuthRejected).
-    if(st===401||st===403){
+    if((st===401&&e.auth)||st===403){
       await onAuthRejected();
       if(gen===WIPE_GEN&&appToken())$("app").textContent="Не удалось открыть рабочие данные. Повторите при связи.";
       return;
     }
     // Сети нет — поднимаемся из оффлайн-снимка портфеля, если он есть.
-    const snap = await loadBootstrapSnapshot();
+    const snap = early?null:await loadBootstrapSnapshot();
     if(gen!==WIPE_GEN) return;
-    if(snap && snap.persons){
-      STATE.lang=snap.lang||STATE.lang; renderLangs();
-      setMeta(snap.meta); STATE.persons=snap.persons; STATE.kind=snap.kind||"agent";
-      setPrincipal(snap);
-      // Без roles из снимка руководитель в поле терял и переключатель
-      // портфелей, и вкладку сводки — читалось как поломка приложения.
-      STATE.roles=snap.roles||null;
-      STATE.mode=(snap._mode==="soft")?"soft":"field";
+    if(early){
+      // Снимок уже на экране с подтверждённым входом: та же политика офлайн-ветки —
+      // работать с него можно, свежего нет. Отмечаем, что связи нет, и не дёргаем экран.
+      FIRST_SCREEN=null; STATE.online=false; void updateOffBar();
+    }else if(snap && snap.persons){
       STATE.online=false;
-      await prepareCourier(false);
-      if(gen!==WIPE_GEN)return;
-      if(STATE.courier)STATE.mode='field';
-      if(STATE.mode==="soft") renderSoftList(); else renderList();
+      await showSnapshot(snap);
     }else{
       // Связи нет и снимка портфеля на телефоне ещё нет. Здесь стояла инструкция
       // «откройте через бота»: в контуре компании бота нет — это был тупик, да ещё
       // и по-русски для узбека с таджиком. Говорим ровно то, что человек может
       // сделать сам: дойти до связи и открыть приложение ещё раз.
       const t=L();
+      // После очистки по сроку объяснение остаётся на экране: «нет связи» здесь скрыло бы,
+      // что несозданные данные на телефоне стёрты (оболочка 118).
+      if(EXPIRED_NOTICE){EXPIRED_NOTICE=false;STATE.notice="expired";return;}
       $("app").innerHTML = `<div class="center">${esc(t.bootnone)}<br><span class="muted">${esc(t.bootnonewhy)}</span></div>`;
     }
   }
@@ -2959,10 +3219,11 @@ function canField(){
   if(roles?.field===false && softRole()) return false;
   return hasLead() || (!roles ? true : (roles.field===undefined ? !softRole() : !!roles.field));
 }
-function modeKey(){ return "sqlite-mode:"+currentUid(); }
-function storedMode(){
+// uid — когда сотрудник уже известен из ответа, а STATE ещё не тронут (boot).
+function modeKey(uid){ return "sqlite-mode:"+(uid||currentUid()); }
+function storedMode(uid){
   const can={lead:hasLead(),soft:softRole(),field:canField()};
-  let m=""; try{ m=localStorage.getItem(modeKey())||""; }catch(e){}
+  let m=""; try{ m=localStorage.getItem(modeKey(uid))||""; }catch(e){}
   if(m==="soft"&&can.soft) return "soft";
   if(m==="lead"&&can.lead) return "lead";
   if(m==="field"){
@@ -2972,6 +3233,12 @@ function storedMode(){
   if(can.soft&&!can.field&&!can.lead) return "soft";   // чистый софтник
   return can.lead?"lead":"field";
 }
+// Последняя таблица руководителя — «Сводка» или «Сотрудники» (оболочка 118): холодный
+// старт и вход по паролю возвращают на неё, а не всегда на сводку. «Навигатор» не
+// помним: приложение не должно открываться запросом геолокации.
+function leadTabKey(uid){ return "sqlite-lead-tab:"+(uid||currentUid()); }
+function storedLeadTab(uid){ let t=""; try{ t=localStorage.getItem(leadTabKey(uid))||""; }catch(e){}
+  return t==="team"?"team":"digest"; }
 function leadLabel(){ const t=L(), r=(STATE.roles&&STATE.roles.role)||"manager";
   return t["mode"+r]||t.modemanager; }
 function renderModeBar(){
@@ -3140,15 +3407,21 @@ function personCardHTML(p,t){
 }
 function drawList(items){
   const host=$("plist"); if(!host) return;
-  const t=L(), seq=++LIST_RENDER_SEQ, batch=60;
+  const t=L(), seq=++LIST_RENDER_SEQ; let batch=60;
   let offset=0;
   host.innerHTML="";
   const append=()=>{
     // Поиск/маршрут/переход могли заменить экран, пока ждали следующий кадр.
     if(seq!==LIST_RENDER_SEQ || $("plist")!==host) return;
-    const end=Math.min(offset+batch,items.length);
+    const started=performance.now(), end=Math.min(offset+batch,items.length);
     host.insertAdjacentHTML("beforeend",items.slice(offset,end).map(p=>personCardHTML(p,t)).join(""));
     offset=end;
+    // Порция подстраивается под телефон: 60 строк быстрым аппаратом собираются за
+    // несколько миллисекунд, и 1500 строк ждут конца 26 кадров — больше секунды,
+    // хотя кадр всё равно пустует. Быстро — порция растёт (до 240), медленно —
+    // сжимается к прежним 60. Между порциями кадр остаётся у человека.
+    const spent=performance.now()-started;
+    batch=Math.min(240,Math.max(60,Math.round(batch*(spent<5?2:spent>14?0.7:1))));
     if(offset<items.length) requestAnimationFrame(append);
   };
   try{ append(); }catch(e){ clientMetric("render_error", {persons:items.length}); }
@@ -3209,15 +3482,34 @@ function filterList(){
   if(STATE.mode==='soft'&&count) count.textContent=String(items.length);
 }
 
-async function openP(rep){
-  const gen=WIPE_GEN, credential=cacheCredential(), uid=STATE.uid;
-  let d=null;
-  try{ d=await api("/api/person?rep="+enc(rep)+"&mode="+enc(STATE.mode));
-    if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid) return;
-    if(d){ STATE.online=true; storeCard(d,rep).catch(()=>{}); } }   // освежить кэш карточки
-  catch(e){ d=await loadCard(rep); if(d) STATE.online=false; }            // нет сети → из кэша
-  if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid) return;
-  if(!d){ toast(STATE.online===false?"нет данных оффлайн":"✕"); return; }
+// Вход подтверждён сервером только что (те же 30 с, что и в ensureAccess): лишь тогда
+// карточка из кэша показывается раньше сети.
+function accessFresh(){
+  return !!cacheCredential() && ACCESS_CREDENTIAL===cacheCredential() && Date.now()-ACCESS_VERIFIED<30000;
+}
+// Что считается тронутым при показе карточки. ПОВТОРНОЕ открытие уже закрытого визита:
+// тронутым считаем всё, что человек видит заполненным. Иначе второе сохранение («утром
+// Нет контакта, вечером Оплачен», «поправил опечатку») отправляет только заново набранное
+// поле, а снимок визита перезаписывается им целиком — и контакт, кто на адресе,
+// местонахождение, цель, договорённость и комментарий обнуляются молча.
+// Провенанс не страдает: у завершённого визита форма префиллится ИСКЛЮЧИТЕЛЬНО
+// из доказанного снимка (мастер её не префиллит, см. очистку в showCard), поэтому
+// отправляем ровно то, что уже было подтверждено нами же.
+function cardFormTouches(d){
+  FORM_TOUCHED.clear(); FORM_CLEARED.clear();
+  if(!d.visited) return;
+  (d.form||[]).forEach(f=>{ if(f.current) FORM_TOUCHED.add(f.key); });
+  // Симметрично d.form: иначе второе сохранение высылало бы обещание из
+  // снимка (readForm шлёт только затронутые ключи).
+  if(d.formTyped) Object.keys(d.formTyped).forEach(k=>{
+    if(d.formTyped[k]) FORM_TOUCHED.add(k); });
+  // Серверный комментарий текущего месяца показываем для продолжения, но не
+  // считаем касанием формы: простое открытие/закрытие карточки не должно
+  // превращать импортированный текст в доказанный результат нового визита.
+  if(d.tips) FORM_TOUCHED.add("tips");
+}
+// Карточка → экран: путь из сети, из кэша и фоновой подмены один и тот же.
+function showCard(d,rep){
   // Старые IndexedDB-карточки могли содержать form-prefill из master. До
   // доказанного snapshot он не является пользовательским вводом и очищается;
   // отдельный localStorage-черновик восстановится поверх пустой формы ниже.
@@ -3236,28 +3528,58 @@ async function openP(rep){
   // Повторное открытие того же КД начинает отсчёт заново.
   STATE.openedAt=Date.now();
   prStart(rep);      // следы выезда: где телефон, пока открыта эта карточка
-  FORM_TOUCHED.clear(); FORM_CLEARED.clear();
-  // ПОВТОРНОЕ открытие уже закрытого визита: считаем тронутым всё, что человек
-  // видит заполненным. Иначе второе сохранение («утром Нет контакта, вечером
-  // Оплачен», «поправил опечатку») отправляет только заново набранное поле, а
-  // снимок визита перезаписывается им целиком — и контакт, кто на адресе,
-  // местонахождение, цель, договорённость и комментарий обнуляются молча.
-  // Провенанс не страдает: у завершённого визита форма префиллится ИСКЛЮЧИТЕЛЬНО
-  // из доказанного снимка (мастер её не префиллит, см. очистку выше), поэтому
-  // отправляем ровно то, что уже было подтверждено нами же.
-  if(d.visited){
-    (d.form||[]).forEach(f=>{ if(f.current) FORM_TOUCHED.add(f.key); });
-    // Симметрично d.form: иначе второе сохранение выкидывало бы обещание из
-    // снимка (readForm шлёт только затронутые ключи).
-    if(d.formTyped) Object.keys(d.formTyped).forEach(k=>{
-      if(d.formTyped[k]) FORM_TOUCHED.add(k); });
-    // Серверный комментарий текущего месяца показываем для продолжения, но не
-    // считаем касанием формы: простое открытие/закрытие карточки не должно
-    // превращать импортированный текст в доказанный результат нового визита.
-    if(d.tips) FORM_TOUCHED.add("tips");
-  }
+  cardFormTouches(d);
   draftDirty=false; clearTimeout(draftTimer);   // новый клиент — сбросить состояние сессии черновика
   renderDetail();
+}
+// «обновление…» в подзаголовке карточки, пока едёт свежая копия (только при показе из кэша).
+function cardLiveHint(on){
+  const sub=$("cardsub"); if(!sub) return;
+  if(on) sub.insertAdjacentHTML("beforeend",` · <span id="cardlive">${esc(L().cardupdate)}</span>`);
+  else{ const e=$("cardlive"); if(e) e.remove(); }
+}
+
+async function openP(rep){
+  const gen=WIPE_GEN, credential=cacheCredential(), uid=STATE.uid;
+  const mode=STATE.mode;
+  const same=()=>gen===WIPE_GEN&&credential===cacheCredential()&&uid===STATE.uid&&mode===STATE.mode;
+  // Карточка из кэша — сразу (оболочка 118). Прежде открытие всегда ждало сеть, даже
+  // когда карточка уже на телефоне. Условия политики те же, что у работы без сети:
+  // срок хранения, текущий вход и сотрудник (loadCard) — и, как у досылки, вход
+  // подтверждён сервером не позже 30 с (accessFresh). Свежая копия едет в фоне и
+  // подменяет показанную, только пока человек не тронул форму.
+  if(accessFresh()){
+    const cached=await loadCard(rep);
+    if(!same()) return;
+    if(cached){
+      showCard(cached,rep);
+      const shown=STATE.cur, tab=STATE.tab;
+      cardLiveHint(true);
+      try{
+        const fresh=await api("/api/person?rep="+enc(rep)+"&mode="+enc(mode));
+        if(!same()||!fresh) return;
+        STATE.online=true; storeCard(fresh,rep).catch(()=>{});
+        if(STATE.cur===shown){
+          if(!FORM_TOUCHED.size && !draftDirty){
+            // Форму не трогали — подменяем. На другой вкладке карточки — только данные:
+            // экран перерисуется при следующем переходе.
+            STATE.cur=fresh; cardFormTouches(fresh);
+            if(STATE.tab===tab) renderDetail(); else cardLiveHint(false);
+          }else cardLiveHint(false);
+        }
+      }catch(e){ cardLiveHint(false); }
+      void updateOffBar();
+      return;
+    }
+  }
+  let d=null;
+  try{ d=await api("/api/person?rep="+enc(rep)+"&mode="+enc(mode));
+    if(!same()) return;
+    if(d){ STATE.online=true; storeCard(d,rep).catch(()=>{}); } }   // освежить кэш карточки
+  catch(e){ d=await loadCard(rep); if(d) STATE.online=false; }            // нет сети → из кэша
+  if(!same()) return;
+  if(!d){ toast(STATE.online===false?"нет данных оффлайн":"✕"); return; }
+  showCard(d,rep);
 }
 
 function renderDetail(){
@@ -3270,7 +3592,7 @@ function renderDetail(){
   $("app").innerHTML =
     `<button class="back" onclick="${soft?"renderSoftList()":"renderList()"}">${ic("chevL")}${esc(soft?(L().softq):t.my)}</button>
      <div class="h">${esc(d.client)}</div>
-     <div class="muted" style="font-size:13px">${d.birth_date?(t.born+": "+esc(d.birth_date)):""}${d.birth_date?" · ":""}${d.contracts.length} ${t.kd}</div>
+     <div class="muted" id="cardsub" style="font-size:13px">${d.birth_date?(t.born+": "+esc(d.birth_date)):""}${d.birth_date?" · ":""}${d.contracts.length} ${t.kd}</div>
      <div class="tabs">${tab("visit",t.visit)}${tab("call",t.calltab||"Звонки")}${tab("debt",t.debt)}${tab("client",t.client)}${soft?"":tab("form",t.form)}</div>
      <div id="panel"></div>`;
   drawPanel();
@@ -3320,6 +3642,20 @@ function ensureMapLibs(){
     return !!window.maplibregl;
   })();
   return _mapLibs;
+}
+// Карт-библиотеки — заранее, в спокойную минуту (оболочка 118). Первый тап по
+// «Навигатору» грузил и разбирал ~900 КБ JS (maplibre, pmtiles, protomaps) прямо в
+// момент нажатия — на слабом телефоне это доли секунды замороженного потока.
+// Теперь ensureMapLibs вызывается после фонового прогрева карточек (см. warmCards):
+// файлы уже лежат в кэше service worker, остаётся разбор — и он приходится на
+// свободную минуту, а не на нажатие. Код загрузки переделывать не пришлось: промис
+// один на страницу, повторный вызов возвращает его же. На 2G и экономии трафика
+// не греем — как и карточки.
+function prewarmMapLibs(){
+  if(_mapLibs||slowConnection())return;
+  const run=()=>{ void ensureMapLibs(); };
+  if(typeof requestIdleCallback==="function")requestIdleCallback(run,{timeout:WARM_IDLE_MS});
+  else setTimeout(run,WARM_IDLE_MS);
 }
 let MAP=null, PROTO_REG=false;
 const RASTER_STYLE={version:8,sources:{osm:{type:"raster",
@@ -3600,6 +3936,7 @@ async function savePayment(){
   try{
     const result=await submitSavedOperation({...body,kind:"payment",at:body.occurred_at},body);
     if(!result) return;
+    if(result.refused){toast(refusalText("Оплата не принята",result.detail),6000);return;}
     if($("payment_amount")===amountControl) amountControl.value="";
     if($("payment_result")) $("payment_result").value="";
     if(result.queued){toast("Оплата сохранена и ждёт отправки");return;}
@@ -3634,7 +3971,7 @@ function panelCall(d,t){
      ${s.responsible?`<div class="kv"><span class="k">${esc(t.softresp)}</span><span class="v">${esc(s.responsible)}</span></div>`:""}
    </div>
    ${softPayments(d)}
-   ${manualPaymentForm(d)}
+   ${softRole()?manualPaymentForm(d):""}
    ${month?`<div class="box"><div class="muted" style="margin-bottom:6px">${esc(t.callmonth)}</div>
      <div style="white-space:pre-wrap;line-height:1.45">${esc(month)}</div></div>`:""}
    ${hist?`<div class="box"><div class="muted" style="margin-bottom:6px">${esc(t.callhist)}</div>
@@ -3668,7 +4005,7 @@ function panelCallForm(d,t){
    </div>
    ${promiseSection({...d,formTyped:d.softFormTyped||d.formTyped}, tf)}
    ${softPayments(d)}
-   ${manualPaymentForm(d)}
+   ${softRole()?manualPaymentForm(d):""}
    <button class="btn acc big" id="callbtn" style="margin-top:12px" onclick="saveCall()">${ic("check")}<span>${esc(t.savecall)}</span></button>`;
 }
 async function saveCall(){
@@ -3713,6 +4050,7 @@ async function saveCall(){
       cleared_keys:clearedNow,occurred_at,opened_at:STATE.openedAt||occurred_at,
       form_version:FORM_VERSION,at:occurred_at},body);
     if(!result) return;
+    if(result.refused){toast(refusalText("Звонок не принят",result.detail),6000);return;}
     if(result.queued||!result.data.rejected){try{localStorage.removeItem("sqlite-softdraft:"+currentUid()+":"+rep);}catch(e){}}
     if(!result.queued){
       const j=result.data;
@@ -3956,7 +4294,7 @@ function providerChips(d){
   return `<div class="providers">
     <a href="${esc(l.yandex)}" target="_blank" rel="noopener noreferrer" onclick="openExt(event,this.href)">${ic("map")}<span>Я.Карты</span></a>
     <a href="${esc(l.google)}" target="_blank" rel="noopener noreferrer" onclick="openExt(event,this.href)">${ic("map")}<span>Google</span></a>
-    <a href="${esc(l.twogis)}" target="_blank" rel="noopener noreferrer" onclick="openExt(event,this.href)">${ic("map")}<span>2ГИС</span></a>
+    ${d.address?`<a href="${esc(l.twogis)}" target="_blank" rel="noopener noreferrer" onclick="openExt(event,this.href)">${ic("map")}<span>2ГИС</span></a>`:""}
   </div>`;
 }
 function openExt(e,url){ if(TG&&TG.openLink){ e.preventDefault(); TG.openLink(url); } }
@@ -4062,7 +4400,8 @@ async function upPhoto(id, live){
     PHOTO_BUSY--;
     if(gen===WIPE_GEN&&credential===cacheCredential()&&uid===STATE.uid){
       await updateOffBar();
-      if(committed)toast(L().savedoff);
+      // «Сохранено» не затирает «Фото не сохранилось» (оболочка 118): провал был последним.
+      if(committed&&LAST_TOAST!==L().photolost)toast(L().savedoff);
       void flushQueue();
     }
   }
@@ -4147,10 +4486,36 @@ async function sendPhoto(rep,p,live,retakeOf,deferNetwork=false){
 // Чек — НЕ контрольное фото: точка съёмки не нужна (чек показывают, а не
 // снимают на адресе), зато сумма и дата платежа обязательны ДО снимка.
 // Снимок и есть «отправить»: без фото чек не существует.
-function receiptHeaders(ext){
+// Реквизиты чека — заголовком X-Receipt-Fields (оболочка 118): строка запроса оседает в
+// журнале шлюза открытым текстом (сумма, дата, пояснение плательщика) — та же причина,
+// что у гео снимка (X-Photo-Geo). Заголовок — base64 от JSON в UTF-8; сервер читает его
+// первым, запасной query остался для старых серверов. UTF-8 и base64 кодируем сами:
+// btoa не берёт кириллицу, а TextEncoder в старых WebView нет.
+function receiptFieldsHeader(fields){
+  const o={paid_at:String(fields.paid_at||""),payer:fields.payer_other?"other":"client"};
+  if(Number.isFinite(Number(fields.amount))&&Number(fields.amount)>0) o.amount=String(fields.amount);
+  if(fields.note) o.note=String(fields.note);
+  if(fields.visit_op) o.visit=String(fields.visit_op);
+  const s=JSON.stringify(o), B64="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", bytes=[], out=[];
+  for(let i=0;i<s.length;i++){
+    let c=s.charCodeAt(i);
+    if(c>=0xD800&&c<0xDC00&&i+1<s.length){ c=0x10000+((c-0xD800)<<10)+(s.charCodeAt(++i)-0xDC00); }
+    if(c<0x80) bytes.push(c);
+    else if(c<0x800) bytes.push(0xC0|(c>>6),0x80|(c&63));
+    else if(c<0x10000) bytes.push(0xE0|(c>>12),0x80|((c>>6)&63),0x80|(c&63));
+    else bytes.push(0xF0|(c>>18),0x80|((c>>12)&63),0x80|((c>>6)&63),0x80|(c&63));
+  }
+  for(let i=0;i<bytes.length;i+=3){
+    const n=(bytes[i]<<16)|((bytes[i+1]||0)<<8)|(bytes[i+2]||0);
+    out.push(B64[(n>>18)&63],B64[(n>>12)&63],i+1<bytes.length?B64[(n>>6)&63]:"=",i+2<bytes.length?B64[n&63]:"=");
+  }
+  return out.join("");
+}
+function receiptHeaders(ext,fields){
   const h=authHeaders();
   h["Content-Type"]="application/octet-stream";
   h["X-Receipt-Ext"]=ext||".jpg";
+  if(fields) h["X-Receipt-Fields"]=receiptFieldsHeader(fields);
   return h;
 }
 function closeReceipt(){ const b=$("rcsheet"); if(b) b.remove(); }
@@ -4227,12 +4592,9 @@ async function sendReceipt(rep,fields,p){
   if(!(await enqueue(entry))){ toast(L().rcBadPhoto); return; }
   if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid||!queueBelongs(entry)) return;
   try{
-    const q=new URLSearchParams({rep,op:op_id,amount:String(fields.amount),
-      paid_at:fields.paid_at,payer:fields.payer_other?"other":"client"});
-    if(fields.note) q.set("note",fields.note);
-    if(fields.visit_op) q.set("visit",fields.visit_op);
+    const q=new URLSearchParams({rep,op:op_id});   // реквизиты — заголовком, не в адресе
     const r=await fetch("/api/receipt?"+q.toString(),
-      {method:"POST",headers:receiptHeaders(p.ext),body:p.bytes});
+      {method:"POST",headers:receiptHeaders(p.ext,fields),body:p.bytes});
     if(gen!==WIPE_GEN||credential!==cacheCredential()||uid!==STATE.uid) return;
     if(r.ok){
       const acknowledgement=await r.json();
@@ -4329,7 +4691,10 @@ function tgGetLocation(){
 // Явный запрос прав. Вызывается ТОЛЬКО по нажатию и БЕЗ таймаута: сколько
 // человеку нужно на диалог — столько и ждём. Возвращает точку или null.
 async function askGeo(){
-  const viaTg = await tgGetLocation();
+  // В телеграмной ветке у LocationManager нет ни таймаута, ни фолбэка: закрытый диалог
+  // прав не даёт колбэка НИКОГДА, а «Сохранить выезд» ждёт здесь с погашенной кнопкой.
+  // Ждём ограниченно, с запасом на сам диалог прав (оболочка 118).
+  const viaTg = await Promise.race([tgGetLocation(), new Promise(r=>setTimeout(()=>r(null),25000))]);
   if(viaTg) return viaTg;
   return askGeoBrowser();
 }
@@ -4568,7 +4933,7 @@ function draftsLeftHTML(t){
 
 // Голосовой комментарий: диктовка → /api/voice → текст в поле.
 // Выездники часто плохо пишут по-русски; голосом быстрее и полнее.
-let REC=null,VOICE_WAIT=false;
+let REC=null,VOICE_WAIT=false,REC_TIMER=null,REC_REP=null;
 async function toggleVoice(){
   const t=L(), btn=$("micbtn");
   if(VOICE_WAIT) return;
@@ -4579,9 +4944,11 @@ async function toggleVoice(){
   catch(e){ toast(t.voicefail); return; }
   const chunks=[];
   REC=new MediaRecorder(stream);
+  REC_REP=STATE.cur?STATE.cur.rep:null;   // карточка открытая в момент начала записи — см. onstop
   REC.ondataavailable=e=>{ if(e.data&&e.data.size) chunks.push(e.data); };
   REC.onstop=async()=>{
     stream.getTracks().forEach(x=>x.stop());
+    clearTimeout(REC_TIMER);REC_TIMER=null;   // предохранитель прошлой записи не остановит новую
     REC=null;
     if(btn) btn.innerHTML="🎤 <span>"+esc(t.voice)+"</span>";
     const blob=new Blob(chunks,{type:(chunks[0]&&chunks[0].type)||"audio/webm"});
@@ -4596,7 +4963,7 @@ async function toggleVoice(){
     // уносило его на сервер под чужим КД: и мусор в чужой строке реестра, и
     // смешение персональных данных двух людей. Заметить это нельзя — человек уже
     // смотрит следующий адрес.
-    const rep0 = STATE.cur ? STATE.cur.rep : null;
+    const rep0 = REC_REP;   // при ручной остановке STATE.cur — та же карточка, при автостопе — уже следующая
     try{
       const r=await fetch("/api/voice?rep="+enc(rep0||""),
                           {method:"POST",headers:authHeaders(),body:fd,signal:ctl.signal});
@@ -4621,7 +4988,7 @@ async function toggleVoice(){
   };
   REC.start();
   if(btn) btn.innerHTML="⏹ <span>"+esc(t.voicestop)+"</span>";
-  setTimeout(()=>{ if(REC){ try{REC.stop();}catch(e){} } }, 60000);   // предохранитель
+  clearTimeout(REC_TIMER);REC_TIMER=setTimeout(()=>{ if(REC){ try{REC.stop();}catch(e){} } }, 60000);   // предохранитель
 }
 
 // --- Фото должны уехать РАНЬШЕ карточки визита -------------------------------
@@ -4653,7 +5020,7 @@ async function waitPhotosSettled(rep,visitRef){
   while(Date.now()<until){
     if(!PHOTO_BUSY&&!PHOTO_PREPARING.size&&!PHOTO_INFLIGHT.size){
       // Всё, что можно было отдать, отдано или лежит в очереди — толкаем её.
-      await flushQueue();
+      await flushQueueSettled(Math.max(0,until-Date.now()));   // в пределах того же потолка
       // Очередь не сдвинулась из-за отсутствия сети: ждать нет смысла, дальше
       // порядок держит сама очередь (фото записано раньше визита).
       if(!STATE.online) break;
@@ -4716,6 +5083,9 @@ async function saveVisit(){
     return;
   }
   const values=readForm(), input_keys=[...FORM_TOUCHED];
+  // Время открытия и явные очистки — ДО первого await (оболочка 118): geo и фото едут
+  // до 25 с, и живое состояние формы успевало измениться.
+  const openedAt=STATE.openedAt||0, cleared0=[...FORM_CLEARED].filter(k=>FORM_TOUCHED.has(k));
   if(!values.call_status || !FORM_TOUCHED.has("call_status")){
     toast(L().resultreq);
     return;
@@ -4737,9 +5107,9 @@ async function saveVisit(){
     // доставки. Шлём всегда, чтобы оба пути были одинаковы.
     const occurred_at=Date.now();
     const body={rep,values,finish:true,op_id,photos_pending,occurred_at,
-      opened_at:STATE.openedAt||occurred_at,
+      opened_at:openedAt||occurred_at,
       form_version:FORM_VERSION,input_keys};
-    const clearedNow=[...FORM_CLEARED].filter(k=>FORM_TOUCHED.has(k));
+    const clearedNow=cleared0;
     if(clearedNow.length) body.cleared_keys=clearedNow;
     if(geo) body.geo=geo;
     // Следы выезда (сессия карточки, точки, точка открытия, связь, экран) —
@@ -4748,9 +5118,12 @@ async function saveVisit(){
     Object.assign(body, pr);
     const result=await submitSavedOperation({op_id, kind:"save", rep, values, input_keys,
       cleared_keys:clearedNow, photos_pending, occurred_at,
-      opened_at:STATE.openedAt||occurred_at,
+      opened_at:openedAt||occurred_at,
       form_version:FORM_VERSION, geo, pr, visit_body:body, at:occurred_at},body);
     if(!result) return;
+    // Форму не закрываем и локально «сохранённым» не считаем: человек видит причину и может
+    // поправить; отказная запись видима в «Разобрать очередь».
+    if(result.refused){toast(refusalText("Выезд не принят",result.detail),6000);return;}
     clearVisitReference(rep,pr.visit_ref);
     if(!result.queued){
       const j=result.data;
@@ -4963,6 +5336,9 @@ async function refreshData(force=false){
     const d=await api("/api/bootstrap"+(STATE.mode==="soft"?"?mode=soft":""));
     if(gen!==WIPE_GEN) return;                   // телефон очистили, пока шёл запрос
     LAST_REFRESH=Date.now();
+    // Экран «Срок хранения истёк» на экране, а портфель уже приехал: перерисовать
+    // приложением, а не обновлять список, которого нет (оболочка 118).
+    if(STATE.notice==="expired"){STATE.notice=null;EXPIRED_NOTICE=false;return boot();}
     offerSwap(d);        // новую ссылку открыли без связи: вход жив — теперь и спросить
     if($("pendingAccess")){
       if(d.pending){ renderPending(d.employee, d.pending_kind); return; }
@@ -4991,7 +5367,7 @@ async function refreshData(force=false){
     STATE.roles=d.roles||null;   // роль руководителя: список его сотрудников + текущий
     STATE.online=true; cacheBootstrap(d); updateOffBar();
     if(changed){
-      warmCards();                               // и полные карточки новых клиентов
+      scheduleWarm();                             // и полные карточки новых клиентов — в спокойную минуту
       const q=$("q");                            // поиск есть только на экране списка
       if(!STATE.cur && q){ const qs=q.value;
         if(STATE.mode==="soft") renderSoftList(); else renderList();
@@ -5004,11 +5380,11 @@ async function refreshData(force=false){
     // очистка телефона. Но не посреди работы: открытую форму и отправку фото не
     // рвём, это сделает следующая проверка или запуск. Нет сети/5xx — молча.
     const st=+((e&&e.message)||0);
-    if((st===401||st===403) && gen===WIPE_GEN && appToken())await onAuthRejected();
+    if(((st===401&&e.auth)||st===403) && gen===WIPE_GEN && appToken())await onAuthRejected();
   }
 }
 setInterval(refreshData, 10*60*1000);            // раз в 10 минут при открытом приложении
-Promise.resolve().then(()=>{dayResumeCheck();void dayDrainQueue();}); // после инициализации DAY
+Promise.resolve().then(()=>{void dayDrainQueue();}); // досыл трека — после инициализации DAY; продолжение смены — dayResumeOnce() в boot
 setInterval(checkShellVersion, 5*60*1000);        // версия легче полного портфеля
 
 // Появилась связь — досылаем накопленную очередь; пропала — переключаем индикатор.
@@ -5019,8 +5395,13 @@ async function resumeProfile(){
   ACCESS_VERIFIED=0;
   try{
     if(!await enforceRetention())return;
-    const active=await ensureAccess(true);await updateOffBar();
-    if(active){await flushQueue();refreshData();dayDrainQueue();}
+    const active=await ensureAccess(true);
+    // Прячем экран только на время проверки доступа (очистка по сроку и отзыв — до показа).
+    // Досыл очереди идёт уже поверх видимого интерфейса: фото едет до двух минут,
+    // и всё это время приложение стояло пустым (оболочка 118).
+    if(host)host.style.visibility="";
+    await updateOffBar();
+    if(active){void flushQueue();refreshData();dayDrainQueue();}
     checkShellVersion();
   }finally{if(host)host.style.visibility="";}
 }
@@ -5217,6 +5598,7 @@ function navDropPin(p){
 // ВНИМАНИЕ: имя initNavTabMap, а не initNavMap — последнее уже занято
 // полноэкранным режимом ведения (объявление ниже по файлу перекрыло бы это).
 let MEPIN=null, MEWATCH=null;
+const NAV_MARKER_BATCH=150;      // меток клиентов за кадр — см. initNavTabMap
 async function initNavTabMap(focus){
   const el=$("navtabmap"); if(!el) return;
   if(!(await ensureMapLibs())) return;
@@ -5239,16 +5621,25 @@ async function initNavTabMap(focus){
 
   // Мои клиенты — цвет точки по приоритету, номер по порядку объезда. Раньше это
   // была отдельная вкладка «Карта»; смысла держать две карты нет.
-  const route=routeOrder(pts);
-  route.forEach((p,i)=>{
-    const d=document.createElement("div");
-    d.style.cssText=`width:22px;height:22px;border-radius:50%;display:flex;align-items:center;
-      justify-content:center;font:600 11px/1 system-ui;color:#fff;border:2px solid #fff;
-      box-shadow:0 1px 4px rgba(0,0,0,.35);background:${priColor(p.score)}`;
-    d.textContent=String(i+1);
-    d.onclick=(ev)=>{ ev.stopPropagation(); openP(p.rep); };
-    try{ new maplibregl.Marker({element:d}).setLngLat([p.lon,p.lat]).addTo(MAP); }catch(e){}
-  });
+  // Метки ставятся порциями (оболочка 118): на 1500 клиентов одним циклом это была
+  // задача в полсекунды до того, как карта вообще отвечала. Ушли с вкладки, пока
+  // рисовали, — остальное не ставим (removeMap уже снял карту).
+  const route=routeOrder(pts), map=MAP;
+  const addMarkers=(from)=>{
+    if(MAP!==map)return;
+    const end=Math.min(from+NAV_MARKER_BATCH,route.length);
+    for(let i=from;i<end;i++){
+      const p=route[i], d=document.createElement("div");
+      d.style.cssText=`width:22px;height:22px;border-radius:50%;display:flex;align-items:center;
+        justify-content:center;font:600 11px/1 system-ui;color:#fff;border:2px solid #fff;
+        box-shadow:0 1px 4px rgba(0,0,0,.35);background:${priColor(p.score)}`;
+      d.textContent=String(i+1);
+      d.onclick=(ev)=>{ ev.stopPropagation(); openP(p.rep); };
+      try{ new maplibregl.Marker({element:d}).setLngLat([p.lon,p.lat]).addTo(map); }catch(e){}
+    }
+    if(end<route.length)requestAnimationFrame(()=>addMarkers(end));
+  };
+  addMarkers(0);
 
   drawMePin(me);
   startMeWatch();                      // точка «где я» должна ехать вместе с тобой
@@ -5369,6 +5760,7 @@ async function dgEnter(view){
     DG.preset="custom"; DG.from=DG.date; DG.to=DG.date; DG.shift=0; DG.date=null; }
   $("app").innerHTML=`<div id="dgbody" class="muted">…</div>`;
   DG.tab=view==="team"?"team":"digest";
+  saveProfileValue(leadTabKey(),DG.tab);   // запомнить таблицу руководителя для следующего запуска
   setBottomNav(DG.tab);
   dgLoad();
 }
@@ -6298,6 +6690,7 @@ function dgPerson(j,b){
   b.innerHTML=parts.join("");
   dgShotsAuto();
 }
+let DG_RECEIPT_URL=null;
 async function dgReceipt(i){
   const r=(DG.rcs||[])[i]; if(!r||!r.file) return;
   const box=$("dgreceipt"); if(!box) return;
@@ -6306,6 +6699,10 @@ async function dgReceipt(i){
     const rr=await fetch("/api/manager/receipt_photo?file="+enc(r.file),{headers:authHeaders()});
     if(!rr.ok) throw new Error(rr.status);
     const u=URL.createObjectURL(await rr.blob());
+    // Прежний blob-адрес освобождаем (оболочка 118): каждый открытый чек держал свою
+    // копию снимка в памяти до закрытия страницы.
+    if(DG_RECEIPT_URL){ try{URL.revokeObjectURL(DG_RECEIPT_URL);}catch(e){} }
+    DG_RECEIPT_URL=u;
     box.innerHTML=`<img src="${u}" style="max-width:100%;border-radius:10px"
       onerror="this.outerHTML='<div class=muted>файл не отобразился</div>'">
       <div class="muted" style="font-size:11px;margin-top:2px">${esc(r.paid_at||"")}${r.payer_is_client?"":" · платил не должник"}</div>`;
@@ -7147,6 +7544,8 @@ async function startNavWatch(){
   // навигация стартует «слепой». Спрашиваем права заранее и по-человечески.
   if(GEO.state!=="granted"){
     const p=await askGeo();
+    // Вышли из навигации, пока спрашивали права: слежение уже никому не нужно (оболочка 118).
+    if(!$("navmode").classList.contains("on"))return;
     if(!p){ navShowBanner(geoErrText(GEO.lastErr)); return; }
   }
   NAV.trackTimer=setInterval(trackFlush, TRACK_FLUSH_MS);
@@ -7170,6 +7569,21 @@ const DAY_KEY="hb_day_queue_sqlite_20261203", DAY_ON_KEY="hb_day_on_sqlite_20261
 const DAY={on:false, session:"", watchId:null, timer:null, lastPos:null, lastMs:0,
            buf:[], points:0, km:0, started:null, wake:null, error:"", draining:false, owner:""};
 
+// Дата по местному времени телефона. toISOString() даёт UTC: в 21:00 по Ташкенту
+// это уже «завтра», и смена, начатая вечером, при перезагрузке считалась вчерашней.
+function localDay(d){
+  d=d||new Date();
+  return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+}
+// Продолжение смены — один раз за загрузку страницы и только когда сотрудник уже
+// известен (оболочка 118). Проверка шла микрозадачей сразу после скрипта: employee
+// ставится в boot(), «запись чужого сотрудника» получалось всегда истинным, и любая
+// перезагрузка страницы стирала отметку смены. Теперь зовут boot() и снимок портфеля.
+let DAY_RESUMED=false;
+function dayResumeOnce(){
+  if(DAY_RESUMED||!STATE.uid) return;
+  DAY_RESUMED=true; dayResumeCheck();
+}
 function dayQueue(){
   let q=[]; try{ q=JSON.parse(localStorage.getItem(DAY_KEY)||"[]"); }catch(e){ return []; }
   let patched=false;
@@ -7257,7 +7671,7 @@ async function dayStart(keep){
     const p=await askGeo();
     if(!p){ toast(geoErrText(GEO.lastErr)); return; }
   }
-  const today=new Date().toISOString().slice(0,10);
+  const today=localDay();
   if(!dayPersist()) return;
   DAY.on=true;
   DAY.owner=STATE.employee;
@@ -7294,7 +7708,7 @@ function dayResumeCheck(){
   try{ on=JSON.parse(localStorage.getItem(DAY_ON_KEY)||"null"); }catch(e){}
   if(!on || !on.session) return;
   if(on.employee && on.employee!==STATE.employee){dayClearOn();return;}
-  const today=new Date().toISOString().slice(0,10);
+  const today=localDay();
   if(String(on.session).indexOf("day:"+today)===0) void dayStart(on);
   else dayClearOn();
 }

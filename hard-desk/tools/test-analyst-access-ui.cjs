@@ -1,5 +1,5 @@
 const{app,BrowserWindow}=require('electron');const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const base=path.resolve(__dirname,'../../../analyst-ui-pilot');fs.mkdirSync(base,{recursive:true});
+const base=path.resolve(process.env.HARD_QA_ROOT||path.join(__dirname,'../../..'),'analyst-ui-pilot');fs.mkdirSync(base,{recursive:true});
 const profile=fs.mkdtempSync(path.join(base,'profile-'));app.setPath('userData',profile);app.disableHardwareAcceleration();app.on('window-all-closed',()=>{});
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 app.whenReady().then(async()=>{let w;try{

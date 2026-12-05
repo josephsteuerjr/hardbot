@@ -100,12 +100,17 @@ export function startBackend(log: (s: string) => void): Promise<void> {
   return ready;
 }
 
-export async function local(path: string, body: unknown = {}): Promise<{ ok: boolean; data?: unknown; error?: string }> {
-  if (!localPath(path)) return { ok: false, error: "Недопустимый путь локального запроса" };
+/** not_started: операции с этим запросом заведомо не запускалось — так отвечает питон-сторона
+ *  на отказ до старта задачи, и то же ставит главный процесс, когда запрос до неё не дошёл
+ *  (не тот путь, питон-сторона не запустилась). Окно показывает причину сразу. */
+export interface LocalAnswer { ok: boolean; data?: unknown; error?: string; not_started?: boolean }
+
+export async function local(path: string, body: unknown = {}): Promise<LocalAnswer> {
+  if (!localPath(path)) return { ok: false, error: "Недопустимый путь локального запроса", not_started: true };
   try {
     await startBackend(() => {});
   } catch (e) {
-    return { ok: false, error: String((e as Error).message || e) };
+    return { ok: false, error: String((e as Error).message || e), not_started: true };
   }
   let last: unknown = null;
   const attempts = retryLocalRead(path, body) ? 3 : 1;
@@ -116,12 +121,16 @@ export async function local(path: string, body: unknown = {}): Promise<{ ok: boo
         headers: { "Content-Type": "application/json", "X-Local-Secret": secret },
         body: JSON.stringify(body ?? {}),
       }, path === "/admin" || path === '/account/root_bootstrap' ? 300000 : 30000);
-      return (await res.json()) as { ok: boolean; data?: unknown; error?: string };
+      // Тело питон-стороны уходит окну целиком: не только ok/data/error, но и её признаки
+      // (not_started — отказ до старта задачи, revoked — отзыв входа).
+      return (await res.json()) as LocalAnswer;
     } catch (e) {
       last = e;
       if (i + 1 < attempts) await new Promise((r) => setTimeout(r, 120 * (i + 1)));
     }
   }
+  // Ответ мог потеряться уже после того, как операция выполнена: результат неизвестен,
+  // окно восстанавливает его по номеру — признака not_started здесь нет.
   return { ok: false, error: attempts === 1
     ? "Ответ на операцию потерян. Она могла выполниться; проверьте результат перед повтором. " + String((last as Error)?.message || last)
     : "Питон-сторона пульта не отвечает: " + String((last as Error)?.message || last) };

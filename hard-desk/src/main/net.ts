@@ -6,6 +6,7 @@ import { app, session, type Session } from "electron";
 import { readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { createHash, randomBytes, sign } from "node:crypto";
+import { URL } from "node:url"; // не глобаль: тесты собирают модуль в vm-песочнице без неё
 import { preparedEnroll, readDraft, writeDraft, pcIdentity } from "./store";
 import { cacheGeneration, cacheGet, cachePut, cacheRemove, clearCache, readFieldSession, readFieldToken, readLocalFieldToken, readSettings, readToken, saveSharedFieldLogin, wipe, wipeField, writeFieldToken, writeSettings, writeToken, type FieldSession } from "./store";
 import { clearCallQueue, readCallQueue, writeCallQueue, type CallQueue } from "./store";
@@ -138,7 +139,17 @@ export async function call(method: string, path: string, query?: Record<string, 
   // Only self-service account paths are admitted; /admin remains a separate device authority.
   const accountPath = (method === "POST" && path === "/api/account/password") ||
     (method === "GET" && path === "/api/account/sessions");
-  if (!accountPath && !/^\/api\/(manager|control)\//.test(path)) return { ok: false, status: 0, kind: "server", text: "запрещённый путь" };
+  // Разрешающий список сверяем с НОРМАЛИЗОВАННЫМ адресом: в исходной строке
+  // «/api/manager/../../api/bootstrap» выглядит своим, а на сервер уходил уже
+  // «/api/bootstrap» — с токеном компьютера. Точки-переходы в исходной строке
+  // отвергаем сразу (%2e и обратную черту адрес тоже сворачивает), остальное — по
+  // pathname после нормализации; адрес должен остаться на том же сервере.
+  const refused = (): ApiResult => ({ ok: false, status: 0, kind: "server", text: "запрещённый путь" });
+  if (/\/(?:\.|%2e){1,2}(?:[\/\\]|$)/i.test(path)) return refused();
+  let sameOrigin = false, pathname = "";
+  try { const base = new URL(server), target = new URL(server + path); sameOrigin = base.origin === target.origin; pathname = target.pathname; }
+  catch { /* адрес сервера не разбирается — запрос всё равно не ушёл бы */ }
+  if (!sameOrigin || (!accountPath && !/^\/api\/(manager|control)\//.test(pathname))) return refused();
   const url = server + path + qs(query);
   const key = cacheIdentity(server, token) + " " + method + " " + path + qs(query);
   let generation = cacheGeneration();
@@ -165,14 +176,13 @@ export async function call(method: string, path: string, query?: Record<string, 
   }
   if (!current()) return invalidated();
   if (res.status === 401) {
-    const code = await errorCode(res);
-    if (!current()) return invalidated();
     if (accountPath) return { ok: false, status: 401, kind: "forbidden", text: "У этого входа нет подтверждённой учётки или сеанс истёк." };
-    if (code === "device_revoked" || code === "device_unknown") {
-      wipe();
-      onRevoked();
-      return { ok: false, status: 401, kind: "revoked", text: REVOKED };
-    }
+    // Любой 401 на токен компьютера означает, что токен мёртв: отозван, неизвестен
+    // или прежнего формата (device_legacy). Раньше хранилище чистилось только по
+    // device_revoked/device_unknown, а прочие 401 показывали «Доступ отозван» и
+    // оставляли мёртвый токен на диске. Вход закрывается одинаково.
+    wipe();
+    onRevoked();
     return { ok: false, status: 401, kind: "revoked", text: REVOKED };
   }
   if (res.status === 403) {
@@ -198,8 +208,17 @@ export async function call(method: string, path: string, query?: Record<string, 
     if (!current()) return invalidated();
     return { ok: true, status: res.status, data: { type: res.headers.get("content-type") || "", buf } };
   }
-  const data = await res.json().catch(() => null);
+  // Тело читаем текстом и разбираем сами. Ответ «null» (настоящий JSON) остаётся
+  // пустыми данными, как прежде. А вот HTML от шлюза или каптивной страницы тоже
+  // превращался в null: экран получал «успех» без данных, а офлайн-кэш затирался.
+  // Не разобралось как JSON — ошибка, и в кэш не пишем.
+  const raw = await res.text();
   if (!current()) return invalidated();
+  let data: unknown;
+  try { data = JSON.parse(raw); } catch {
+    return { ok: false, status: 502, kind: "server",
+      text: "Сервер ответил не данными, а чужой страницей (шлюз или страница входа в сеть). Данные не обновлены — проверьте подключение и повторите." };
+  }
   if (generation === cacheGeneration()) {
     acceptScope(data, cacheIdentity(server, token));
     generation = cacheGeneration();
@@ -285,7 +304,7 @@ export async function accountManagerLogin(server: string, username: string, pass
         pc_proof: await pcLoginProof(base, username, password),
         device: { kind: "desktop", fp: desktopFingerprint(), label: deviceName() + " · пульт" } }),
     });
-  } catch (err) { return current() ? troubleOf(err) : changedAuthority(); }
+  } catch (err) { return current() ? proofRefusal(err) ?? troubleOf(err) : changedAuthority(); }
   if (!current()) return changedAuthority();
   if (!res.ok) {
     const code = await errorCode(res);
@@ -382,12 +401,27 @@ function desktopFingerprint(): string {
   return pcIdentity().fingerprint;
 }
 
+/** Отказ проверки компьютера — со своим кодом и словами сервера, а не «Нет связи»:
+ *  этот отказ приходит до запроса входа, и прежде его принимали за сбой сети. */
+class ProofRefused extends Error {
+  constructor(readonly result: ApiResult) { super(result.text); }
+}
+const proofRefusal = (err: unknown): ApiResult | undefined => err instanceof ProofRefused ? err.result : undefined;
+
 async function pcLoginProof(base: string, username: string, password: string): Promise<any> {
   const identity = pcIdentity();
   const response = await request(base + "/api/account/pc_challenge", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ public_key: identity.publicKey, fingerprint: identity.fingerprint, label: deviceName() }) });
-  const c = await response.json() as any;
-  if (!response.ok || !c.ok) throw new Error(c.error || "Проверка компьютера недоступна. Обновите программу и сервер.");
+  const c = await response.json().catch(() => null) as any;
+  if (!response.ok || !c?.ok) {
+    // 429 и 5xx — лимит или перегрузка сервера (тот же ответ, что у входа по ссылке);
+    // прочие 4xx — отказ именно этому компьютеру или попытке, текст — словами сервера.
+    const status = response.ok ? 502 : response.status;
+    const text = typeof c?.error === "string" && c.error.trim() ? c.error.trim()
+      : status === 429 ? "Слишком много попыток. Подождите минуту."
+      : "Проверка компьютера недоступна. Обновите программу и сервер.";
+    throw new ProofRefused({ ok: false, status, kind: status === 429 || status >= 500 ? "server" : "forbidden", text });
+  }
   const message = [c.challenge_id, c.nonce, "", username.trim().toLowerCase(), createHash("sha256").update(password).digest("hex")].join("\n");
   return { challenge_id: c.challenge_id, signature: sign(null, Buffer.from(message), identity.privateKey).toString("base64") };
 }
@@ -459,7 +493,7 @@ export async function accountLogin(server: string, username: string, password: s
     });
   } catch (err) {
     if (!current()) return changedAuthority();
-    return troubleOf(err);
+    return proofRefusal(err) ?? troubleOf(err);
   }
   if (!current()) return changedAuthority();
   if (res.status === 403 || res.status === 429 || res.status === 409) {

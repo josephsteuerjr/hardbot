@@ -6,7 +6,7 @@ const electron={app:{getPath:()=>temp,getVersion:()=> '3.2.16'},safeStorage:{isE
   if(offline)throw Error('offline');
   return Response.json({ok:true,product:options.headers['X-Work-Product']});
 }})}};
-function load(name){const code=esbuild.buildSync({entryPoints:[path.join(__dirname,'../src/main',name+'.ts')],bundle:true,platform:'node',format:'cjs',external:['electron'],define:{__HARD_PRODUCT__:'"soft"'},write:false}).outputFiles[0].text;const m={exports:{}};vm.runInNewContext(code,{module:m,exports:m.exports,Buffer,Response,URLSearchParams,AbortController,setTimeout,clearTimeout,process:{env:{HARD_USER_DATA:temp}},require:n=>n==='electron'?electron:require(n)});return m.exports;}
+function load(name){const code=esbuild.buildSync({entryPoints:[path.join(__dirname,'../src/main',name+'.ts')],bundle:true,platform:'node',format:'cjs',external:['electron'],define:{__HARD_PRODUCT__:'"soft"',__HARD_TRANSITION_ORIGIN__:'""'},write:false}).outputFiles[0].text;const m={exports:{}};vm.runInNewContext(code,{module:m,exports:m.exports,Buffer,Response,URLSearchParams,AbortController,setTimeout,clearTimeout,process:{env:{HARD_USER_DATA:temp}},require:n=>n==='electron'?electron:require(n)});return m.exports;}
 (async()=>{try{
  const store=load('store'),net=load('net');store.writeSettings({fieldServer:'https://synthetic.invalid',fieldDevice:{telegram_id:810102}});store.writeFieldToken('same-existing-session');
  const keyBefore=fs.readFileSync(path.join(temp,'field.key'));

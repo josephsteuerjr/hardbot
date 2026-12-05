@@ -11,7 +11,7 @@ const XLS = [{ name: "Excel", extensions: ["xlsx", "xlsm", "xlsb", "xls"] }];
 const st = {
   tab: "import" as "import" | "enrich" | "columns" | "export" | "recalled",
   imp: null as any, sel: new Set<string>(), comments: false, preview: null as any, applied: null as any,
-  impQuery: "", impFilter: "all", impSort: "name", excludedIds: "",
+  impQuery: "", impFilter: "all", impSort: "name", excludedIds: "", impError: "",
   enr: null as any, matched: [] as any[], enrSel: new Set<string>(), since: "", until: "", check: null as any, decisions: {} as Record<string, string>, applyRes: null as any,
   cols: null as any, colDecisions: [] as any[], scan: null as any,
   expEmps: [] as any[], expSel: new Set<string>(), expSince: "", expUntil: "",
@@ -75,7 +75,7 @@ async function importTab(el: HTMLElement) {
   warn.push("Офисные правки результатов Софта будут применены к завершённым звонкам. Предпросмотр покажет точные замены.");
   if (warn.length) warn.push("Точные числа пульт покажет в предпросмотре до записи.");
   el.innerHTML = `${note("Общий реестр: опубликованный master или утверждённое тестовое подмножество. Личные ФИО.xlsb сюда не загружаются. Сначала предпросмотр — запись отдельной кнопкой.")}
-    <div class="toolbar" style="margin-top:12px"><button class="btn primary" data-pick>Выбрать реестр…</button><span class="muted" id="imp-cap">${esc(book?.caption || "")}</span></div>
+    <div class="toolbar" style="margin-top:12px"><button class="btn primary" data-pick>Выбрать реестр…</button><span class="muted" id="imp-cap">${esc(book?.caption || st.impError || "")}</span></div>
     ${book ? `<div class="toolbar"><span class="muted" style="font-size:13.5px">Тип сотрудников:</span>
         <select class="input" data-profile style="width:auto">${[["hard","Хард"],["soft","Софт"],["both","Оба типа"]].map(([k,v])=>`<option value="${k}" ${book.profile===k?'selected':''}>${v}</option>`).join("")}</select>
         <span class="muted" style="font-size:13.5px">Кого грузить:</span>
@@ -118,9 +118,13 @@ async function importTab(el: HTMLElement) {
     try {
       st.imp = await job("/reg/pick", { path }, (s) => { cap.textContent = s; });
     } catch (e) {
-      st.imp = null; cap.textContent = `Файл не разобран: ${(e as Error).message}`; return;
+      // Книга не разобралась — прежняя книга и её предпросмотр больше не действуют.
+      // Сброс и перерисовка: иначе на экране оставался готовый к применению предпросмотр
+      // уже другой книги. Причина отказа (например, «Дождитесь завершения операции»)
+      // остаётся в подписи.
+      st.imp = null; st.sel = new Set(); st.impError = `Файл не разобран: ${(e as Error).message}`; invalidate(); redraw(); return;
     }
-    st.sel = new Set(st.imp.selected); st.comments = false; invalidate(); redraw();
+    st.impError = ""; st.sel = new Set(st.imp.selected); st.comments = false; invalidate(); redraw();
   }));
   el.querySelector<HTMLSelectElement>("[data-profile]")?.addEventListener("change", guard(async () => {
     st.imp=await local("/reg/select", {profile:(el.querySelector("[data-profile]") as HTMLSelectElement).value});

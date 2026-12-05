@@ -37,6 +37,10 @@ def parameters(frm, to, asof, *, due='', country=''):
     today = db.workday.today()
     if lo > hi:
         raise ValueError('Начало периода позже его конца.')
+    if (hi - lo).days > 365:
+        # Отчёт с 2000 года строился целиком по всем звонкам: то же окно, что у
+        # остальных отчётов руководителя (до 366 дней).
+        raise ValueError('Период обещаний: до 366 дней.')
     if cutoff < hi:
         raise ValueError('Дата проверки оплат раньше конца периода обещаний.')
     if cutoff > today:

@@ -96,8 +96,18 @@ async function load(root: HTMLElement, quiet = false) {
     </div>`;
   const body = `${staleNote(r.stale)}<div class="split">${peopleHtml(d.employees)}<div class="feed" id="feed">${feedHtml(d.events, today)}</div></div>`;
   const draw = () => {
+    // Тихая перерисовка (раз в 45 с) приходит посреди набора и заменяет поле поиска
+    // новым элементом: значение у него из state, а фокус и каретку возвращаем на место.
+    const typed = root.querySelector<HTMLInputElement>("#act-q");
+    const held = typed && document.activeElement === typed ? typed : null;
+    const from = held?.selectionStart, to = held?.selectionEnd, dir = held?.selectionDirection;
     root.innerHTML = toolbar + body;
     wire(root);
+    if (held) {
+      const again = root.querySelector<HTMLInputElement>("#act-q");
+      again?.focus({ preventScroll: true });
+      again?.setSelectionRange(from!, to!, dir ?? undefined);
+    }
   };
   if (quiet) preserve(draw); else draw();
   seen = new Set((d.events as any[]).map((e) => e.id));

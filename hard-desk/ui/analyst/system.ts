@@ -8,6 +8,11 @@ import { adm, fn, guard, local, note, val } from "./lib";
 import { mountModeSwitch } from "../kit/modeswitch";
 import { mountOwnerAccess } from "./owner-access";
 
+/** Пульс связи запускает app.ts — и после привязки тоже: пульт, привязанный при работе
+ *  окна, раньше оставался без индикатора связи до перезапуска. */
+let boundListener: (() => void) | null = null;
+export function onPultBound(fn: () => void): void { boundListener = fn; }
+
 export const conn: Section = {
   id: "conn",
   title: "Подключение",
@@ -16,6 +21,7 @@ export const conn: Section = {
   kicker: "контур, адрес и привязка этого компьютера",
   async render(root) {
     const s = await local("/state");
+    if (s.bound) boundListener?.(); // раздел перерисовывается и после успешной привязки
     const jobs = await local("/jobs");
     const installed = (await hard.state()).fixedProduct;
     root.innerHTML = `

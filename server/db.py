@@ -1568,6 +1568,13 @@ def init_db() -> None:
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_control_checks_day "
                      "ON control_checks(selected_on)")
+        # История вердиктов обзвона: control_checks хранит только последний,
+        # поправить его — значит потерять, что было до поправки и кто правил.
+        conn.execute("""CREATE TABLE IF NOT EXISTS control_check_log (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              visit_id INTEGER NOT NULL,
+              outcome TEXT, note TEXT, checker_uid INTEGER, checked_at TEXT NOT NULL
+            )""")
         # ЧЕК ОБ ОПЛАТЕ (контур СБ, 01.10.2026): фото/скрин перевода + сумма,
         # приложенный к карточке должника. Это НЕ контрольное фото визита: у него
         # другая роль (доказательство платежа и его плательщика), другой каталог
@@ -3038,19 +3045,29 @@ def control_select(day: str, picks: list[tuple[int, str, str]]) -> None:
 
 
 def control_record(visit_id: int, outcome: str, note: str, checker_uid: int) -> dict | None:
+    """Записать вердикт обзвона. Каждый вердикт (и поправка) остаётся в
+    control_check_log; ответ несёт previous — прежний вердикт этой проверки."""
     now_iso = datetime.now().isoformat(timespec="seconds")
+    note = (note or "").strip()[:2000] or None
     with connect() as conn:
-        cur = conn.execute(
+        conn.execute("BEGIN IMMEDIATE")
+        previous = conn.execute(
+            "SELECT outcome, note, checker_uid, checked_at FROM control_checks WHERE visit_id = ?",
+            (int(visit_id),)).fetchone()
+        if previous is None:
+            conn.rollback()
+            return None
+        conn.execute(
+            "INSERT INTO control_check_log (visit_id, outcome, note, checker_uid, checked_at) "
+            "VALUES (?,?,?,?,?)", (int(visit_id), outcome, note, checker_uid, now_iso))
+        conn.execute(
             "UPDATE control_checks SET outcome = ?, note = ?, checker_uid = ?, "
             "checked_at = ? WHERE visit_id = ?",
-            (outcome, (note or "").strip()[:2000] or None, checker_uid, now_iso,
-             int(visit_id)))
+            (outcome, note, checker_uid, now_iso, int(visit_id)))
         conn.commit()
-        if cur.rowcount == 0:
-            return None
         row = conn.execute("SELECT * FROM control_checks WHERE visit_id = ?",
                            (int(visit_id),)).fetchone()
-    return dict(row)
+    return {**dict(row), "previous": dict(previous) if previous["checked_at"] else None}
 
 
 def track_points_between(employee: str, lo_iso: str, hi_iso: str) -> list[dict]:
@@ -3359,16 +3376,22 @@ def _manager_dict(r: sqlite3.Row) -> dict:
     return out
 
 
-def set_manager_pushes(telegram_id: int, pushes: dict) -> None:
-    """Личные рубильники руководителя: {push_visits|push_digest|push_promises: bool}.
-    Ключи, которых нет в словаре, не трогаются."""
+def _manager_pushes_update(conn, telegram_id: int, pushes: dict) -> None:
     fields = {k: 1 if pushes[k] else 0 for k in MANAGER_PUSH_KEYS if k in pushes}
     if not fields:
         return
     sets = ", ".join(f"{k}=?" for k in fields)
+    conn.execute(f"UPDATE managers SET {sets} WHERE telegram_id=?",
+                 (*fields.values(), telegram_id))
+
+
+def set_manager_pushes(telegram_id: int, pushes: dict) -> None:
+    """Личные рубильники руководителя: {push_visits|push_digest|push_promises: bool}.
+    Ключи, которых нет в словаре, не трогаются."""
+    if not any(k in pushes for k in MANAGER_PUSH_KEYS):
+        return
     with connect() as conn:
-        conn.execute(f"UPDATE managers SET {sets} WHERE telegram_id=?",
-                     (*fields.values(), telegram_id))
+        _manager_pushes_update(conn, telegram_id, pushes)
         conn.commit()
     reset_role_caches()
 
@@ -3377,7 +3400,7 @@ def set_manager(telegram_id: int, name: str, cities: list[str],
                 employees: list[str], direction: str | None = None,
                 pushes: dict | None = None,
                 office_cities: list[str] | None = None,
-                role: str | None = None) -> None:
+                role: str | None = None, *, _conn=None) -> None:
     """Создать/обновить руководителя (upsert по telegram_id). cities — ярлык-подпись
     (свободный ввод), employees — ФИО из реестра (кого он видит в дайджесте).
     office_cities — офисы, чей штат он ведёт: состав живой (db.employee_city),
@@ -3386,12 +3409,15 @@ def set_manager(telegram_id: int, name: str, cities: list[str],
     direction (tj/uz/all) — руководитель НАПРАВЛЕНИЯ: сотрудники считаются живьём.
     pushes — личные рубильники; None означает «не трогать» (у новой записи
     остаются значения по умолчанию — всё включено).
+    _conn — чужая транзакция: тогда commit не делаем (правка строки и синхронизация
+    аккаунта руководителя выполняются одной транзакцией).
     """
-    with connect() as conn:
+    with (nullcontext(_conn) if _conn is not None else connect()) as conn:
         # office_cities=None означает «не трогать»: старый пульт этого поля не
         # шлёт, и сохранение руководителя не должно молча снимать ему охват.
         keep_offices = office_cities is None
-        conn.execute("BEGIN IMMEDIATE")
+        if not conn.in_transaction:      # чужая транзакция уже открыта — не вкладываем свою
+            conn.execute("BEGIN IMMEDIATE")
         if is_local_uid(telegram_id) and not conn.execute(
                 "SELECT 1 FROM managers WHERE telegram_id=?", (telegram_id,)).fetchone():
             occupied = any(conn.execute(
@@ -3423,9 +3449,10 @@ def set_manager(telegram_id: int, name: str, cities: list[str],
         if role is not None:
             conn.execute("UPDATE managers SET role = ? WHERE telegram_id = ?",
                          (manager_role(role), telegram_id))
-        conn.commit()
-    if pushes:
-        set_manager_pushes(telegram_id, pushes)
+        if pushes:
+            _manager_pushes_update(conn, telegram_id, pushes)
+        if _conn is None:
+            conn.commit()
     reset_role_caches()
 
 
@@ -3444,14 +3471,21 @@ def list_managers() -> list[dict]:
     return [_manager_dict(r) for r in rows]
 
 
-def delete_manager(telegram_id: int) -> None:
-    with connect() as conn:
+def delete_manager(telegram_id: int, *, _conn=None) -> None:
+    with (nullcontext(_conn) if _conn is not None else connect()) as conn:
         _reserve_local_uid(conn, telegram_id)
         conn.execute("DELETE FROM managers WHERE telegram_id = ?", (telegram_id,))
         # Пульты на компьютерах уходят вместе с ролью: без неё они всё равно
         # получили бы 403, а висящий токен — лишний вход в базе.
         conn.execute("DELETE FROM manager_devices WHERE telegram_id = ?", (telegram_id,))
-        conn.commit()
+        # Строка справочника не должна указывать на исчезнувшего руководителя:
+        # предпросмотр справочника отклонял любую правку с такой ссылкой, и пульт
+        # показывал «Сервер ответил 400» (ревью 05.12). Сотрудник остаётся в
+        # справочнике, подтверждающего ему выберут заново.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_roster'").fetchone():
+            conn.execute("UPDATE staff_roster SET manager_uid=NULL WHERE manager_uid=?", (telegram_id,))
+        if _conn is None:
+            conn.commit()
     reset_role_caches()
 
 
@@ -6342,9 +6376,16 @@ def agent_tids(employee: str) -> list[int]:
         return []
     import staff_roster
     names = staff_roster.product_author_names(employee)
+    qs = ",".join("?" for _ in names)
     with connect() as conn:
+        # Строгий поток заводит аккаунт «логин-пароль» БЕЗ строки agent_bind
+        # (uid синтетический). Без второй ветки собственные выезды такого
+        # сотрудника помечались «внесено руководителем» (ревью 05.12).
         return [r["telegram_id"] for r in conn.execute(
-            f"SELECT telegram_id FROM agent_bind WHERE employee IN ({','.join('?' for _ in names)})", names)]
+            f"SELECT telegram_id FROM agent_bind WHERE employee IN ({qs}) "
+            f"UNION SELECT telegram_id FROM accounts "
+            f"WHERE role='agent' AND telegram_id IS NOT NULL AND employee IN ({qs})",
+            (*names, *names))]
 
 
 def last_visit_row(contract_ids: list[str]):
@@ -6629,6 +6670,36 @@ def set_visit_plan(employee: str, norm) -> None:
                 _json.dumps(plan_map, ensure_ascii=False))
 
 
+def set_visit_plans(updates: dict) -> list[str]:
+    """Несколько личных норм ОДНОЙ записью: карта одна, и писать её по строке
+    на сотрудника значило терять правку второй сессии между чтением и записью
+    (ревью 05.12). Возвращает имена, к которым норма применена."""
+    import json as _json
+    changed = []
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        plan_map = visit_plan_map()
+        for employee, norm in (updates or {}).items():
+            name = (employee or "").strip()
+            if not name:
+                continue
+            try:
+                value = int(norm)
+            except (TypeError, ValueError):
+                value = 0
+            if 0 < value <= 100:
+                plan_map[name] = value
+            else:
+                plan_map.pop(name, None)
+            changed.append(name)
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("visit_plan_by_employee", _json.dumps(plan_map, ensure_ascii=False)))
+        conn.commit()
+    return changed
+
+
 def visit_plan_for(employee: str, plan_map: dict[str, int] | None = None) -> int:
     """Норма конкретного сотрудника: личная, иначе общая."""
     plan_map = visit_plan_map() if plan_map is None else plan_map
@@ -6762,6 +6833,12 @@ def delete_note(telegram_id: int, note_id: int) -> bool:
     из оффлайн-очереди по тому же op_id создаст запись заново, и удалённая
     заметка воскреснет — при живой сети этого не видно, а после дня без связи
     видно сразу.
+
+    True — заметки у этого человека больше нет. Повтор удаления (досылка из
+    очереди после потерянного ответа) и удаление той, что так и не была
+    сохранена, раньше получали False: очередь телефона считала ответ неверным
+    и останавливалась на этой записи при каждой досылке (ревью 05.12). Чужая
+    живая заметка — по-прежнему False (и не тронута).
     """
     with connect() as conn:
         cur = conn.execute(
@@ -6769,7 +6846,11 @@ def delete_note(telegram_id: int, note_id: int) -> bool:
             "WHERE id = ? AND telegram_id = ? AND deleted_at IS NULL",
             (datetime.now().isoformat(timespec="seconds"), note_id, telegram_id))
         conn.commit()
-        return cur.rowcount > 0
+        if cur.rowcount > 0:
+            return True
+        live = conn.execute("SELECT 1 FROM notes WHERE id = ? AND deleted_at IS NULL",
+                            (note_id,)).fetchone()
+        return live is None
 
 
 # --- Метки (разведочные геокоординаты) -------------------------------------

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 const esbuild = require('esbuild');
-const base = path.resolve(__dirname, '../../_local/adversarial-review-2026-10-12/runs');
+const base = path.resolve(process.env.HARD_QA_ROOT || path.join(__dirname, '../../_local/adversarial-review-2026-10-12'), 'runs');
 fs.mkdirSync(base, { recursive: true });
 const temp = fs.mkdtempSync(path.join(base, 'node-boundaries-'));
 let responder = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -16,7 +16,10 @@ const electron = {
 };
 function load(name) {
   const sources = process.env.HARD_BOUNDARY_SOURCE || path.join(__dirname, '../src/main');
-  const code = esbuild.buildSync({ entryPoints: [path.join(sources, name + '.ts')], bundle: true, platform: 'node', format: 'cjs', external: ['electron'], write: false }).outputFiles[0].text;
+  // The same compile-time constants build.mjs gives the main process: without them the bundle stops at
+  // the first line of product.ts.
+  const code = esbuild.buildSync({ entryPoints: [path.join(sources, name + '.ts')], bundle: true, platform: 'node', format: 'cjs', external: ['electron'], write: false,
+    define: { __HARD_PRODUCT__: '"manager"', __HARD_TRANSITION_ORIGIN__: '""' } }).outputFiles[0].text;
   const m = { exports: {} };
   vm.runInNewContext(code, { module: m, exports: m.exports, Buffer, Response, URLSearchParams, AbortController, setTimeout, clearTimeout, require: name => name === 'electron' ? electron : require(name) });
   return m.exports;

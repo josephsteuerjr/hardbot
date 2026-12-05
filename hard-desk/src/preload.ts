@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld("hard", {
   saveText: (name: string, content: string) => ipcRenderer.invoke("hard:saveText", name, content),
   theme: (t: string) => ipcRenderer.invoke("hard:theme", t),
   shot: (file: string) => ipcRenderer.invoke("hard:shot", file),
+  // Ответ питон-стороны уходит странице как есть, с её признаками: not_started (отказ до
+  // старта задачи — причина показывается сразу, а не «нет такой задачи»), revoked.
   local: (path: string, body?: unknown) => ipcRenderer.invoke("hard:local", path, body),
   pick: (kind: string, opts?: unknown) => ipcRenderer.invoke("hard:pick", kind, opts),
   xlsx: (name: string, headers: string[], rows: unknown[][]) => ipcRenderer.invoke("hard:xlsx", name, headers, rows),

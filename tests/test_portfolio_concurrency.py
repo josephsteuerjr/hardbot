@@ -1,11 +1,27 @@
 import asyncio
+from ipaddress import ip_address, ip_network
 import threading
 from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+import db
+import rollback_access
 import web
+
+
+@pytest.fixture(autouse=True)
+def own_database(tmp_path, monkeypatch):
+    """Сервер собирается только в строгом режиме и на инициализированной базе:
+    тест объявляет и то и другое сам, а не надеется на порядок прогона."""
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "portfolio.db")
+    monkeypatch.setattr(db, "admin_bootstrap_marker", lambda: tmp_path / "bootstrap")
+    monkeypatch.setattr(rollback_access, "TRUSTED_PROXIES", {ip_address("127.0.0.1")})
+    monkeypatch.setattr(rollback_access, "INTERNAL_NETWORKS", (ip_network("127.0.0.0/8"),))
+    monkeypatch.setattr(rollback_access, "REPLACEMENT_UNTIL", None)
+    monkeypatch.setenv("ACCOUNT_CUTOVER_AT_UTC", "2000-01-01T00:00:00Z")
+    db.init_db()
 
 
 def prepare(monkeypatch, build):
@@ -33,7 +49,8 @@ def test_slow_prefetch_keeps_public_version_available(monkeypatch):
 
     async def scenario():
         async with TestClient(TestServer(web.build_app())) as client:
-            slow = asyncio.create_task(client.get("/api/cards"))
+            # В строгом режиме /api/ требует версию протокола клиента (иначе 426).
+            slow = asyncio.create_task(client.get("/api/cards", headers={"X-Client-Version": "3.4.18"}))
             try:
                 assert await asyncio.to_thread(started.wait, 2)
                 version = await asyncio.wait_for(client.get("/version.json"), 1)

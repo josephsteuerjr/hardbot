@@ -1,7 +1,7 @@
 // Каркас окна: шапка с кнопками окна, полка разделов, заголовок, центр с физикой
 // прокрутки Hélène и панель справа (карточка должника, разбор сотрудника).
 import { Scroller } from "./scroller";
-import { $, esc, icon, toast } from "./dom";
+import { $, closeLightbox, esc, icon, toast } from "./dom";
 import { hard, onLink } from "./api";
 
 export interface Section {
@@ -59,6 +59,10 @@ function toggleRail() {
 export function bare(on: boolean): void {
   $("app").classList.toggle("bare", on);
   $("head").hidden = on;
+  // «Голый» каркас — экран входа, ожидания или отзыва. Панель и снимок прежнего входа
+  // не должны оставаться поверх него: они закрываются только щелчком или Escape, а при
+  // отзыве доступа человек их уже не закроет. Открытой формы не ждём — вход закрыт.
+  if (on) { closePanel(true); closeLightbox(); }
 }
 
 export function setSections(list: Section[]): void {
@@ -139,9 +143,12 @@ export function openPanel(titleHtml: string, bodyHtml = '<div class="skeleton"><
   return inner.firstElementChild as HTMLElement;
 }
 
-export function closePanel(): void {
-  if(document.querySelector('#panel-inner [data-saving="1"]')){toast("Дождитесь сохранения записи");return}
+/** force — закрыть и при сохраняющейся записи, и содержимое убрать: экран входа
+ *  не хранит в себе данных закрытого входа. */
+export function closePanel(force = false): void {
+  if(!force && document.querySelector('#panel-inner [data-saving="1"]')){toast("Дождитесь сохранения записи");return}
   $("app").classList.remove("with-panel");
+  if (force) { $("panel-inner").replaceChildren(); $("panel-title").innerHTML = ""; }
   document.querySelectorAll('[aria-selected="true"]').forEach((el) => el.removeAttribute("aria-selected"));
   const target = panelReturn?.isConnected ? panelReturn : document.querySelector<HTMLElement>("#view-inner .current-row") || document.querySelector<HTMLElement>("#view-inner [data-tsearch]");
   target?.focus({ preventScroll: true });

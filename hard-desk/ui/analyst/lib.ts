@@ -10,13 +10,25 @@ export function onAdminLink(fn: (s: Link) => void): void { listeners.add(fn); }
 
 export class Fail extends Error {}
 
+/** Отказ локального запроса. notStarted — питон-сторона подтвердила, что задача
+ *  НЕ заводилась (отказ до старта): показываем причину сразу, а не разыскиваем
+ *  задачу по номеру. */
+export class Refused extends Fail {
+  constructor(message: string, readonly notStarted: boolean) { super(message); }
+}
+
 export async function adm<T = any>(method: string, path: string, body?: unknown, timeout = 30): Promise<T> {
   for (const fn of listeners) fn({ level: "busy", text: "Обновляю…" });
   const r = await hard.local("/admin", { method, path, body, timeout });
-  if (!r.ok) {
-    const off = /Нет связи|сертификат/i.test(r.error || "");
+  // Отказ сервера приходит двумя видами: {ok:false, error} и — для 409 с телом
+  // {"error": "…"} — самим телом как результат (питон-сторона его возвращает, а не
+  // бросает). Раньше второй проходил как успех: «Сохранено» поверх отказа сервера.
+  const answer = r.ok ? r.data as { ok?: unknown; error?: unknown } | null | undefined : null;
+  const refusal = answer && typeof answer.error === "string" && answer.ok !== true ? answer.error : "";
+  if (!r.ok || refusal) {
+    const off = !refusal && /Нет связи|сертификат/i.test(r.error || "");
     for (const fn of listeners) fn({ level: off ? "off" : "warn", text: off ? "Нет связи с сервером" : "Сервер ответил ошибкой" });
-    throw new Fail(r.error || "не вышло");
+    throw new Fail(refusal || r.error || "не вышло");
   }
   for (const fn of listeners) fn({ level: "live", text: "На связи · " + new Date().toTimeString().slice(0, 5) });
   return r.data as T;
@@ -30,7 +42,7 @@ export async function fn<T = any>(name: string, ...args: unknown[]): Promise<T> 
 
 export async function local<T = any>(path: string, body: unknown = {}): Promise<T> {
   const r = await hard.local(path, body);
-  if (!r.ok) throw new Fail(r.error || path);
+  if (!r.ok) throw new Refused(r.error || path, r.not_started === true);
   return r.data as T;
 }
 
@@ -40,7 +52,11 @@ export async function runJob(path: string, body: unknown, log?: (s: string) => v
   localStorage.setItem("hard:last-job", id);
   try {
     await local(path, { ...(body as object), request_id: id });
-  } catch {
+  } catch (error) {
+    // Отказ ДО старта задачи: питон-сторона назвала причину и подтвердила, что задачи
+    // нет (not_started). Она идёт человеку сразу — раньше причина тонула в опросе /job,
+    // и вместо «Дождитесь завершения операции» видели «нет такой задачи».
+    if (error instanceof Refused && error.notStarted) throw error;
     // A lost response can follow a committed start. Only read this UUID from now on.
     log?.(`Проверяю состояние операции №${id} после потери ответа…`);
   }

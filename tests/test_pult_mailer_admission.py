@@ -120,6 +120,8 @@ def test_uncertain_admitted_send_keeps_durable_id_without_retry(monkeypatch):
     attempted = []
 
     def ambiguous_send(*args, **kwargs):
+        # Outlook was called (the marker is said right before it) — the outcome is unknown.
+        kwargs["say"](backend.OUTLOOK_MARKER)
         attempted.append(kwargs["operation_id"])
         raise RuntimeError("synthetic Outlook outcome unknown")
 

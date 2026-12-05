@@ -52,7 +52,8 @@ interface Bridge {
   saveText(name: string, content: string): Promise<{ok: boolean; text?: string}>;
   theme(t: string): Promise<boolean>;
   shot(file: string): Promise<boolean>;
-  local(path: string, body?: unknown): Promise<{ ok: boolean; data?: any; error?: string }>;
+  /** not_started: питон-сторона отказала ДО старта задачи — операции с этим номером нет. */
+  local(path: string, body?: unknown): Promise<{ ok: boolean; data?: any; error?: string; not_started?: boolean }>;
   pick(kind: "file" | "folder" | "save", opts?: { title?: string; filters?: { name: string; extensions: string[] }[]; defaultPath?: string }): Promise<string>;
   xlsx(name: string, headers: string[], rows: (string | number | null)[][]): Promise<{ ok: boolean; file?: string; text?: string }>;
   /** Запуск вместе с Windows (свёрнутым к часам). Без аргумента — узнать. */

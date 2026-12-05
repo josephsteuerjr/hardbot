@@ -183,7 +183,8 @@ function watchInstallerExit(): void {
     checking = true;
     void (async () => {
       try {
-        if (win && !win.isDestroyed() && await win.webContents.executeJavaScript('!!document.querySelector(\'[data-hard-dirty="1"]\')')) return;
+        const dirty = await pageAnswer('!!document.querySelector(\'[data-hard-dirty="1"]\')');
+        if (dirty !== false) return; // открыта форма — или страница не ответила за 3 с; установщик предложит «Повторить»
         quitting = true;
         app.quit();
       } catch { /* Keep running and let the installer retry. */ }
@@ -192,6 +193,22 @@ function watchInstallerExit(): void {
   }, 350);
   timer.unref();
   app.once("will-quit", () => clearInterval(timer));
+}
+
+/** Ответ страницы на запрос к DOM: true/false — что нашла страница, null — не ответила
+ *  за предел ожидания (подвисла: модальное окно страницы, долгий скрипт). Без предела
+ *  такой запрос не разрешается никогда: проверка оставалась занятой, и следующая
+ *  просьба установщика терялась, а поздний ответ выходил из программы по уже
+ *  отменённой просьбе. Поздний ответ после предела игнорируется. */
+function pageAnswer(code: string, limitMs = 3000): Promise<boolean | null> {
+  const page = win && !win.isDestroyed() ? win.webContents : null;
+  if (!page) return Promise.resolve(false); // окна нет — и формы в нём нет
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean | null) => { if (settled) return; settled = true; clearTimeout(limit); resolve(value); };
+    const limit = setTimeout(() => finish(null), limitMs);
+    page.executeJavaScript(code).then((value) => finish(!!value), () => finish(null));
+  });
 }
 
 // ------------------------------------------------------------------ статика

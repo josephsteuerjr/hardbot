@@ -11,5 +11,8 @@ https://{$APP_LAN_IP} {
     }
     reverse_proxy app:8080 {
         header_up X-Forwarded-For {remote_host}
+        # Адрес клиента для правил входа (server/rollback_access.py): без этого
+        # заголовка сервер отвечает 503 login_ingress на вход по логину.
+        header_up X-Rimborso-Login-Client {remote_host}
     }
 }

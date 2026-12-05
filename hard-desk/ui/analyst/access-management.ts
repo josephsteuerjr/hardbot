@@ -78,8 +78,10 @@ export async function mountAccessPreparation(root:HTMLElement,reload:()=>Promise
       const checked=await adm('POST','/admin/staff_roster.json',{items});
       section.querySelector('[data-import-result]')!.textContent=`Проверено: ${checked.rows} сотрудников. Текущий справочник: ${checked.current_rows}.`;
       if(!await ask('Сохранить справочник',`Будут добавлены или обновлены ${checked.rows} записей. Проверьте ФИО, офисы и соответствие имён портфелей в подготовленном списке. Договоры и факты сохранятся.`, 'Сохранить'))return;
-      await adm('POST','/admin/staff_roster.json',{items,apply:true,expected_sha256:checked.sha256});await reload();
-    }catch(e){section.querySelector('[data-import-result]')!.textContent=(e as Error).message;}
+      // base_sha256 — состояние справочника в момент предпросмотра: если он изменился с тех пор,
+      // сервер откажет и его текст уйдёт в тост (список под «Загрузить» свёрнут — иначе его не видно).
+      await adm('POST','/admin/staff_roster.json',{items,apply:true,expected_sha256:checked.sha256,base_sha256:checked.base_sha256});await reload();
+    }catch(e){const message=String((e as Error).message||e);section.querySelector('[data-import-result]')!.textContent=message;toast(message);}
     finally{if(button.isConnected)button.disabled=false;}
   });
   section.querySelector('[data-create]')?.addEventListener('click',async()=>{
@@ -106,7 +108,8 @@ export async function mountAccessPreparation(root:HTMLElement,reload:()=>Promise
       const p=await adm('POST','/admin/staff_roster.json',{items:next});
       section.querySelector('[data-preview]')!.textContent=`Проверено: ${p.rows} сотрудников. Будет добавлена или обновлена запись ${employee}.`;
       if(!await ask('Обновить справочник',`Сохранить ${employee}, офис ${office}? Договоры и факты не изменяются.`, 'Сохранить'))return;
-      await adm('POST','/admin/staff_roster.json',{items:next,apply:true,expected_sha256:p.sha256});toast('Справочник обновлён.');await reload();
+      // base_sha256 — состояние справочника в момент предпросмотра (см. загрузку списка выше).
+      await adm('POST','/admin/staff_roster.json',{items:next,apply:true,expected_sha256:p.sha256,base_sha256:p.base_sha256});toast('Справочник обновлён.');await reload();
     }catch(e){toast((e as Error).message);}
   });
 }

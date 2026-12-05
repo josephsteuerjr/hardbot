@@ -1,6 +1,7 @@
 """Большой портфель быстро открывается и оставляет измеримый след без ПД."""
 
 import asyncio
+import gzip
 import inspect
 import json
 from types import SimpleNamespace
@@ -67,10 +68,17 @@ def test_bulk_cards_reuses_the_grouped_contract_rows(monkeypatch):
     assert payload["diagnostics"]["cards"] == 2
     assert payload["diagnostics"]["contracts"] == 3
     assert payload["diagnostics"]["cards_bytes"] > 0
-    assert response.compression is True
+    # Сжатие — gzip и только когда клиент его принимает (Accept-Encoding): без
+    # заголовка ответ не кодируется (клиенты на urllib не распаковывают сами),
+    # сериализация сжатия идёт в рабочем потоке, не в цикле событий.
+    assert response.compression is False and "Content-Encoding" not in response.headers
     assert audit[0][1]["target"] == "Сотрудник"
     assert json.loads(audit[0][1]["detail"])["contracts"] == 3
     assert extras_calls == [["A1", "A2", "B1"]]
+    packed = asyncio.run(web._cards(SimpleNamespace(query={}, headers={"Accept-Encoding": "gzip, deflate"})))
+    assert packed.headers["Content-Encoding"] == "gzip"
+    assert packed.headers["Vary"] == "Accept-Encoding"
+    assert json.loads(gzip.decompress(packed.body))["cards"] == payload["cards"]
 
 
 def test_loading_metrics_accept_only_bounded_numbers(monkeypatch):
@@ -121,11 +129,18 @@ def test_unknown_client_metric_event_is_rejected(monkeypatch):
 def test_phone_replaces_card_cache_in_one_atomic_transaction():
     warm = INDEX[INDEX.index("async function warmCards("):INDEX.index(
         "async function syncWarmCount(")]
-    replace = INDEX[INDEX.index("replace:(s,entries,valid)"):INDEX.index("};\n})();")]
+    replace = INDEX[INDEX.index("replace:(s,entries,valid,keep)"):INDEX.index("};\n})();")]
 
-    assert 'await IDB.replace("cards", entries.concat(other.map' in warm
+    # Карточки другого контура не читаются и не перезаписываются: replace получает
+    # ключи, которые надо оставить, и стирает устаревшее точечно (оболочка 118).
+    assert 'await IDB.replace("cards", entries,' in warm
+    assert "key=>cardProfileOf(key)!==profile" in warm
+    assert 'IDB.all("cards")' not in warm
     assert 'await IDB.put("cards"' not in warm
-    assert "o.clear()" in replace and "o.put(v,k)" in replace
+    assert "o.put(v,k)" in replace
+    assert "o.getAllKeys()" in replace and "o.delete(k)" in replace
+    assert "o.clear()" in replace, "very old WebView without getAllKeys — wipe and rewrite"
+    assert "o.get(0).onsuccess=put" in replace, "the store yields to the main thread between chunks"
     assert "},valid)" in replace, "a wipe must invalidate delayed replacement transactions"
 
 
@@ -137,8 +152,9 @@ def test_large_list_yields_between_bounded_batches():
 
 
 def test_unvisited_card_keeps_the_current_month_comment():
-    open_card = INDEX[INDEX.index("async function openP("):INDEX.index(
-        "function renderDetail(")]
+    # Открытие по сети, из кэша и фоновая подмена показывают карточку одним кодом — showCard.
+    open_card = INDEX[INDEX.index("function showCard(d,rep){"):INDEX.index(
+        "function cardLiveHint(on){")]
     assert 'd.visit_comment=""' not in open_card
     assert 'd.call_comment=""' in open_card
 
@@ -163,4 +179,10 @@ def test_bootstrap_and_cards_report_server_timing_and_compress():
     bootstrap_source = inspect.getsource(web._bootstrap)
     for source in (cards_source, bootstrap_source):
         assert 'response.headers["Server-Timing"]' in source
-        assert "response.enable_compression()" in source
+        assert "await _big_json(" in source
+        # Сериализация и сжатие крупного JSON — в рабочем потоке, не в цикле событий.
+        assert "response.enable_compression()" not in source
+        assert "web.json_response(payload" not in source
+    dump = inspect.getsource(web._dump_compact)
+    assert "ensure_ascii=False" in dump and "gzip.compress" in dump
+    assert "asyncio.to_thread(_dump_compact" in inspect.getsource(web._big_json)

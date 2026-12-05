@@ -1,5 +1,5 @@
 const {app,BrowserWindow}=require('electron'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const base=path.resolve(__dirname,'../../_local/approval-discovery-qa');fs.mkdirSync(base,{recursive:true});app.setPath('userData',fs.mkdtempSync(path.join(base,'profile-')));app.disableHardwareAcceleration();
+const base=path.resolve(process.env.HARD_QA_ROOT||path.join(__dirname,'../../_local'),'approval-discovery-qa');fs.mkdirSync(base,{recursive:true});app.setPath('userData',fs.mkdtempSync(path.join(base,'profile-')));app.disableHardwareAcceleration();
 app.whenReady().then(async()=>{let w;try{
  w=new BrowserWindow({width:1450,height:1050,show:false,webPreferences:{preload:path.join(__dirname,'test-approval-discovery-preload.cjs'),contextIsolation:false,sandbox:false,offscreen:true,backgroundThrottling:false}});
  await w.loadFile(path.join(__dirname,'../out/ui/index.html'),{query:{mode:'analyst'}});

@@ -17,6 +17,7 @@ import urllib.request
 DEVICE_REVOKED_TEXT = ("Устройство не принято: токен отозван — привяжи заново "
                        "мастер-ключом")
 BAD_KEY_TEXT = "Неверный мастер-ключ"
+ACCESS_REVOKED_TEXT = "Доступ этого пульта отозван на сервере. Войдите заново логином и паролем."
 
 
 class AccessRevoked(RuntimeError):
@@ -42,7 +43,12 @@ def auth_headers(key: str = "", device_token: str = "") -> dict[str, str]:
             return {'X-Pult-Token':device_token[8:], **version}
         from .devices import device_fingerprint
         return {"X-Device-Token": device_token, "X-Device-Id": device_fingerprint(), **(version if desktop else {})}
-    return {"X-Admin-Key": key, **version}
+    # Пустой «мастер-ключ» не шлём вовсе: пустой заголовок X-Admin-Key — это
+    # не представление, а мусор в журнале шлюза.
+    headers = dict(version)
+    if key:
+        headers['X-Admin-Key'] = key
+    return headers
 
 
 CERT_BAD_TEXT = ("Сертификат сервера не прошёл проверку — эта сеть подменяет "
@@ -200,6 +206,17 @@ def request(base_url: str, method: str, path: str, body: dict | None = None, *,
             if device_token:
                 raise AccessRevoked(DEVICE_REVOKED_TEXT) from e
             raise RuntimeError(BAD_KEY_TEXT) from e
+        if e.code == 403 and device_token.startswith('account:'):
+            # Так сервер отвечает, когда больше не принимает сам токен аккаунта
+            # (отзыв, замена слота, отключение аккаунта), — а не «нет прав на
+            # действие». Раньше это было «Сервер ответил 403»: пульт оставался
+            # «На связи» с мёртвым токеном (ревью 05.12).
+            try:
+                payload = _read_json(e)
+            except (ValueError, TypeError, OSError):
+                payload = None
+            if isinstance(payload, dict) and payload.get("error") == "account_admin_access_denied":
+                raise AccessRevoked(ACCESS_REVOKED_TEXT) from e
         if e.code == 404:
             raise RuntimeError(f"На сервере нет {path} — сервер старой версии?") from e
         if e.code == 409:

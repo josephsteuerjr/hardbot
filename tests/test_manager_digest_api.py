@@ -267,6 +267,9 @@ def _post_manager(body, monkeypatch):
         async def json(self):
             return body
 
+        def get(self, key, default=None):   # хранилище запроса: ручка читает действующего
+            return default
+
     return web._admin_manager_save(_Req())
 
 

@@ -45,13 +45,15 @@ RESET_TABLES = {
     "office_actions", "office_action_contracts",
     "call_review_history", "call_reviews", "notification_attempts", "notification_outbox",
     "registry_payments",
+    # Помесячные оплаты реестра по КД — уходят с кейсами, как история оплат.
+    "registry_monthly_totals",
     # Журнал доставки пушей: telegram_id руководителей и ФИО сотрудников — это
     # ПД, переживать сброс ограниченного теста они не должны (в отличие от
     # training_rows, где ПД нет по построению).
     "push_log",
     # Контрольный обзвон безопасника ссылается на id выездов: выезды уходят
-    # сбросом — уходят и проверки по ним.
-    "control_checks",
+    # сбросом — уходят и проверки по ним (вместе с историей вердиктов).
+    "control_checks", "control_check_log",
     "clients",
     # Дополнительные поля реестра привязаны к КД (client_extra.contract_id).
     # Кейсы сброс уносит, значит и их дополнительные значения — иначе после
@@ -85,6 +87,10 @@ RESET_TABLES = {
     "account_logins",
     "account_approval_events",
     "account_phone_requests",  # unconsumed one-time approval codes cannot survive reset
+    # Версии клиентов и квитанции восстановления паролей — телеметрия и след
+    # действующих аккаунтов этой установки: уходят вместе с ними. Неизрасходованное
+    # разрешение на замену компьютера — та же одноразовая дверь, что коды телефона.
+    "account_client_versions", "account_password_reset_receipts", "account_reset_device_grants",
     "account_devices",
     "accounts",
     "photo_geo",
@@ -99,6 +105,9 @@ RESET_TABLES = {
     # импорта выдавала бы правку офиса за свою старую запись.
     "enrichment_ledger",
     "enrichment_book_ledger",
+    # Квитанции доставленного обогащения — вместе с реестрами доставленного:
+    # пережившая сброс квитанция отвечала бы «уже доставлено» про исчезнувшие КД.
+    "enrichment_receipts",
     # Чеки об оплате привязаны к КД карточки, куда их приложили: кейсы сброс
     # уносит — уносят и доказательства платежей по ним. Как заметки, а не как
     # треки: ценность чека в привязке к конкретному должнику.
@@ -108,6 +117,11 @@ RESET_TABLES = {
     "assignment_events",
     "report_chats",
     "report_chat_employees",
+    # Задачи доски и их журнал: тексты пишут люди про работу с кейсами (могут
+    # содержать ПД должников), авторы — аккаунты и руководители, которых сброс
+    # убирает. Ограниченный тест начинается с чистой доски. В отличие от треков
+    # ценность задачи — в её авторе и кейсе, а не в самом маршруте.
+    "team_work_operations", "staff_task_events", "staff_task_steps", "staff_tasks",
 }
 
 # Import receipts are a server-side anti-replay trust anchor, not test data.
@@ -143,6 +157,10 @@ RETAINED_TABLES = {
     # Компьютеры с пультом руководителя — доступ, как и устройства пульта
     # аналитика: сброс чистит данные взыскания, а не выбивает руководителя.
     "manager_devices",
+    # Видимость людей на доске — свойство личного состава (staff_roster и
+    # идентичности переживают сброс): пустая доска после сброса выглядела бы
+    # как «всех скрыли». Доступа сама по себе не даёт.
+    "employee_board_visibility",
 }
 EXPECTED_TABLES = RESET_TABLES | RETAINED_TABLES
 
@@ -150,11 +168,14 @@ EXPECTED_TABLES = RESET_TABLES | RETAINED_TABLES
 DELETE_ORDER = (
     "account_deletions",
     "office_action_contracts", "office_actions",
+    "team_work_operations", "staff_task_events", "staff_task_steps", "staff_tasks",
     "call_review_history", "call_reviews", "notification_attempts", "notification_outbox",
     "registry_payments",
+    "registry_monthly_totals",
     "push_log",       # телеметрия, зависимостей нет — но не в DELETE_ORDER
                       # значит RuntimeError «после reset остались строки»
-    "control_checks",  # до visits: проверки ссылаются на выезды
+    "control_check_log",  # до visits и control_checks: история вердиктов
+    "control_checks",     # до visits: проверки ссылаются на выезды
     "report_chat_employees",
     "report_chats",
     "photo_geo",
@@ -162,6 +183,7 @@ DELETE_ORDER = (
     "addr_candidates",
     "enrichment_ledger",
     "enrichment_book_ledger",
+    "enrichment_receipts",
     "payment_evidence",
     "assignment_events",
     "notes",          # заметки объявлены сбрасываемыми — но чистить их забыли,
@@ -174,6 +196,7 @@ DELETE_ORDER = (
     "account_logins",
     "account_approval_events",
     "account_phone_requests",  # unconsumed one-time approval codes cannot survive reset
+    "account_client_versions", "account_password_reset_receipts", "account_reset_device_grants",
     "account_devices",
     "accounts",
     "agent_devices",

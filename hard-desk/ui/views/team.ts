@@ -101,10 +101,15 @@ function kpis(t: any): string {
     ${k(t.money_paid_text || "—", "закрыто", "money")}</div>`;
 }
 
+// Ответы «Команды» приходят вразнобой: поздний ответ не должен перезаписывать экран,
+// собранный по более позднему выбору (офис, период, сотрудник).
+let seq = 0;
+
 async function renderTeam(root: HTMLElement) {
+  const current = ++seq;
   setHead("Команда", "сетка по людям и офисам");
   const r = await api("/api/manager/stats", rangeQuery(state.range));
-  if (!root.isConnected) return;
+  if (!root.isConnected || current !== seq) return;
   if (!r.ok) { root.innerHTML = problem(r.text || "Не загрузилось"); return; }
   const d = r.data;
   if (!state.mode) state.mode = d.employees?.some((x: any) => x.profile !== "soft") ? "hard" : "soft";
@@ -149,10 +154,11 @@ async function renderTeam(root: HTMLElement) {
 
 async function renderEmployee(root: HTMLElement) {
   const emp = state.employee;
+  const current = ++seq;
   setHead(emp, "выезды за окно");
   root.innerHTML = '<div class="skeleton" style="width:40%"></div><div class="skeleton"></div>';
   const r = await api("/api/manager/stats_employee", { ...rangeQuery(state.range), employee: emp, mode: state.mode });
-  if (!root.isConnected) return;
+  if (!root.isConnected || current !== seq) return;
   if (!r.ok) { root.innerHTML = problem(r.text || "Не загрузилось"); return; }
   const d = r.data;
   const soft = d.profile === "soft";
@@ -210,4 +216,5 @@ export const team: Section = {
     root.innerHTML = '<div class="skeleton" style="width:40%"></div><div class="skeleton"></div><div class="skeleton" style="width:70%"></div>';
     if (state.employee) await renderEmployee(root); else await renderTeam(root);
   },
+  leave() { seq++; },
 };

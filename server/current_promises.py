@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import db
 import soft_reporting as reporting
+import staff_roster
 
 
 def soft_data(employees: list[str], asof: str) -> dict:
@@ -17,11 +18,17 @@ def soft_data(employees: list[str], asof: str) -> dict:
     if today is None:
         raise ValueError("date")
     contracts = []
+    # Явное соответствие имён Хард/Софт из кадрового справочника: без него
+    # договоры, закреплённые за «софт»-именем сотрудника, выпадали из
+    # «Обещаний» его команды (отбор шёл по точному имени команды). Только
+    # объявленное соответствие одного активного человека — без догадок.
+    names = sorted({name for employee in employees
+                    for name in staff_roster.product_author_names(employee, 'soft')})
     with db.connect() as conn:
-        for start in range(0, len(employees), 250):
-            names = employees[start:start + 250]
-            marks = ",".join("?" * len(names))
-            contracts.extend(conn.execute(f"SELECT contract_id,client,responsible_soft,partner FROM clients WHERE responsible_soft IN ({marks})", names))
+        for start in range(0, len(names), 250):
+            part = names[start:start + 250]
+            marks = ",".join("?" * len(part))
+            contracts.extend(conn.execute(f"SELECT contract_id,client,responsible_soft,partner FROM clients WHERE responsible_soft IN ({marks})", part))
     rows = {r["contract_id"]: r for r in contracts}
     history = db.calls_for_contracts(rows, asof)
     if not history:

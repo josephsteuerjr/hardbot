@@ -57,6 +57,27 @@ def _fresh_gps(device):
                 (datetime.now(timezone.utc)-timedelta(minutes=2)).isoformat())
 
 
+def _failure_streak(row) -> int:
+    """Неудачи считаются серией: опечатка после спокойных LOCK_MINUTES минут
+    начинает счёт заново, а не запирает аккаунт первой же ошибкой (ревью 05.12)."""
+    last = row["failed_at"] if "failed_at" in row.keys() else None
+    try:
+        recent = bool(last) and datetime.fromisoformat(last) > datetime.now() - timedelta(minutes=LOCK_MINUTES)
+    except (TypeError, ValueError):
+        recent = False
+    return (int(row["failed_attempts"] or 0) if recent else 0) + 1
+
+
+def _lock_after(row, fails: int, now_iso: str) -> str | None:
+    """Блокировка после LOCK_AFTER_FAILS неудач серии; уже действующую не продлеваем —
+    иначе тот, кто продолжает пробовать, держал бы аккаунт закрытым бесконечно."""
+    locked_until = row["locked_until"] or ""
+    if locked_until > now_iso:
+        return locked_until
+    return (datetime.now() + timedelta(minutes=LOCK_MINUTES)).isoformat(
+        timespec="seconds") if fails >= LOCK_AFTER_FAILS else None
+
+
 def _approved_staff_pc(conn, account_id):
     return bool(conn.execute("SELECT 1 FROM account_devices d WHERE d.account_id=? AND d.kind='desktop' "
         "AND d.status='active' AND COALESCE(d.public_key,'')<>'' AND EXISTS(SELECT 1 FROM account_approval_events e "
@@ -99,7 +120,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     for col, ddl in (("telegram_id", "INTEGER"), ("approvals", "TEXT NOT NULL DEFAULT '[]'"),
                      ("registration_gps", "TEXT"), ("registration_ip", "TEXT"),
                      ("password_review_pending", "INTEGER NOT NULL DEFAULT 0"),
-                     ("password_reset_operation", "TEXT"), ("password_reset_actor", "INTEGER")):
+                     ("password_reset_operation", "TEXT"), ("password_reset_actor", "INTEGER"),
+                     ("failed_at", "TEXT")):
         if col not in acc_cols:
             conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} {ddl}")
     conn.execute("""
@@ -500,6 +522,60 @@ def _owner_approver(conn, by: str) -> bool:
         (by[len('principal:'):],)).fetchone())
 
 
+PRIMARY_PROFILE_TEXT = "Первичный профиль владельца: имя, роль и удаление не меняются здесь."
+
+
+def primary_account_id(conn, *, username=None, uid=None, device_id=None) -> int | None:
+    """id первичного профиля владельца (единственный грант ssh-root), если логин,
+    внутренний id или устройство принадлежит ему; иначе None."""
+    base = "SELECT a.id FROM accounts a JOIN account_admin_grants g ON g.account_id=a.id WHERE g.granted_by='ssh-root'"
+    if username is not None:
+        row = conn.execute(base + " AND a.username=?", (username,)).fetchone()
+    elif uid is not None:
+        row = conn.execute(base + " AND a.telegram_id=?", (uid,)).fetchone()
+    else:
+        row = conn.execute(base + " AND a.id=(SELECT account_id FROM account_devices WHERE id=?)",
+                           (device_id,)).fetchone()
+    return row[0] if row else None
+
+
+def primary_account_uid(conn) -> int | None:
+    """telegram_id первичного профиля владельца — пометка строки в «Руководителях»."""
+    row = conn.execute("SELECT a.telegram_id FROM accounts a JOIN account_admin_grants g "
+                       "ON g.account_id=a.id WHERE g.granted_by='ssh-root'").fetchone()
+    return row[0] if row else None
+
+
+MANAGER_ACCOUNT_ROLES = ("manager", "security", "full")
+
+
+def sync_manager_account(conn, uid: int, *, name: str, role: str | None, by: str) -> dict:
+    """Строка «Руководители» и аккаунт одного человека не могут разойтись.
+
+    Оба гейта блокируют аккаунт при расхождении имени или роли с managers, а
+    правка строки аккаунт не трогала: исправление фамилии или смена роли
+    закрывала руководителю вход и действующие пульты (ревью 05.12).
+    """
+    account = conn.execute("SELECT id,username,employee,role FROM accounts WHERE telegram_id=?", (uid,)).fetchone()
+    if account is None:
+        return {"ok": True, "account": None, "changed": []}
+    if primary_account_id(conn, uid=uid) is not None:
+        return {"ok": False, "error": PRIMARY_PROFILE_TEXT}
+    if account['role'] not in MANAGER_ACCOUNT_ROLES:
+        return {"ok": True, "account": account['username'], "changed": []}
+    changed = []
+    if name and db._name_key(name) != db._name_key(account['employee']):
+        conn.execute("UPDATE accounts SET employee=?,updated_at=? WHERE id=?", (name, _now(), account['id']))
+        changed.append('employee')
+    if role is not None and role != account['role']:
+        conn.execute("UPDATE accounts SET role=?,updated_at=? WHERE id=?", (role, _now(), account['id']))
+        changed.append('role')
+    if changed:
+        _approval_event(conn, account['id'], None, uid, by, 'manager_row_sync', 'approved',
+                        detail='managers row edit: ' + ','.join(changed))
+    return {"ok": True, "account": account['username'], "changed": changed}
+
+
 # --- журнал ------------------------------------------------------------------
 
 def _journal(conn: sqlite3.Connection, account_id: int | None, username: str, kind: str,
@@ -597,24 +673,23 @@ def login(username: str, password: str, *, device: dict, entrance: str,
                      device_kind=device_kind, fingerprint=fingerprint, label=label, ip=ip)
             conn.commit()
             return {"action": "bad", "error": "Неверный логин или пароль."}
-        # блокировка перебора по аккаунту
-        locked_until = row["locked_until"] or ""
-        if locked_until > _now():
+        # Блокировка перебора по аккаунту. Неверный пароль во время блокировки
+        # получает тот же ответ, что и несуществующий логин: иначе сам факт
+        # блокировки выдавал существование логина (ревью 05.12).
+        if not verify_password(password or "", row["password_hash"]):
+            fails = _failure_streak(row)
+            conn.execute("UPDATE accounts SET failed_attempts=?,locked_until=?,failed_at=? WHERE id=?",
+                         (fails, _lock_after(row, fails, _now()), _now(), row["id"]))
+            _journal(conn, row["id"], username, "bad_password", entrance=entrance,
+                     device_kind=device_kind, fingerprint=fingerprint, label=label, ip=ip)
+            conn.commit()
+            return {"action": "bad", "error": "Неверный логин или пароль."}
+        if (row["locked_until"] or "") > _now():
             _journal(conn, row["id"], username, "locked", entrance=entrance,
                      device_kind=device_kind, fingerprint=fingerprint, label=label, ip=ip)
             conn.commit()
             return {"action": "locked",
                     "error": "Слишком много неудачных попыток. Повторите через 15 минут."}
-        if not verify_password(password or "", row["password_hash"]):
-            fails = int(row["failed_attempts"] or 0) + 1
-            locked = (datetime.now() + timedelta(minutes=LOCK_MINUTES)
-                      ).isoformat(timespec="seconds") if fails >= LOCK_AFTER_FAILS else None
-            conn.execute("UPDATE accounts SET failed_attempts=?, locked_until=? WHERE id=?",
-                         (fails, locked, row["id"]))
-            _journal(conn, row["id"], username, "bad_password", entrance=entrance,
-                     device_kind=device_kind, fingerprint=fingerprint, label=label, ip=ip)
-            conn.commit()
-            return {"action": "bad", "error": "Неверный логин или пароль."}
         if row["status"] == "disabled":
             _journal(conn, row["id"], username, "disabled", entrance=entrance,
                      device_kind=device_kind, fingerprint=fingerprint, label=label, ip=ip)
@@ -793,37 +868,51 @@ def device_gate_by_token(token_table: str, row_id: int) -> tuple[str, str]:
 
 # --- смена пароля ------------------------------------------------------------
 
-def change_password(username: str, current: str, new: str) -> dict:
+def change_password(username: str, current: str, new: str, *, keep_token=None) -> dict:
+    """Смена пароля самим владельцем аккаунта.
+
+    keep_token — (таблица, id строки токена) сеанса, из которого меняют пароль:
+    он остаётся в силе. Токены остальных устройств гасятся: смена пароля после
+    подозрения на утечку закрывает чужой сеанс (ревью 05.12). Подтверждения
+    устройств сохраняются — вход по новому паролю не ждёт нового одобрения.
+    """
     username = normalize_username(username)
     if not _valid_password(new or ""):
         return {"ok": False, "error":
                 "Пароль от 8 символов, с буквой и цифрой."}
+    if hmac.compare_digest((current or "").encode(), (new or "").encode()):
+        return {"ok": False, "error": "Новый пароль совпадает с текущим."}
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM accounts WHERE username=?", (username,)).fetchone()
-        if row and (row["status"] == "disabled" or (row["locked_until"] or "") > _now()):
-            return {"ok": False, "error": "Аккаунт отключён или временно заблокирован."}
-        # Тайминг смены пароля не должен выдавать, существует ли логин.
+        # Тайминг не выдаёт, существует ли логин; отключение и блокировку узнаёт
+        # только тот, кто знает текущий пароль (ревью 05.12: ответ шёл до проверки).
         ok = verify_password(current or "", row["password_hash"]) if row else \
             verify_password(current or "", _dummy_hash())
         if row is None or not ok:
             if row:
-                fails = int(row["failed_attempts"] or 0) + 1
-                locked = (datetime.now() + timedelta(minutes=LOCK_MINUTES)).isoformat(
-                    timespec="seconds") if fails >= LOCK_AFTER_FAILS else None
-                conn.execute("UPDATE accounts SET failed_attempts=?,locked_until=? WHERE id=?",
-                             (fails, locked, row["id"]))
+                fails = _failure_streak(row)
+                conn.execute("UPDATE accounts SET failed_attempts=?,locked_until=?,failed_at=? WHERE id=?",
+                             (fails, _lock_after(row, fails, _now()), _now(), row["id"]))
             _journal(conn, row["id"] if row else None, username, "bad_password")
             conn.commit()
             return {"ok": False, "error": "Текущий пароль неверен."}
-        if hmac.compare_digest(current.encode(), new.encode()):
-            return {"ok": False, "error": "Новый пароль совпадает с текущим."}
+        if row["status"] == "disabled" or (row["locked_until"] or "") > _now():
+            return {"ok": False, "error": "Аккаунт отключён или временно заблокирован."}
         conn.execute("UPDATE accounts SET password_hash=?, must_change_password=0, "
                      "failed_attempts=0, locked_until=NULL, "
                      "updated_at=? WHERE id=?",
                      (hash_password(new), _now(), row["id"]))
+        kept = None
+        if keep_token and keep_token[0] in ("agent_devices", "manager_devices"):
+            kept = conn.execute("SELECT device_id FROM account_token_sessions WHERE token_table=? AND token_id=?",
+                                (keep_token[0], int(keep_token[1]))).fetchone()
+        for device in conn.execute("SELECT id FROM account_devices WHERE account_id=?", (row["id"],)).fetchall():
+            if not (kept and device["id"] == kept[0]):
+                _revoke_slot_tokens(conn, device["id"], "account:password-changed")
         _journal(conn, row["id"], username, "passwd")
         conn.commit()
+    db.audit_access(int(row["telegram_id"] or 0), "account_passwd", username, "self")
     return {"ok": True}
 
 

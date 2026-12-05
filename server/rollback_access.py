@@ -35,6 +35,29 @@ def channel(request):
     return ('internal' if any(client in network for network in INTERNAL_NETWORKS) else 'public'), str(client)
 
 
+def client_ip(request):
+    """Адрес клиента по заголовку шлюза — или None, если его нет ровно один
+    или запрос пришёл не от доверенного шлюза. Канал здесь не решается:
+    ручкам защиты от перебора нужен адрес КОГО считают, а не адрес шлюза
+    (ревью 05.12: 20 чужих промахов закрывали смену пароля всему офису)."""
+    try:
+        direct = ip_address(request.remote or '')
+    except ValueError:
+        return None
+    if direct not in TRUSTED_PROXIES:
+        return None
+    values = request.headers.getall(PROXY_HEADER, [])
+    if len(values) != 1:
+        return None
+    try:
+        client = ip_address(values[0])
+    except ValueError:
+        return None
+    if getattr(client, 'ipv4_mapped', None):
+        client = client.ipv4_mapped
+    return str(client)
+
+
 def init_schema(conn):
     columns = {row[1] for row in conn.execute('PRAGMA table_info(account_devices)')}
     if 'login_channel' not in columns:
@@ -127,10 +150,13 @@ def can_replace(conn, account, device, now):
 def replace_previous(conn, device, revoked_at, by, revoke_tokens):
     if not device['login_channel']:
         return
-    match = "SELECT id FROM account_devices WHERE account_id=? AND status='active' AND id<>? "
-    key = (device['account_id'], device['id'])
+    # Слот — (аккаунт, канал, kind): замена отзывает прежнее устройство ТОГО ЖЕ
+    # вида. Без фильтра по kind подтверждение ПК отзывало подтверждённый телефон
+    # сотрудника на том же канале, и наоборот (ревью 05.12).
+    match = "SELECT id FROM account_devices WHERE account_id=? AND status='active' AND id<>? AND kind=? "
+    key = (device['account_id'], device['id'], device['kind'])
     if manager_uses_device_slots(conn, device['account_id']):
-        old = conn.execute(match + "AND kind=?", (*key, device['kind'])).fetchall()
+        old = conn.execute(match, key).fetchall()
     else:
         channel = device['login_channel']
         old = conn.execute(match + "AND (login_channel=? OR "

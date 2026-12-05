@@ -95,6 +95,21 @@ def rows(conn, *, active_only=True):
         + ('WHERE r.active=1 ' if active_only else '') + 'ORDER BY r.office,i.display_name')]
 
 
+_BASE_FIELDS = ('employee', 'office', 'direction', 'products', 'manager_uid', 'active',
+                'offices', 'product_names')
+
+
+def state_sha256(conn):
+    """Отпечаток СОДЕРЖИМОГО справочника (без технических updated_at/source_sha256).
+    Предпросмотр отдаёт его как base_sha256, применение сверяет: иначе вторая
+    сессия молча перезаписывала чужое изменение, сделанное между ними
+    (ревью 05.12)."""
+    state = [{k: r.get(k) for k in _BASE_FIELDS} for r in rows(conn, active_only=False)]
+    state.sort(key=lambda r: db._name_key(r['employee']))
+    return hashlib.sha256(json.dumps(state, ensure_ascii=False, sort_keys=True,
+                                     separators=(',', ':')).encode()).hexdigest()
+
+
 def candidates(conn):
     """Keep roster decisions and add new owners from the current portfolios.
 
@@ -187,7 +202,9 @@ def preview(items):
             manager=item.get('manager_uid')
             if manager is not None and (type(manager) is not int or not c.execute(
                     "SELECT 1 FROM managers WHERE telegram_id=? AND COALESCE(NULLIF(role,''),'manager') IN ('manager','full')",(manager,)).fetchone()):
-                raise ValueError('Руководитель не найден или не имеет права подтверждения.')
+                # Имя строки — в тексте отказа: после удаления руководителя такое
+                # поле держалось в справочнике, и без имени строку не найти.
+                raise ValueError(f'Руководитель не найден или не имеет права подтверждения — строка «{name}». Снимите руководителя у строки.')
             direction=str(item.get('direction') or '').strip()
             if direction not in ('tj','uz',''): raise ValueError('Страна: tj или uz.')
             office=str(item.get('office') or '').strip()[:120]
@@ -209,17 +226,24 @@ def preview(items):
         if employee_identity.conflicts(c,[x['employee'] for x in normalized]):
             raise ValueError('Неоднозначные ФИО: сначала уточните идентичности сотрудников.')
         current=rows(c,active_only=False)
+        base=state_sha256(c)
     canonical=json.dumps(normalized,ensure_ascii=False,sort_keys=True,separators=(',',':'))
     return {'ok':True,'items':normalized,'sha256':hashlib.sha256(canonical.encode()).hexdigest(),
+            'base_sha256':base,
             'rows':len(normalized),'current_rows':len(current),'deactivation':'only explicit inactive rows'}
 
 
-def apply(items, expected_sha256, *, by):
+def apply(items, expected_sha256, *, by, base_sha256=None):
     checked=preview(items)
     if checked['sha256'] != expected_sha256:
         return {'ok':False,'error':'Предпросмотр изменился. Проверьте список заново.'}
     with db.connect() as c:
         c.execute('BEGIN IMMEDIATE')
+        if base_sha256 and state_sha256(c) != base_sha256:
+            # Клиент видел предпросмотр другого состояния справочника.
+            c.rollback()
+            return {'ok':False,'stale_base':True,
+                    'error':'Справочник изменился после предпросмотра — это сделал кто-то другой или другой раздел. Откройте предпросмотр заново и повторите.'}
         employee_identity.ensure(c,[x['employee'] for x in checked['items']])
         for item in checked['items']:
             identity=c.execute('SELECT employee_id FROM employee_aliases WHERE name=?',(item['employee'],)).fetchone()[0]

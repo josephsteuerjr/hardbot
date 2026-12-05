@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, '..');
 if (!process.versions.electron) {
   const {spawnSync} = require('node:child_process');
   const {buildSync} = require('esbuild');
-  const output = path.resolve(root, '../_local/team-work-2026-10-26/ui');
+  const output = path.resolve(process.env.HARD_QA_ROOT || path.resolve(root, '../_local/team-work-2026-10-26'), 'ui');
   fs.mkdirSync(output,{recursive:true});
   buildSync({stdin:{contents:`import {employeeBoard,staffTasks} from './ui/views/team-work';
     import {mountShell,bare,setSections,go,setWho} from './ui/kit/shell';

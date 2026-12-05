@@ -29,12 +29,14 @@ from __future__ import annotations
 import json
 import logging
 import statistics
+import threading
 from datetime import date, datetime
 
 import db
 import evidence
 import gazetteer
 import routing_client
+import workday
 
 WORK_MIN_DEFAULT = 480      # settings: work_minutes
 VISIT_MIN_DEFAULT = 20      # settings: visit_minutes — пока нет измеренного
@@ -196,10 +198,22 @@ def _cache() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+_CACHE_LOCK = threading.Lock()
+
+
+def _cache_day() -> str:
+    # День — по поясу офиса (workday), а не по UTC контейнера: до 04:00 по
+    # Самаре кэш «вчерашнего» дня считался бы сегодняшним.
+    return workday.today().isoformat()
+
+
 def _cache_put(employee: str, travel: dict) -> None:
-    data = _cache()
-    data[employee] = {"day": date.today().isoformat(), **travel}
-    db.set_setting(CACHE_KEY, json.dumps(data, ensure_ascii=False))
+    # Чтение-правка-запись одной настройки: без замка два потока (две команды
+    # открыли экран норм) теряли запись друг друга.
+    with _CACHE_LOCK:
+        data = _cache()
+        data[employee] = {"day": _cache_day(), **travel}
+        db.set_setting(CACHE_KEY, json.dumps(data, ensure_ascii=False))
 
 
 def travel_for(employee: str, points: list[dict], office, *, backends=None,
@@ -207,7 +221,7 @@ def travel_for(employee: str, points: list[dict], office, *, backends=None,
     """Дорога на выезд — с дневным кэшем: матрица на 35 человек по каждому
     открытию экрана норм ни к чему, портфель за день не меняется."""
     cached = _cache().get(employee)
-    if cached and not refresh and cached.get("day") == date.today().isoformat():
+    if cached and not refresh and cached.get("day") == _cache_day():
         return cached
     travel = travel_estimate(points, office, backends=backends, vroom_url=vroom_url)
     try:

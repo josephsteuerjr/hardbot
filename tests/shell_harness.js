@@ -18,8 +18,13 @@ const vm = require("vm");
 
 const INDEX = fs.readFileSync(process.argv[2], "utf8");
 const SCRIPTS = [...INDEX.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
-const HEAD = SCRIPTS.find(s => s.includes("MANIFEST_PERSONAL"));
-const MAIN = SCRIPTS[SCRIPTS.length - 1];
+// Головной скрипт манифеста (MANIFEST_PERSONAL) в оболочке больше нет: манифест
+// строится в основном скрипте, а после основного подключён внешний courier.js —
+// «последний <script>» больше не оболочка. Головной ищем по тому, что в нём
+// осталось (снятие ссылки входа из адреса), основной — по boot().
+const HEAD = SCRIPTS.find(s => s.includes("MANIFEST_PERSONAL"))
+  || SCRIPTS.find(s => s.includes("removePreviousLoginLink")) || SCRIPTS[0];
+const MAIN = SCRIPTS.find(s => s.includes("async function boot(")) || SCRIPTS[SCRIPTS.length - 1];
 if (!HEAD || !MAIN || !MAIN.includes("async function boot(")) {
   throw new Error("не нашёл скрипты оболочки");
 }
@@ -46,13 +51,17 @@ class FakeStorage {
   get length() { return Object.keys(this).length; }
 }
 
+// Имя базы — как в оболочке (IDB.open в index.html). До аккаунтного входа база звалась
+// «hardbot»: заготовки мира клались не туда, и оболочка их не видела.
+const DB_NAME = "hardbot_sqlite_20261203";
+
 function newWorld(init) {
   init = init || {};
   const w = { ls: new FakeStorage(), ss: new FakeStorage(), idb: {}, caches: {}, busy: 0 };
   for (const [k, v] of Object.entries(init.ls || {})) w.ls.setItem(k, v);
   for (const [k, v] of Object.entries(init.ss || {})) w.ss.setItem(k, v);
   if (init.idb) {
-    const rec = w.idb.hardbot = {
+    const rec = w.idb[DB_NAME] = {
       stores: { kv: new Map(), cards: new Map(), queue: new Map() },
       keyPaths: { kv: null, cards: null, queue: "op_id" },
     };
@@ -63,7 +72,7 @@ function newWorld(init) {
   for (const [k, v] of Object.entries(init.caches || {})) w.caches[k] = v;
   // Снимок мира для out: только то, что проверяют сценарии.
   w.dump = () => {
-    const rec = w.idb.hardbot;
+    const rec = w.idb[DB_NAME];
     const keys = name => (rec && rec.stores[name]) ? [...rec.stores[name].keys()] : null;
     return {
       ls: Object.assign({}, w.ls), ss: Object.assign({}, w.ss),
@@ -112,6 +121,24 @@ function makeIDB(w) {
             }),
             delete: k => op(() => { m.delete(k); }),
             getAll: () => op(() => [...m.values()].map(copy)),
+            getAllKeys: () => op(() => [...m.keys()]),
+            // Курсор — по одной записи за шаг, как в браузере (оболочка 118 считает им прогрев).
+            openCursor: () => {
+              const r = { result: undefined, error: null, onsuccess: null, onerror: null };
+              const keys = [...m.keys()]; let i = 0;
+              const step = () => { pending++; later(() => {
+                pending--;
+                if (i >= keys.length) r.result = undefined;
+                else {
+                  const key = keys[i++];
+                  r.result = { key, value: copy(m.get(key)), continue: step };
+                }
+                if (r.onsuccess) r.onsuccess();
+                finish();
+              }); };
+              step();
+              return r;
+            },
             count: () => op(() => m.size),
             clear: () => op(() => { m.clear(); }),
           };
@@ -191,6 +218,8 @@ function makeDom(page) {
   for (const id of ["langs", "offbar", "app", "boot", "bottomnav", "bottomnavInner", "navmode", "toast"]) {
     const e = new El("div"); e.id = id; reg.set(id, e);
   }
+  // Бренд в шапке (класс, не id): список перезаписывает его имя при отрисовке.
+  const brand = new El("span"); brand.className = "brand"; brand._html = "Хард";
   const document = {
     hidden: false,
     documentElement: { style: { setProperty() {} } },
@@ -210,6 +239,7 @@ function makeDom(page) {
       return null;
     },
     querySelector(sel) {
+      if (sel === ".brand") return brand;
       if (sel === 'link[rel="manifest"]') {
         return page.headLinks.filter(l => l.rel === "manifest").pop() || null;
       }
@@ -230,7 +260,9 @@ function makeFetch(w, page, server) {
     const h = opts.headers || {};
     const rec = {
       url: String(url), method: opts.method || "GET",
-      token: h["X-App-Token"] || null, init: h["X-Init-Data"] || null,
+      // Как сервер: выездник и курьер шлют X-App-Token, руководитель — X-Pult-Token.
+      token: h["X-App-Token"] || h["X-Pult-Token"] || null, init: h["X-Init-Data"] || null,
+      headers: h,                       // все заголовки: сценарии проверки выхода и чека (оболочка 118)
       body: typeof opts.body === "string" ? opts.body : null,
     };
     page.fetchLog.push(rec);
@@ -240,10 +272,12 @@ function makeFetch(w, page, server) {
       const res = server ? await server(rec) : null;
       if (res === "neterr") throw new TypeError("Failed to fetch");
       const status = res ? res.status : 404;
-      const body = res && res.body !== undefined ? JSON.parse(JSON.stringify(res.body)) : {};
+      // res.text — тело НЕ в JSON: так сервер входа отвечает 401 с текстом «auth».
+      const text = res && res.text !== undefined ? String(res.text) : JSON.stringify(
+        res && res.body !== undefined ? JSON.parse(JSON.stringify(res.body)) : {});
       return {
         ok: status >= 200 && status < 300, status,
-        json: async () => body, text: async () => JSON.stringify(body), blob: async () => new Blob([]),
+        json: async () => JSON.parse(text), text: async () => text, blob: async () => new Blob([]),
       };
     } finally { w.busy--; }
   };
@@ -262,7 +296,7 @@ function fakeServer(cfg) {
     if (cfg.routes && cfg.routes[path]) return cfg.routes[path](rec);
     const key = rec.token || (rec.init ? "tg:" + rec.init : "");
     const who = own(cfg.tokens, key) ? cfg.tokens[key] : 401;
-    if (typeof who === "number") return { status: who, body: {} };
+    if (typeof who === "number") return { status: who, body: {}, text: who === 401 ? "auth" : undefined };
     if (who === "neterr") return "neterr";
     if (path === "/api/identity") return { status: 200, body: {
       ok: true, uid: who.uid === undefined ? 1 : who.uid, employee: who.employee || "" } };

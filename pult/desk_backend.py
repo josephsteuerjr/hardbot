@@ -276,14 +276,14 @@ class JobBusyError(RuntimeError):
     """Admission refused before a durable job or worker was created."""
 
 
-def start_job(kind: str, fn, *, request_id=None, fingerprint=None) -> str:
+def start_job(kind: str, fn, *, request_id=None, fingerprint=None, attempt=None) -> str:
     jid = str(request_id or uuid.uuid4().hex)
     if not 8 <= len(jid) <= 128 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in jid):
         raise ValueError("request_id")
     profile = job_profile()
     fingerprint = fingerprint or kind
     job = {"id": jid, "kind": kind, "state": "running", "log": [], "result": None, "error": None,
-           "started": time.time()}
+           "started": time.time(), "attempt": int(attempt or 0)}
     with _lock:
         previous = job_journal().load(jid, profile, fingerprint)
         if previous:
@@ -302,7 +302,11 @@ def start_job(kind: str, fn, *, request_id=None, fingerprint=None) -> str:
             job["result"] = fn(say)
             job["state"] = "done"
         except Exception as exc:  # noqa: BLE001
-            job["state"] = "uncertain" if kind == "mail" else "failed"
+            # Uncertain — только когда письмо МОГЛО уйти: Outlook уже вызван, а
+            # результат неизвестен. Сбой до него (книга не скачалась, нет
+            # получателей) — failed: повторять такое безопасно.
+            job["state"] = "uncertain" if (kind == "mail" and OUTLOOK_MARKER in job["log"]) else "failed"
+            job["failed_at"] = time.time()
             job["error"] = str(exc) or type(exc).__name__
             job["log"].append(traceback.format_exc()[-1200:])
         finally:
@@ -383,12 +387,13 @@ def mail_send(book: str, *, manual: bool, display: bool = False, say=print, oper
             folder = Path(tempfile.gettempdir()) / "Хард-рассылка"
             folder.mkdir(exist_ok=True)
             file = folder / name
+            _mail_cleanup(folder)
             file.write_bytes(blob)
             try:
                 summary = mailer.summary_from_book(blob)
             except Exception:  # noqa: BLE001 — итоги в письме не главное
                 summary = []
-            say("Передаю письмо в Outlook…")
+            say(OUTLOOK_MARKER)
             mailer.send_outlook(to, mailer.subject(book, cfg, today),
                                 mailer.body_html(book, cfg, today, summary, now),
                                 str(file), display=display, operation_id=operation_id)
@@ -401,8 +406,65 @@ def mail_send(book: str, *, manual: bool, display: bool = False, say=print, oper
         if not display:
             _mail_save(mailer.remember(_mail_cfg(), book, ok=True, when=now, to=to,
                                        file=name, manual=manual))
+            # Письмо ушло — книга с данными должников больше не нужна в %TEMP%.
+            # (Черновик, открытый через display, держит вложение; его снимет
+            # уборка по сроку.)
+            _mail_discard(file)
         say("Открыт черновик в Outlook." if display else f"Отправлено: {', '.join(to)}")
         return {"file": name, "to": to, "shown": display}
+
+
+OUTLOOK_MARKER = "Передаю письмо в Outlook…"
+MAIL_RETRY_MAX = 3            # повтора плановой книги, если письмо НЕ дошло до Outlook
+MAIL_RETRY_DELAY = 600        # секунд до повтора (× номер попытки)
+MAIL_KEEP_DAYS = 3            # сколько книги рассылки лежат в %TEMP%
+
+
+def _mail_cleanup(folder: Path, *, keep_days: int = MAIL_KEEP_DAYS, now=None) -> None:
+    """Убрать из папки рассылки книги старше keep_days: в них данные должников,
+    а раньше они оставались в %TEMP% навсегда (ревью 05.12)."""
+    cutoff = (time.time() if now is None else now) - keep_days * 86400
+    try:
+        olds = list(folder.glob("*"))
+    except OSError:
+        return
+    for old in olds:
+        try:
+            if old.is_file() and old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass
+
+
+def _mail_discard(file: Path) -> None:
+    try:
+        file.unlink()
+    except OSError:
+        pass                            # занят Outlook — снимет уборка по сроку
+
+
+def _scheduled_mail_attempt(now: datetime, book: str):
+    """(operation_id, номер попытки) для плановой книги — или None, если сейчас
+    её отправлять нельзя: уже ушла, ещё идёт, исход неизвестен (uncertain —
+    авто-повтор мог бы отправить книгу дважды), повторы исчерпаны или не подошёл
+    срок. Записи попыток образуют цепочку: base, base-r1, base-r2, …"""
+    base = "scheduled-" + hashlib.sha256((job_profile() + now.date().isoformat() + book).encode()).hexdigest()
+    current, attempt = base, 0
+    while True:
+        try:
+            record = job_journal().load(current, job_profile(), current)
+        except Exception:  # noqa: BLE001 — чужой id разберёт start_job
+            record = None
+            if attempt:
+                return None
+        if record is None:
+            return (current, attempt) if attempt else (base, 0)
+        if record.get("state") != "failed" or attempt >= MAIL_RETRY_MAX:
+            return None
+        attempt += 1
+        if time.time() < float(record.get("failed_at") or 0) + MAIL_RETRY_DELAY * attempt:
+            return None
+        current = f"{base}-r{attempt}"
 
 
 def _schedule_due_mail(now: datetime) -> None:
@@ -411,13 +473,19 @@ def _schedule_due_mail(now: datetime) -> None:
     A refused admission (busy or journal write failure) has not called Outlook:
     leave it due for the next tick. Once admitted, the stable operation ID and
     durable journal prevent an uncertain Outlook result from being sent twice.
+    A failure that never reached Outlook (state failed) is retried later under
+    an attempt-suffixed ID, at most MAIL_RETRY_MAX times (ревью 05.12: раньше
+    первая же ошибка до Outlook закрывала книгу на весь день).
     """
     from pult.core import mailer
     for book in mailer.due(_mail_cfg(), now):
-        identifier = "scheduled-" + hashlib.sha256((job_profile() + now.date().isoformat() + book).encode()).hexdigest()
+        plan = _scheduled_mail_attempt(now, book)
+        if plan is None:
+            continue
+        identifier, attempt = plan
         try:
             start_job("mail", lambda say, selected=book, oid=identifier: mail_send(selected, manual=False, say=say, operation_id=oid),
-                      request_id=identifier, fingerprint=identifier)
+                      request_id=identifier, fingerprint=identifier, attempt=attempt)
         except JobBusyError:
             # Another operation owns the sole worker; retry after it finishes.
             return
@@ -479,6 +547,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "data": data})
         except api_client.AccessRevoked as exc:
             self._send(200, {"ok": False, "revoked": True, "error": str(exc)})
+        except (JobBusyError, ValueError) as exc:
+            # Отказ ДО старта задачи (занято, неверный request_id, чужой id):
+            # задачи нет и в журнале её не появится. Раньше окно ловило отказ,
+            # шло опрашивать /job и показывало «нет такой задачи» вместо причины.
+            self._send(200, {"ok": False, "error": str(exc) or type(exc).__name__, "not_started": True})
         except Exception as exc:  # noqa: BLE001 — окну нужен текст, не трейсбек
             self._send(200, {"ok": False, "error": str(exc) or type(exc).__name__})
 

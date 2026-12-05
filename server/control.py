@@ -111,13 +111,19 @@ def _hhmm(dt: datetime | None) -> str:
 
 # --- команда -------------------------------------------------------------------
 def team_uids(team: list[str]) -> dict[int, str]:
-    """{uid: ФИО} для телефонов команды (одобренные привязки)."""
+    """{uid: ФИО} для телефонов команды (одобренные привязки и аккаунты
+    «логин-пароль»: у штатного строгого потока строки agent_bind нет, uid
+    синтетический — без второй ветки такой сотрудник выпадал из активности)."""
     if not team:
         return {}
     keys = {db._name_key(e): e for e in team}
     out: dict[int, str] = {}
     with db.connect() as conn:
-        for r in conn.execute("SELECT telegram_id, employee FROM agent_bind WHERE approved = 1"):
+        rows = conn.execute(
+            "SELECT telegram_id, employee FROM agent_bind WHERE approved = 1 "
+            "UNION SELECT telegram_id, employee FROM accounts "
+            "WHERE role='agent' AND telegram_id IS NOT NULL")
+        for r in rows:
             emp = keys.get(db._name_key(r["employee"] or ""))
             if emp:
                 out[int(r["telegram_id"])] = emp
@@ -328,8 +334,12 @@ def activity(mgr: dict, team: list[str], rng: dict, *, office: str = "",
     uids = team_uids(people)
     last_seen: dict[str, str] = {}
     if uids:
-        lo = rng["from"] + "T00:00:00"
-        hi = (db._as_date(rng["to"]) + timedelta(days=1)).isoformat() + "T00:00:00"
+        # Журнал доступа хранит наивный UTC (db.audit_access): границы окна —
+        # как в access_log, по поясу офиса, иначе утренние события выпадают.
+        lo = (datetime.fromisoformat(rng["from"]).replace(tzinfo=TZ).astimezone(
+            timezone.utc).replace(tzinfo=None)).isoformat()
+        hi = ((datetime.fromisoformat(rng["to"]).replace(tzinfo=TZ) + timedelta(days=1))
+              .astimezone(timezone.utc).replace(tzinfo=None)).isoformat()
         q = ",".join("?" * len(uids))
         with db.connect() as conn:
             seen = conn.execute(
@@ -572,20 +582,29 @@ def callbacks(mgr: dict, team: list[str], day: str, *, office: str = "") -> dict
     fresh = [v for v in items_by_vid if v not in chosen]
     if fresh and len(chosen) < len(items_by_vid):
         # Бюджеты — на ДЕНЬ, а не на запрос: иначе каждое открытие экрана
-        # добавляло бы в список ещё десяток выездов.
-        already_flagged = sum(1 for c in chosen.values()
-                              if (c.get("selected_why") or "").startswith("по следам"))
-        already_random = sum(1 for c in chosen.values()
-                             if (c.get("selected_why") or "").startswith("случайная"))
-        flagged = sorted((v for v in fresh if any(f in _STRONG for f in items_by_vid[v]["flags"])),
-                         key=lambda v: _rank(v, day))[:max(0, CALLBACK_FLAGGED_MAX - already_flagged)]
-        want = max(CALLBACK_MIN, math.ceil(CALLBACK_SHARE * len(items_by_vid)))
-        rest = sorted((v for v in fresh if v not in flagged), key=lambda v: _rank(v, day))
-        rand = rest[:max(0, want - already_random)]
+        # добавляло бы в список ещё десяток выездов. И на ОФИС: при общем
+        # лимите первый открывший экран офис съедал его целиком, второй
+        # оставался с пустым списком (ревью 05.12).
+        def office_key(emp: str) -> str:
+            return of.get(emp) or NO_OFFICE
+
+        groups: dict[str, list[int]] = {}
+        for v in items_by_vid:
+            groups.setdefault(office_key(items_by_vid[v]["emp"]), []).append(v)
         picks = []
-        for v in flagged:
-            picks.append((v, "по следам", items_by_vid[v]["emp"]))
-        picks += [(v, "случайная выборка", items_by_vid[v]["emp"]) for v in rand]
+        for code, vids in groups.items():
+            taken = [c for c in chosen.values()
+                     if office_key(c.get("employee") or "") == code]
+            already_flagged = sum(1 for c in taken if (c.get("selected_why") or "").startswith("по следам"))
+            already_random = sum(1 for c in taken if (c.get("selected_why") or "").startswith("случайная"))
+            office_fresh = [v for v in vids if v not in chosen]
+            flagged = sorted((v for v in office_fresh if any(f in _STRONG for f in items_by_vid[v]["flags"])),
+                             key=lambda v: _rank(v, day))[:max(0, CALLBACK_FLAGGED_MAX - already_flagged)]
+            want = max(CALLBACK_MIN, math.ceil(CALLBACK_SHARE * len(vids)))
+            rest = sorted((v for v in office_fresh if v not in flagged), key=lambda v: _rank(v, day))
+            rand = rest[:max(0, want - already_random)]
+            picks += [(v, "по следам", items_by_vid[v]["emp"]) for v in flagged]
+            picks += [(v, "случайная выборка", items_by_vid[v]["emp"]) for v in rand]
         if picks:
             db.control_select(day, picks)
             chosen = db.control_checks_for(day)

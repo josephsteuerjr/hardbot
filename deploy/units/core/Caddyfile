@@ -6,6 +6,9 @@
         max_size 30MB
     }
     reverse_proxy app:8080 {
+        # Адрес клиента для правил входа (server/rollback_access.py): без этого
+        # заголовка сервер отвечает 503 login_ingress на вход по логину.
+        header_up X-Rimborso-Login-Client {remote_host}
         transport http {
             read_timeout 120s
         }

@@ -120,7 +120,13 @@ export function ask(title: string, text: string, ok = "Да", danger = false): P
     box.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h3>${esc(title)}</h3><p>${esc(text)}</p>
       <div class="row"><button class="btn" data-no>Отмена</button><button class="btn ${danger ? "danger" : "primary"}" data-yes>${esc(ok)}</button></div></div>`;
     const done = (v: boolean) => { box.remove(); document.removeEventListener("keydown", key); resolve(v); };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") done(false); if (e.key === "Enter") done(true); };
+    // Enter подтверждает, только если фокус не на отменяющей кнопке: там Enter — нативный
+    // клик по «Отмене». Раньше документ отвечал «да» раньше клика, и Enter на «Отмене»
+    // удалял аккаунт.
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") done(false);
+      if (e.key === "Enter" && !(e.target as Element | null)?.closest?.("[data-no]")) done(true);
+    };
     box.addEventListener("click", (e) => { if (e.target === box) done(false); });
     box.querySelector("[data-no]")!.addEventListener("click", () => done(false));
     box.querySelector("[data-yes]")!.addEventListener("click", () => done(true));
@@ -130,11 +136,22 @@ export function ask(title: string, text: string, ok = "Да", danger = false): P
   });
 }
 
+const openLightboxes = new Set<() => void>();
 export function lightbox(src: string): void {
   const box = document.createElement("div");
   box.id = "lightbox";
   box.innerHTML = `<img src="${esc(src)}" alt="">`;
-  box.addEventListener("click", () => box.remove());
-  document.addEventListener("keydown", function k(e) { if (e.key === "Escape") { box.remove(); document.removeEventListener("keydown", k); } });
+  const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+  const close = () => { openLightboxes.delete(close); box.remove(); document.removeEventListener("keydown", key); };
+  box.addEventListener("click", close);
+  openLightboxes.add(close);
+  document.addEventListener("keydown", key);
   document.body.appendChild(box);
+}
+
+/** Убрать просмотрщики снимков с экрана. Отзыв доступа или экран входа не должны
+ *  оставлять поверх себя снимок чужого чека: он закрывается только щелчком или
+ *  Escape, а переход на экран входа не делает ни того, ни другого. */
+export function closeLightbox(): void {
+  for (const close of [...openLightboxes]) close();
 }

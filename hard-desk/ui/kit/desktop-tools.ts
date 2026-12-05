@@ -3,9 +3,14 @@ import { esc, toast } from "./dom";
 
 export function mountDesktopTools(): void {
   void hard.state().then(s => { if (s.fixedProduct) document.getElementById("sign")!.textContent = s.product; });
+  // «Несохранённая форма» — то, что нельзя потерять выходом: обновление и установщик
+  // ждут, пока её сохранят или закроют. Поиск, отбор и переключатели вида — не форма:
+  // они применяются сразу и ничего не копят. А ведь поиском в таблице, отбором доски CRM,
+  // лентой дня и сменой языка можно было остановить и обновление, и закрытие пульта.
+  const NOT_A_FORM = ".toolbar,.tbar,.crm-filters,.fpop,.enroll,.update-pop,.column-picker,.mcrm-scope,.dayplayer,#account-search,#recovery-language";
   document.addEventListener("input", e => {
     const el = e.target as HTMLElement;
-    if (el.matches("input,textarea,select") && !el.closest(".toolbar,.tbar,.crm-filters,.fpop,.enroll,.update-pop,.column-picker")) el.dataset.hardDirty = "1";
+    if (el.matches("input,textarea,select") && !el.matches('input.search,input[type="search"]') && !el.closest(NOT_A_FORM)) el.dataset.hardDirty = "1";
   });
   let menu: HTMLElement | null = null;
   const close = () => { menu?.remove(); menu = null; };

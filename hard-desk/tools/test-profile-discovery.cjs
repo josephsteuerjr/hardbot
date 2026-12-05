@@ -27,5 +27,44 @@ try{
  const isolated=load('migration.ts',name=>name==='node:fs'?fsStub:require(name));assert.throws(()=>isolated.importData(later,rollback,'soft'));
  assert.equal(fs.readFileSync(path.join(rollback,'settings.json'),'utf8'),'{}');assert.equal(fs.readFileSync(path.join(rollback,'Local State'),'utf8'),'Original empty encryption profile');assert.equal(fs.existsSync(path.join(rollback,'field.key')),false);
  assert.equal(JSON.parse(fs.readFileSync(path.join(later,'settings.json'))).fieldDevice.id,101);
- console.log('Profile discovery passed: folder/EXE/shortcut, explicit retry after empty search, no automatic restoration after logout, ambiguous identities and atomic rollback.');
+ // Аналитик: ключ компьютера пульта (Ed25519 под DPAPI своего пользователя Windows) едет вместе с настройками
+ // в ту же папку — иначе питон-сторона выпустит новый ключ, и пульт станет для сервера новым устройством.
+ // Ключ, который этот пользователь не раскрывает (принесён с другого компьютера), не берём: без файла
+ // питон-сторона выпустит новый сама, а с чужим вход сломан. Помощник заменён заглушкой: protect копирует
+ // настройки, unseal отказывает на посторонний ключ; настоящая шифрация — в test-migration-crypto.py.
+ const keyName='analyst-pc-key.bin',helperCalls=[],renames=[];
+ const childStub={execFileSync(file,args,options){helperCalls.push(args[0]);
+  if(args[0]==='protect'){fs.copyFileSync(args[1],args[2]);return Buffer.alloc(0);}
+  assert.equal(args[0],'unseal');assert.ok(options.input.length>0);assert.equal(options.stdio.join(','),'pipe,pipe,ignore');
+  if(options.input.toString()==='Synthetic foreign key')throw new Error('Synthetic refusal of the helper');
+  return Buffer.alloc(0);}};
+ const recording={...fs,renameSync(a,b){renames.push(b);return fs.renameSync(a,b);}};
+ const moved=load('migration.ts',name=>name==='node:child_process'?childStub:name==='node:fs'?recording:require(name));
+ const pult=(dir,token,key)=>{fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'backend-settings.json'),JSON.stringify({profiles:{Synthetic:{url:'https://synthetic.invalid',device_token:token}},active:'Synthetic'}));if(key)fs.writeFileSync(path.join(dir,keyName),key);};
+ const source=path.join(root,'Старый пульт'),analyst=path.join(root,'analyst');pult(source,'synthetic-token','Synthetic computer key');
+ moved.importData(source,analyst,'analyst');
+ assert.equal(fs.readFileSync(path.join(analyst,keyName),'utf8'),'Synthetic computer key');assert.equal(fs.readFileSync(path.join(source,keyName),'utf8'),'Synthetic computer key');
+ assert.ok(fs.readFileSync(path.join(analyst,'backend-settings.json'),'utf8').includes('synthetic-token'));
+ assert.deepEqual(helperCalls,['protect','unseal']);assert.equal(renames.at(-1),path.join(analyst,'backend-settings.json'));assert.ok(renames.indexOf(path.join(analyst,keyName))<renames.length-1);
+ // В новой папке уже мог лежать ключ неподключённого пульта — его сменяет перенесённый, прежний остаётся копией.
+ const earlier=path.join(root,'analyst-earlier-key');fs.mkdirSync(earlier);fs.writeFileSync(path.join(earlier,keyName),'Key of an unbound pult');
+ moved.importData(source,earlier,'analyst');
+ assert.equal(fs.readFileSync(path.join(earlier,keyName),'utf8'),'Synthetic computer key');assert.equal(fs.readFileSync(path.join(earlier,keyName+'.before-migration'),'utf8'),'Key of an unbound pult');
+ // Рядом с настройками нет ключа — в новой папке ничего лишнего не появляется, помощника о ключе не спрашивают.
+ const bare=path.join(root,'Пульт без ключа'),bareTarget=path.join(root,'analyst-bare');pult(bare,'synthetic-token');helperCalls.length=0;
+ moved.importData(bare,bareTarget,'analyst');
+ assert.deepEqual(fs.readdirSync(bareTarget).sort(),['backend-settings.json','migration-v1.json']);assert.deepEqual(helperCalls,['protect']);
+ // Чужой ключ помощник не раскрыл: настройки переехали, ключ не переносился и остался в прежней папке.
+ const foreign=path.join(root,'Пульт с чужим ключом'),foreignTarget=path.join(root,'analyst-foreign');pult(foreign,'synthetic-token','Synthetic foreign key');
+ moved.importData(foreign,foreignTarget,'analyst');
+ assert.equal(fs.existsSync(path.join(foreignTarget,keyName)),false);assert.ok(fs.existsSync(path.join(foreignTarget,'backend-settings.json')));assert.equal(fs.readFileSync(path.join(foreign,keyName),'utf8'),'Synthetic foreign key');
+ // Откат: настройки не опубликовались — принесённый ключ исчезает, а прежний ключ папки возвращается на место.
+ const refusing=name=>name==='node:child_process'?childStub:name==='node:fs'?{...fs,renameSync(a,b){if(b.endsWith('backend-settings.json')&&b.startsWith(root))throw new Error('Synthetic publish failure');return fs.renameSync(a,b);}}:require(name);
+ const rolled=load('migration.ts',refusing),was=path.join(root,'analyst-rollback'),fresh=path.join(root,'analyst-rollback-fresh');
+ fs.mkdirSync(was);fs.writeFileSync(path.join(was,keyName),'Key of an unbound pult');
+ assert.throws(()=>rolled.importData(source,was,'analyst'),/Synthetic publish failure/);
+ assert.equal(fs.readFileSync(path.join(was,keyName),'utf8'),'Key of an unbound pult');assert.equal(fs.existsSync(path.join(was,'backend-settings.json')),false);
+ assert.throws(()=>rolled.importData(source,fresh,'analyst'),/Synthetic publish failure/);
+ assert.deepEqual(fs.readdirSync(fresh),[]);
+ console.log('Profile discovery passed: folder/EXE/shortcut, explicit retry after empty search, no automatic restoration after logout, ambiguous identities, atomic rollback, analyst computer key moved, refused or rolled back with its settings.');
 }finally{assert.ok(root.startsWith(path.join(os.tmpdir(),'hard-discovery-test-')));fs.rmSync(root,{recursive:true,force:true});}

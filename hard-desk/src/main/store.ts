@@ -186,8 +186,11 @@ export function cachePut(key: string, data: unknown, generation = cacheEpoch): v
   }
 }
 
+/** Одна запись устарела (сервер ответил 404 на эту сущность). Эпоху НЕ сдвигает:
+ *  404 одной сущности — не смена входа. Раньше каждый 404 сдвигал эпоху, и запрос,
+ *  ушедший до него, возвращался странице ложным 409 «Вход или права изменились» —
+ *  в том числе POST, который сервер уже выполнил. Смена входа и прав — clearCache(). */
 export function cacheRemove(key: string): void {
-  cacheEpoch++;
   try { rmSync(cacheName(key), { force: true }); } catch { /* unavailable cache is optional */ }
 }
 
