@@ -31,7 +31,7 @@ class UIDConflict(ValueError):
 # Привилегированные роли: активация двумя администраторами, токен класса
 # manager_devices (у аналитика/руководителя свои продукты и ручки).
 PRIVILEGED = ("manager", "security", "full", "analyst")
-LOCK_AFTER_FAILS = 5
+LOCK_AFTER_FAILS = 3   # требование владельца 06.12.2026: блокировка после трёх неверных паролей
 LOCK_MINUTES = 15
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P, _SCRYPT_DK = 16384, 8, 1, 32
@@ -822,6 +822,22 @@ def login(username: str, password: str, *, device: dict, entrance: str,
                 "Вход записан. Доступ подтвердит ваш руководитель или администратор."}
 
 
+def device_waits_for_review(conn, *, role, account_id, device_id, kind, approved_by) -> bool:
+    """Ждёт ли УЖЕ активное устройство личной сверки руководителя — единственный критерий
+    и для пропуска сотрудника (``device_gate_by_token``), и для списка «Вход команды».
+
+    06.12.2026: список смотрел только на статус устройства и показывал «Доступ открыт»
+    без кнопки, а сотрудник с этим же устройством оставался в «ждёт подтверждения»:
+    пропуска без записи личной сверки нет. Имена — явные аргументы: пропуск и список
+    читают разные строки (там device_kind, здесь kind) и перекладывать их нельзя."""
+    import account_policy
+    if role != 'agent' or not account_policy.strict(connection=conn):
+        return False
+    return bool(approved_by != 'account:rollback-relogin'
+                and not _approved_staff_pc(conn, account_id)
+                and not (kind == 'phone' and _approved_mobile_identity(conn, device_id)))
+
+
 def device_gate_by_token(token_table: str, row_id: int) -> tuple[str, str]:
     """('ok'|'pending'|'blocked', ФИО) для middleware: решает, пропускать ли
     токен, выпущенный аккаунту. Вызывается на КАЖДЫЙ запрос — дёшево (индекс)."""
@@ -854,10 +870,8 @@ def device_gate_by_token(token_table: str, row_id: int) -> tuple[str, str]:
         import account_policy
         if row['password_review_pending']:
             return ('password' if row['change_password'] else 'pending'), row['employee']
-        strict=account_policy.strict(connection=conn)
-        if (strict and row['role']=='agent' and row['approved_by']!='account:rollback-relogin'
-                and not _approved_staff_pc(conn,row['account_id'])
-                and not (row['device_kind']=='phone' and _approved_mobile_identity(conn,row['device_id']))):
+        if device_waits_for_review(conn, role=row['role'], account_id=row['account_id'], device_id=row['device_id'],
+                                   kind=row['device_kind'], approved_by=row['approved_by']):
             return 'pending',row['employee']
         if row["astatus"] == "active" and row["dstatus"] == "active":
             if row["change_password"]:
@@ -1151,7 +1165,13 @@ def manager_approve(uid: int, *, username="", device_id=None, is_owner=False, ip
         if acc['created_by']=='self-registration' or account_policy.strict(connection=conn):
             if device is None:
                 return {'ok':False,'error':'Выберите заявку компьютера или телефона сотрудника.'}
-            if device['kind']=='desktop' and (not observed_pc or not device['public_key']):
+            if device['kind']=='desktop' and not device['public_key']:
+                # Старый вход без ключа: подтвердить его нельзя — ключ нужен самой проверке компьютера.
+                # Прежде здесь стояла та же фраза, что и без отметки личной сверки, и руководитель,
+                # нажимая «Подтвердить ПК», ходил по кругу (адверсарное ревью 06.12.2026).
+                return {'ok':False,'error':'У этого компьютера нет ключа подтверждения — это вход прежней версии. '
+                        'Попросите сотрудника войти на нём заново логином и паролем: появится заявка, которую вы подтвердите.'}
+            if device['kind']=='desktop' and not observed_pc:
                 return {'ok':False,'error':'Сверьте сотрудника и его компьютер лично; подтвердите эту проверку.'}
             if device['kind']=='desktop':
                 _approval_event(conn,acc['id'],device['id'],uid,actor,'pc_observation','approved',ip,'Employee and PC observed in person')

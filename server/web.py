@@ -6800,6 +6800,13 @@ async def _admin_import_json(request: web.Request) -> web.Response:
     )
     restore_manual_unassigned = body.get("restore_manual_unassigned", False)
     allow_soft_office_edits = body.get("allow_soft_office_edits", False)
+    office_choices = body.get("office_choices")
+    if office_choices is not None and not isinstance(office_choices, list):
+        return web.json_response(
+            {"blocked": True,
+             "error": "импорт заблокирован: office_choices должен быть списком"},
+            status=409,
+        )
     for option_name, option_value in (
         ("restore_manual_unassigned", restore_manual_unassigned),
         ("replace_current_visit_comments", replace_current_visit_comments),
@@ -6931,6 +6938,7 @@ async def _admin_import_json(request: web.Request) -> web.Response:
         restore_manual_unassigned=restore_manual_unassigned,
         replace_current_visit_comments=replace_current_visit_comments,
         allow_soft_office_edits=allow_soft_office_edits,
+        office_choices=body.get("office_choices"),
         expected_soft_office_effect_digest=body.get("expected_soft_office_effect_digest"),
         expected_auto_unassigned=expected_auto_unassigned,
         expected_auto_unassigned_digest=expected_auto_unassigned_digest,
@@ -7110,6 +7118,12 @@ async def _admin_import_preview_json(request: web.Request) -> web.Response:
         "replace_current_visit_comments", False
     )
     restore_manual_unassigned = body.get("restore_manual_unassigned", False)
+    if body.get("office_choices") is not None and not isinstance(body.get("office_choices"), list):
+        return web.json_response(
+            {"blocked": True,
+             "error": "предпросмотр заблокирован: office_choices должен быть списком"},
+            status=409,
+        )
     for option_name, option_value in (
         ("restore_manual_unassigned", restore_manual_unassigned),
         ("replace_current_visit_comments", replace_current_visit_comments),
@@ -7148,6 +7162,7 @@ async def _admin_import_preview_json(request: web.Request) -> web.Response:
         import_profile=body.get("import_profile", "hard"),
         preview_only=True,
         allow_soft_office_edits=body.get("allow_soft_office_edits", False),
+        office_choices=body.get("office_choices"),
         restore_manual_unassigned=restore_manual_unassigned,
         replace_current_visit_comments=replace_current_visit_comments,
     )

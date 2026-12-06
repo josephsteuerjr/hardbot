@@ -18,6 +18,13 @@ DEVICE_REVOKED_TEXT = ("Устройство не принято: токен о�
                        "мастер-ключом")
 BAD_KEY_TEXT = "Неверный мастер-ключ"
 ACCESS_REVOKED_TEXT = "Доступ этого пульта отозван на сервере. Войдите заново логином и паролем."
+# Двери, где человек вводит пароль: отказ сервер объясняет словами, и экран
+# показывает именно их («Неверный логин или пароль», «Слишком много неудачных
+# попыток…»), а не код ответа.
+PASSWORD_PATHS = ("/api/account/login", "/api/account/password")
+# Счётчик неудач сервер держит пять минут — ждать можно до пяти минут, а не минуту (ревью 06.12.2026).
+ADDRESS_LIMIT_TEXT = ("Сервер временно не пускает с этого адреса: слишком много попыток входа. "
+                      "Подождите до пяти минут и повторите.")
 
 
 class AccessRevoked(RuntimeError):
@@ -206,6 +213,17 @@ def request(base_url: str, method: str, path: str, body: dict | None = None, *,
             if device_token:
                 raise AccessRevoked(DEVICE_REVOKED_TEXT) from e
             raise RuntimeError(BAD_KEY_TEXT) from e
+        if e.code in (403, 429) and path in PASSWORD_PATHS:
+            try:
+                payload = _read_json(e)
+            except (ValueError, TypeError, OSError):
+                payload = None
+            if isinstance(payload, dict) and payload.get("ok") is False \
+                    and isinstance(payload.get("error"), str) and payload["error"]:
+                raise RuntimeError(payload["error"]) from e
+        if e.code == 429:
+            # Иной 429 — счётчик промахов по адресу (простой текст «too many attempts»).
+            raise RuntimeError(ADDRESS_LIMIT_TEXT) from e
         if e.code == 403 and device_token.startswith('account:'):
             # Так сервер отвечает, когда больше не принимает сам токен аккаунта
             # (отзыв, замена слота, отключение аккаунта), — а не «нет прав на

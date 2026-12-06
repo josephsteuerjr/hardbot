@@ -32,10 +32,10 @@ def test_delivery_to_personal_book_does_not_authorize_stale_master(world,monkeyp
 
 
 def test_explicit_soft_edit_requires_exact_fresh_preview_and_keeps_call_history(world,monkeypatch):
-    call(monkeypatch,'current',values={'soft_comment':'Current result'})
+    call(monkeypatch,'current',occurred_at=datetime.combine(db.workday.today()-timedelta(days=1),time(8),tzinfo=timezone.utc).timestamp()*1000,values={'soft_comment':'Current result'})
     current=_deliver_current()
     original=[dict(r) for r in db.calls_for_person('A')]
-    world[0].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='Office correction')
+    world[0].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='Office correction',excel_call_edited_on=db.workday.today().isoformat())
     args={'source_kind':db.IMPORT_SOURCE_PUBLISHED_MASTER,'allow_soft_office_edits':True}
     rejected=db.import_grid(grid(world),**args)
     assert rejected['blocked']
@@ -75,7 +75,7 @@ def test_soft_office_preview_is_bound_to_latest_call_event_even_for_same_values(
     first=call(monkeypatch,'first-attempt',occurred_at=stamp,values={'soft_comment':'Same current result'})
     assert first['applied']
     current=_deliver_current()
-    world[0].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='Office correction')
+    world[0].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='Office correction',excel_call_edited_on=db.workday.today().isoformat())
     options={'source_kind':db.IMPORT_SOURCE_PUBLISHED_MASTER,'allow_soft_office_edits':True}
     preview=db.import_grid(grid(world),preview_only=True,**options)
     later=call(monkeypatch,'later-attempt',occurred_at=stamp+60000,values={'soft_comment':'Same current result'})
@@ -85,17 +85,20 @@ def test_soft_office_preview_is_bound_to_latest_call_event_even_for_same_values(
     assert db.get_client('A')['soft_comment']=='Same current result'
 
 
-def test_person_sibling_effect_keeps_original_before_value(world,monkeypatch):
-    call(monkeypatch,'current',values={'soft_comment':'Original'})
+def test_person_sibling_same_correction_keeps_original_before_value(world,monkeypatch):
+    """Одинаковая правка обоих договоров человека проходит; «до» у обоих — результат звонка."""
+    call(monkeypatch,'current',occurred_at=datetime.combine(db.workday.today()-timedelta(days=1),time(8),tzinfo=timezone.utc).timestamp()*1000,values={'soft_comment':'Original'})
     current=_deliver_current()
     _deliver_current('B')
-    world[0].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='First correction')
-    world[1].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='Second correction')
+    today=db.workday.today().isoformat()
+    world[0].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='One correction',excel_call_edited_on=today)
+    world[1].update(soft_call_status='Нет контакта',soft_comm_date=current['_call_day'],soft_comment='One correction',excel_call_edited_on=today)
     preview=db.import_grid(grid(world),source_kind=db.IMPORT_SOURCE_PUBLISHED_MASTER,
                            allow_soft_office_edits=True,preview_only=True)
+    assert not preview['blocked']
     for cid in ('A','B'):
         effect=preview['soft_office_applied'][cid]['soft_comment']
-        assert effect['before']=='Original' and effect['after']=='Second correction'
+        assert effect['before']=='Original' and effect['after']=='One correction'
 
 
 def test_daily_dry_export_uses_employee_name_for_soft_profile(monkeypatch,tmp_path):

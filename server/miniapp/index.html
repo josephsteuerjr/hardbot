@@ -47,7 +47,7 @@ removePreviousLoginLink();
 if("serviceWorker" in navigator){
   window.addEventListener("load", function(){
     const mobile=location.pathname==="/mobile" || location.pathname.startsWith("/mobile/");
-    const worker=mobile?"/mobile/sw-36cfca637a656bd5.js":"/sw.js";
+    const worker=mobile?"/mobile/sw-fe98593ccfd73db7.js":"/sw.js";
     navigator.serviceWorker.register(worker,{scope:mobile?"/mobile/":"/",updateViaCache:"none"}).catch(function(){});
   });
 }
@@ -1712,7 +1712,7 @@ const PHOTO_MAX_BYTES=25*1024*1024;
 // Версия ЭТОЙ оболочки. Сервер отдаёт свою в meta.shellVersion, и если он
 // ушёл вперёд — приложение предложит обновиться само. Держать в синхроне с
 // sw.js: тест test_pwa_shell_lock не даст забыть.
-const SHELL_VERSION=119;
+const SHELL_VERSION=120;
 let LOGIN_GPS=null;
 const ORIGINAL_FETCH=window.fetch.bind(window);
 window.fetch=async(input,init)=>{
@@ -2396,7 +2396,9 @@ async function accountLogin(){
       return;
     }
     // 403 bad/disabled/no_gps и 429 locked приходят с готовым русским текстом.
-    authErr((j&&j.error)||("Вход не удался ("+r.status+"). Попробуйте ещё раз."));
+    // Иной 429 — простой текст: сервер перестал пускать этот адрес после многих неудач.
+    authErr((j&&j.error)||(r.status===429?"Сервер временно не пускает с этого адреса: слишком много попыток входа. Подождите до пяти минут и повторите."
+      :("Вход не удался ("+r.status+"). Попробуйте ещё раз.")));
   }catch(e){ authErr("Нет связи с сервером — попробуйте ещё раз."); }
   finally{ AUTH_BUSY=false; authBusy(false); }
 }
@@ -5849,7 +5851,7 @@ function dgAssignScreen(j,b){
 // только индексы в DG.links (апостроф в ФИО, см. правило вкладки выше).
 function dgAccountEntries(j,b){
   DG.accountEntries=(j.employees||j.entered||[]).slice();DG.entryResources=j.resources||{};
-  const all=DG.accountEntries,summary=j.summary||{},pending=all.reduce((n,r)=>n+(r.devices||[]).filter(d=>d.status==='pending').length,0);
+  const all=DG.accountEntries,summary=j.summary||{},pending=all.reduce((n,r)=>n+(r.devices||[]).filter(dgNeedsApproval).length,0);
   b.innerHTML=`<button class="back" onclick="dgGo('stats')">‹ к сводке</button>`+dgTop('Вход команды','Доступ и устройства')+
     `<div class="row2"><button class="box" onclick="DG.entryFilter='';dgAccountEntriesDraw()">В команде · ${all.length}</button><button class="box" onclick="DG.entryFilter='pending';dgAccountEntriesDraw()">Заявки · ${pending}</button><button class="box" onclick="DG.entryFilter='unregistered';dgAccountEntriesDraw()">Без профиля · ${summary.unregistered||0}</button><button class="box" onclick="DG.entryFilter='ready';dgAccountEntriesDraw()">С доступом · ${summary.ready||0}</button></div>
      <div class="row2"><button class="btn" onclick="dgLoad()">Обновить</button><button class="btn" onclick="dgEntryCopyLogins()">Скопировать логины</button></div>
@@ -5870,15 +5872,16 @@ function dgEntryRows(){
   return (DG.accountEntries||[]).map((row,i)=>({row,i})).filter(({row})=>{
     const text=accountSearchText([row.employee,row.username,row.office,accountEntryStatus(row),...(row.devices||[]).map(d=>d.label)].join(' '));
     if(!words.every(word=>text.includes(word))||DG.entryProduct&&!(row.products||[]).includes(DG.entryProduct))return false;
-    return !filter||filter==='ready'&&row.ready||filter==='pending'&&(row.devices||[]).some(d=>d.status==='pending')||filter==='attention'&&!row.ready||filter==='no_phone'&&!row.phone||filter==='no_desktop'&&!row.desktop||filter==='updates'&&(row.devices||[]).some(d=>d.update_available)||row.state===filter;
+    return !filter||filter==='ready'&&row.ready||filter==='pending'&&(row.devices||[]).some(dgNeedsApproval)||filter==='attention'&&!row.ready||filter==='no_phone'&&!row.phone||filter==='no_desktop'&&!row.desktop||filter==='updates'&&(row.devices||[]).some(d=>d.update_available)||row.state===filter;
   });
 }
+function dgNeedsApproval(d){return d.status==='pending'||d.needs_approval===true;}
 function dgAccountEntriesDraw(){
   const pending=$('team-entry-pending'),list=$('team-entry-list');if(!pending||!list)return;
   const rows=dgEntryRows();if($('team-entry-state'))$('team-entry-state').value=DG.entryFilter||'';
-  const waiting=rows.filter(({row})=>(row.devices||[]).some(d=>d.status==='pending'));
-  pending.innerHTML=waiting.length?'<h3>Ждут подтверждения</h3>'+waiting.map(({row,i})=>`<div class="box"><b>${esc(row.employee)}</b>${(row.devices||[]).map((d,k)=>d.status==='pending'?`<div class="lrow">${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'')}${row.can_approve?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:`<p class="muted">${esc(row.state_reason||'Подтверждает свой руководитель')}</p>`}</div>`:'').join('')}</div>`).join(''):'';
-  list.innerHTML=rows.map(({row,i})=>`<details class="lrow" ontoggle="if(this.open)dgEntryProfile(${i},this)"><summary><b>${esc(row.employee)}</b><div class="psub">${esc(row.username||'Профиль не создан')} · ${esc(row.office||'Офис не указан')}</div><div class="psub">${esc(accountEntryStatus(row))}</div><div class="psub">${['phone','desktop'].map(kind=>{const ds=(row.devices||[]).filter(d=>d.kind===kind);return (kind==='phone'?'Телефон':'ПК')+': '+(!ds.length?'нет заявки':ds.some(d=>d.status==='pending')?'ждёт подтверждения':'подтверждён');}).map(esc).join(' · ')}</div></summary><div data-entry-body><p class="muted">Загрузка профиля…</p></div></details>`).join('')||`<p class="muted">${(DG.accountEntries||[]).length?'Нет сотрудников по выбранным условиям.':'В области доступа нет сотрудников. Администратору нужно проверить состав команды, офис или направление руководителя.'}</p>`;
+  const waiting=rows.filter(({row})=>(row.devices||[]).some(dgNeedsApproval));
+  pending.innerHTML=waiting.length?'<h3>Ждут подтверждения</h3>'+waiting.map(({row,i})=>`<div class="box"><b>${esc(row.employee)}</b>${(row.devices||[]).map((d,k)=>dgNeedsApproval(d)?`<div class="lrow">${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'')}${row.can_approve?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:`<p class="muted">${esc(row.state_reason||'Подтверждает свой руководитель')}</p>`}</div>`:'').join('')}</div>`).join(''):'';
+  list.innerHTML=rows.map(({row,i})=>`<details class="lrow" ontoggle="if(this.open)dgEntryProfile(${i},this)"><summary><b>${esc(row.employee)}</b><div class="psub">${esc(row.username||'Профиль не создан')} · ${esc(row.office||'Офис не указан')}</div><div class="psub">${esc(accountEntryStatus(row))}</div><div class="psub">${['phone','desktop'].map(kind=>{const ds=(row.devices||[]).filter(d=>d.kind===kind);return (kind==='phone'?'Телефон':'ПК')+': '+(!ds.length?'нет заявки':ds.some(dgNeedsApproval)?'ждёт подтверждения':'подтверждён');}).map(esc).join(' · ')}</div></summary><div data-entry-body><p class="muted">Загрузка профиля…</p></div></details>`).join('')||`<p class="muted">${(DG.accountEntries||[]).length?'Нет сотрудников по выбранным условиям.':'В области доступа нет сотрудников. Администратору нужно проверить состав команды, офис или направление руководителя.'}</p>`;
 }
 function dgEntryInstruction(i){
   const row=DG.accountEntries[i],res=DG.entryResources||{};
@@ -5895,7 +5898,7 @@ async function dgEntryProfile(i,details){
     if(!details.isConnected||DG.seq!==seq||DG.accountEntries[i]?.employee!==name)return;
     const profile=result.employee;DG.accountEntries[i]=profile;
     const res=DG.entryResources||{};
-    const device=(d,k)=>`<div class="box"><b>${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'Устройство')}</b><div class="muted">${esc({active:'Подтверждён',pending:'Ждёт подтверждения',revoked:'Отозван'}[d.status]||d.status)}</div><div class="muted">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия не сообщалась')}</div><div class="muted">${d.last_seen?'Последняя связь: '+esc(dgWhen(d.last_seen)):'Связь не зафиксирована'}</div>${d.update_available?`<p>Доступно обновление ${esc(d.recommended_version)}. Сохраните работу и обновите приложение.</p>`:''}${profile.can_approve&&d.status==='pending'?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:''}${d.can_revoke?`<button class="btn" onclick="dgEntryRevoke(${i},${k},this)">Отозвать устройство</button>`:''}</div>`;
+    const device=(d,k)=>`<div class="box"><b>${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'Устройство')}</b><div class="muted">${esc(dgNeedsApproval(d)?'Нужно подтверждение руководителя':{active:'Подтверждён',pending:'Ждёт подтверждения',revoked:'Отозван'}[d.status]||d.status)}</div><div class="muted">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия не сообщалась')}</div><div class="muted">${d.last_seen?'Последняя связь: '+esc(dgWhen(d.last_seen)):'Связь не зафиксирована'}</div>${d.update_available?`<p>Доступно обновление ${esc(d.recommended_version)}. Сохраните работу и обновите приложение.</p>`:''}${profile.can_approve&&dgNeedsApproval(d)?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:''}${d.can_revoke?`<button class="btn" onclick="dgEntryRevoke(${i},${k},this)">Отозвать устройство</button>`:''}</div>`;
     const historyLabel=h=>({login:'Вход',login_failed:'Ошибка входа',account:'Профиль',device:'Устройство',phone_identity:'Сверка телефона',pc_observation:'Сверка ПК',password_reset:'Сброс пароля',owner_password_reset:'Сброс администратором',password:'Смена пароля',logout:'Выход'}[h.action||h.kind]||h.action||h.kind);
     details.querySelector('[data-entry-body]').innerHTML=`<p>${esc(profile.state_reason||'')}</p>${profile.username?`<p>Логин: <b>${esc(profile.username)}</b> <button class="btn" onclick="dgCopyText(DG.accountEntries[${i}].username)">Копировать логин</button></p>`:''}<button class="btn" onclick="dgEntryInstruction(${i})">Скопировать инструкцию входа</button>
       ${(profile.products||[]).filter(p=>res.downloads?.[p]).map(p=>`<p><a href="${esc(res.downloads[p].url)}" target="_blank" rel="noreferrer">Установщик ${p==='hard'?'Хард':'Софт'} ${esc(res.downloads[p].version)}</a></p>`).join('')}
@@ -5959,7 +5962,7 @@ async function dgApproveAccountDevice(i,k,button){
   if($("accountapprovesheet")) return;
   if(button.disabled) return;
   const row=(DG.accountEntries||[])[i],device=row?.devices?.[k];
-  if(!device || !row.can_approve || device.status!=="pending") return;
+  if(!device || !row.can_approve || !dgNeedsApproval(device)) return;
   const message=device.kind==="desktop"
     ? "Вы лично видите "+row.employee+" за указанным компьютером и сверили ФИО? Прежний ПК будет отключён."
     : "Вы сверили личность сотрудника "+row.employee+" и подтверждаете его телефон? Прежний телефон будет отключён. Компьютер не требуется.";

@@ -9,7 +9,7 @@ const pcProof = require('./mock-pc-proof.cjs')();
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hard-manager-account-'));
 const root = path.resolve(__dirname, '..');
 let role = 'manager', action = 'ok_pending', pending = true, mustChange = false, bypassRoleGate = false;
-let requests = [], hold = null;
+let requests = [], hold = null, refusal = null;
 const electron = {
   app: { getPath: () => temp },
   safeStorage: {
@@ -28,6 +28,9 @@ const electron = {
       assert.equal(body.audience, 'manager');
       assert.equal(body.device.kind, 'desktop');
       assert.match(body.device.fp, /^[a-f0-9]{64}$/);
+      // A scripted refusal of the entrance: JSON with a reason, or a plain text (the address counter).
+      if (refusal) { const r = refusal; return r.text !== undefined ? new Response(r.text, { status: r.status })
+        : Response.json(r.body, { status: r.status }); }
       if (!bypassRoleGate && !['manager', 'security', 'full'].includes(role))
         return Response.json({ action: 'blocked', error: 'role_mismatch' }, { status: 403 });
       return Response.json({ action, token: 'account-' + role, uid: 101, role,
@@ -86,6 +89,22 @@ function load(name) {
     assert.equal(store.readToken(), 'legacy-manager');
   }
   bypassRoleGate = false;
+  // 06.12.2026: a refusal must name its real cause — the account is locked after wrong passwords
+  // (429 with the server's words), the address is out of attempts (plain-text 429), a wrong password.
+  const LOCKED = 'Слишком много неудачных попыток. Повторите через 15 минут.';
+  for (const [answer, expected] of [
+    [{ status: 429, body: { ok: false, action: 'locked', error: LOCKED } }, LOCKED],
+    [{ status: 429, text: 'too many attempts' }, 'с этого адреса'],
+    [{ status: 403, body: { ok: false, action: 'bad', error: 'Неверный логин или пароль.' } }, 'Неверный логин или пароль.'],
+  ]) {
+    refusal = answer;
+    const refused = await net.accountManagerLogin('https://synthetic.invalid', 'synthetic', 'password');
+    assert.equal(refused.ok, false);
+    assert.equal(refused.status, answer.status);
+    assert.ok(refused.text.includes(expected), refused.text);
+    assert.equal(store.readToken(), 'legacy-manager');
+  }
+  refusal = null;
   role = 'manager'; mustChange = true;
   let result = await net.accountManagerLogin('https://synthetic.invalid', 'synthetic', 'password');
   assert.equal(result.ok, true);

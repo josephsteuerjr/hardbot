@@ -37,6 +37,7 @@ if str(APP_DIR.parent) not in sys.path:
     sys.path.insert(0, str(APP_DIR.parent))
 
 from pult.core import api as api_client  # noqa: E402
+from pult.core import enrichment_wait as ew  # noqa: E402
 from pult.core import devices as dv  # noqa: E402
 from pult.core.settings import Settings, active_profile, load_settings  # noqa: E402
 
@@ -665,10 +666,31 @@ def route(path: str, body: dict):
     return desk_registry.route(path, body, admin=admin, start_job=durable_start, settings=_settings)
 
 
+def _wait_loop() -> None:
+    """Книги, занятые во время обогащения, дописываются сами, когда их закроют.
+
+    Раз в RETRY секунд проходим лист ожидания: первая свободная книга, до которой
+    дошла очередь (старые первыми), пишется обычной задачей — одна задача за раз,
+    как и всё в пульте; занятая не задерживает остальные. Лист переживает
+    перезапуск пульта."""
+    from pult import desk_registry
+
+    while True:
+        time.sleep(ew.RETRY_SECONDS)
+        try:
+            waits = ew.Waits(job_journal())
+            profile = job_profile()
+            # Содержимое разбирается только у книги, до которой дошла очередь.
+            desk_registry.wait_pass(admin, start_job, _settings, waits, profile)
+        except Exception:  # noqa: BLE001 — фоновый поток не должен умирать
+            traceback.print_exc()
+
+
 def main() -> None:
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     print(f"HARD-BACKEND {srv.server_address[1]} {SECRET}", flush=True)
     threading.Thread(target=_mail_loop, daemon=True, name="mail").start()
+    threading.Thread(target=_wait_loop, daemon=True, name="enrichment-wait").start()
     srv.serve_forever()
 
 

@@ -90,10 +90,25 @@ function troubleOf(err: unknown): ApiResult {
   return { ok: false, status: 0, kind: "offline", text: OFFLINE };
 }
 
+// Сервер отвечает так простым текстом (без пояснения), когда с одного адреса
+// стало слишком много неудачных попыток; «проверьте логин и пароль» здесь вводит в заблуждение.
+// Счётчик неудач сервер держит пять минут — ждать можно до пяти минут, а не минуту (ревью 06.12.2026).
+const TOO_MANY_FROM_ADDRESS_TEXT = "Сервер временно не пускает с этого адреса: слишком много попыток входа. Подождите до пяти минут и повторите.";
+
 async function errorCode(res: Response): Promise<string> {
   try {
     const t = await res.text();
     try { const data = JSON.parse(t) as { message?: string; error?: string }; return String(data.message || data.error || t); } catch { return t; }
+  } catch {
+    return "";
+  }
+}
+
+/** Что сервер объяснил словами в JSON (error или message); пусто, если тело — не JSON или без пояснения. */
+async function serverReason(res: Response): Promise<string> {
+  try {
+    const data = JSON.parse(await res.text()) as { message?: string; error?: string } | null;
+    return String((data && (data.message || data.error)) || "");
   } catch {
     return "";
   }
@@ -307,7 +322,9 @@ export async function accountManagerLogin(server: string, username: string, pass
   } catch (err) { return current() ? proofRefusal(err) ?? troubleOf(err) : changedAuthority(); }
   if (!current()) return changedAuthority();
   if (!res.ok) {
-    const code = await errorCode(res);
+    // 429 бывает двух родов: аккаунт закрыт после неверных паролей (сервер объясняет словами в JSON)
+    // и исчерпан счётчик промахов по адресу (простой текст) — показывать настоящую причину.
+    const code = res.status === 429 ? (await serverReason(res)) || TOO_MANY_FROM_ADDRESS_TEXT : await errorCode(res);
     return current() ? { ok: false, status: res.status, kind: "forbidden",
       text: code || "Не удалось войти. Проверьте логин и пароль." } : changedAuthority();
   }
@@ -500,7 +517,7 @@ export async function accountLogin(server: string, username: string, password: s
     const data = await res.json().catch(() => null) as { error?: string } | null;
     if (!current()) return changedAuthority();
     return { ok: false, status: res.status, kind: res.status === 429 ? "server" : "forbidden",
-      text: data?.error || "Не удалось войти. Проверьте логин и пароль." };
+      text: data?.error || (res.status === 429 ? TOO_MANY_FROM_ADDRESS_TEXT : "Не удалось войти. Проверьте логин и пароль.") };
   }
   if (!res.ok) return { ok: false, status: res.status, kind: "server", text: `Сервер ответил ошибкой ${res.status}.` };
   const data = (await res.json().catch(() => null)) as

@@ -76,4 +76,4 @@ def test_navigation_serves_the_cached_shell_and_caches_only_a_whole_one():
 def test_the_mobile_scope_worker_is_the_same_script():
     """Рабочий шлюз отдаёт PWA на / и на /mobile/; вторая область — своя копия sw.js.
     Копии расходились молча: проверка одного файла не покрывала вторую."""
-    assert (MINIAPP / 'sw.js').read_bytes() == (MINIAPP / 'sw-36cfca637a656bd5.js').read_bytes()
+    assert (MINIAPP / 'sw.js').read_bytes() == (MINIAPP / 'sw-fe98593ccfd73db7.js').read_bytes()

@@ -12,7 +12,9 @@ const st = {
   tab: "import" as "import" | "enrich" | "columns" | "export" | "recalled",
   imp: null as any, sel: new Set<string>(), comments: false, preview: null as any, applied: null as any,
   impQuery: "", impFilter: "all", impSort: "name", excludedIds: "", impError: "",
+  conflicts: [] as any[], choices: {} as Record<string, string>,
   enr: null as any, matched: [] as any[], enrSel: new Set<string>(), since: "", until: "", check: null as any, decisions: {} as Record<string, string>, applyRes: null as any,
+  waits: [] as any[], waitsLost: [] as any[],
   cols: null as any, colDecisions: [] as any[], scan: null as any,
   expEmps: [] as any[], expSel: new Set<string>(), expSince: "", expUntil: "",
   rec: null as any, recEmp: "",
@@ -96,6 +98,7 @@ async function importTab(el: HTMLElement) {
       <div class="toolbar"><button class="btn primary" data-preview ${st.sel.size ? "" : "disabled"}>Предпросмотр выбранных (${n(st.sel.size)})</button>
         <button class="btn" data-apply ${st.preview && !st.preview.error ? "" : "disabled"}>${esc(st.preview?.apply || "Применить импорт")}</button>
         <span class="muted" id="imp-log"></span></div>
+      ${st.conflicts.length ? conflictsHtml() : ""}
       ${st.preview ? (st.preview.error ? `<div class="notice err" style="white-space:pre-line"><span class="grow">${esc(st.preview.error)}</span></div>`
         : `${pairs(st.preview.pairs)}<div class="notice" style="white-space:pre-line;margin-top:12px"><span class="grow">${esc((st.preview.notes || []).join("\n"))}</span></div>`) : ""}
       ${st.applied ? `${pairs(st.applied.pairs)}<div class="notice" style="white-space:pre-line;margin-top:12px"><span class="grow">${esc((st.applied.notes || []).join("\n"))}</span></div>` : ""}` : ""}`;
@@ -124,7 +127,7 @@ async function importTab(el: HTMLElement) {
       // остаётся в подписи.
       st.imp = null; st.sel = new Set(); st.impError = `Файл не разобран: ${(e as Error).message}`; invalidate(); redraw(); return;
     }
-    st.impError = ""; st.sel = new Set(st.imp.selected); st.comments = false; invalidate(); redraw();
+    st.impError = ""; st.sel = new Set(st.imp.selected); st.comments = false; st.conflicts = []; st.choices = {}; invalidate(); redraw();
   }));
   el.querySelector<HTMLSelectElement>("[data-profile]")?.addEventListener("change", guard(async () => {
     st.imp=await local("/reg/select", {profile:(el.querySelector("[data-profile]") as HTMLSelectElement).value});
@@ -147,12 +150,29 @@ async function importTab(el: HTMLElement) {
     el.querySelector<HTMLButtonElement>('[data-apply]')?.setAttribute('disabled','');
   });
   const body = () => ({ selected: [...st.sel], full: true, restore_manual: true, replace_comments: st.comments, soft_edits: true,
-    exclude_contracts: st.excludedIds.split(/[\r\n,;]+/).map(x=>x.trim()).filter(Boolean) });
+    exclude_contracts: st.excludedIds.split(/[\r\n,;]+/).map(x=>x.trim()).filter(Boolean),
+    office_choices: Object.entries(st.choices).map(([key, winner]) => { const [call, field] = JSON.parse(key); return { call, field, winner }; }) });
   const logEl = () => el.querySelector("#imp-log")!;
   el.querySelector("[data-preview]")?.addEventListener("click", guard(async () => {
     invalidate(); logEl().textContent = "Проверяю…";
     st.preview = await job("/reg/preview", body(), (s) => { logEl().textContent = s; });
-    toast(st.preview.error ? "Импорт не прошёл" : `Предпросмотр готов: будет снято ${n(st.preview.unassigned)}`);
+    if (st.preview.conflicts) {
+      // Споры вернулись: выбор сбрасываем только по тем, которых в новом списке нет.
+      const known = new Set(st.preview.conflicts.map((c: any) => JSON.stringify([c.call, c.field])));
+      st.conflicts = st.preview.conflicts;
+      st.choices = Object.fromEntries(Object.entries(st.choices).filter(([key]) => known.has(key)));
+    } else if (!st.preview.error) {
+      // Предпросмотр прошёл с этими решениями — запись должна уйти с теми же, иначе она не совпадёт
+      // с предпросмотром. Список споров убираем, выбор держим до другой книги.
+      st.conflicts = [];
+    }
+    toast(st.preview.error ? (st.preview.conflicts ? `Нужно решить споров: ${n(st.conflicts.length)}` : "Импорт не прошёл")
+      : `Предпросмотр готов: будет снято ${n(st.preview.unassigned)}`);
+    redraw();
+  }));
+  el.querySelectorAll<HTMLInputElement>("[data-oc]").forEach((radio) => radio.addEventListener("change", () => {
+    st.choices[radio.dataset.oc!] = radio.dataset.ocW!; st.preview = null;
+    el.querySelector<HTMLButtonElement>('[data-apply]')?.setAttribute("disabled", "");
     redraw();
   }));
   el.querySelector("[data-apply]")?.addEventListener("click", guard(async () => {
@@ -163,7 +183,60 @@ async function importTab(el: HTMLElement) {
   }));
 }
 
+const conflictKey = (c: any): string => JSON.stringify([c.call, c.field]);
+
+/** Спорные офисные правки одного звонка: по каждой — какое значение записать всему звонку. */
+function conflictsHtml(): string {
+  const left = st.conflicts.filter((c) => !st.choices[conflictKey(c)]).length;
+  return `<div class="section"><div class="section-head"><h2 class="section-title">Разные правки одного звонка — решите, что записать (${n(st.conflicts.length)})</h2></div>
+    ${note("Один звонок идёт нескольким договорам клиента, а в файле у этих договоров разные значения одного поля. Выберите по каждому спору, какое значение записать всем договорам этого звонка, и снова нажмите «Предпросмотр»." +
+      (left ? ` Осталось решить: ${n(left)}.` : " Все споры решены."))}
+    <div style="max-height:340px;overflow:auto;border-top:var(--lw) solid var(--line)">${st.conflicts.map((c, index) => {
+      const key = conflictKey(c), picked = st.choices[key];
+      return `<div class="list-row" style="padding:8px 4px;cursor:default"><span class="grow"><span class="nm">${esc(c.client)}${c.birth_date ? ` · ДР ${esc(c.birth_date)}` : ""}</span>
+        <span class="muted"> · звонок ${esc(c.call_at)}</span><br><span class="sub">${esc(c.title)}</span>
+        <div class="toolbar" style="margin-top:4px;flex-wrap:wrap">${c.variants.map((v: any) => `<label class="list-row" style="cursor:pointer;padding:2px 8px">
+          <input type="radio" name="oc-${index}" data-oc="${esc(key)}" data-oc-w="${esc(v.contract_id)}" ${picked === v.contract_id ? "checked" : ""}>
+          <span>КД ${esc(v.contract_id)}: «${esc(v.value)}»</span></label>`).join("")}</div></span></div>`;
+    }).join("")}</div></div>`;
+}
+
 // ------------------------------------------------------------------ обогащение
+
+/** Книги, занятые во время записи: допишутся сами, когда их закроют в Excel;
+ *  под ними — те, что из листа так и не записались (устарели, ошибка), с причиной, и те,
+ *  что записаны без реестра доставленного (сервер не принял) — их новый прогон не нужен. */
+function waitsHtml(): string {
+  if (!st.waits.length && !st.waitsLost.length) return "";
+  const lost = st.waitsLost.length ? (() => {
+    const unsent = st.waitsLost.filter((w: any) => w.advice === "replay").length;
+    const unwritten = st.waitsLost.length - unsent;
+    const one = (count: number, single: string, many: string) => (count === 1 ? single : many);
+    const title = [unwritten ? `Не записано — ${n(unwritten)}` : "", unsent ? `реестр доставки не отправлен — ${n(unsent)}` : ""]
+      .filter(Boolean).join(" · ");
+    return `<div style="border-top:var(--lw) solid var(--line);padding:8px 4px" data-wlost><b>${title}</b>
+      ${unwritten ? `<p class="muted" style="margin:2px 0 6px">${one(unwritten, "Эта книга выбыла из листа ожидания и не была дописана. Запишите её новым прогоном.",
+        "Эти книги выбыли из листа ожидания и не были дописаны. Запишите их новым прогоном.")}</p>` : ""}
+      ${unsent ? `<p class="muted" style="margin:2px 0 6px">${one(unsent, "Эта книга дописана, но реестр доставленного на сервер не ушёл — отправьте его кнопкой.",
+        "Эти книги дописаны, но реестр доставленного на сервер не ушёл — отправьте его кнопкой.")}</p>` : ""}
+      ${st.waitsLost.map((w: any) => `<div class="list-row" style="padding:4px">
+        <span class="grow"><span class="nm">${esc(w.employee)}</span><span class="muted"> · ${esc(w.file)}</span><br><span class="sub">${esc(w.reason || "")}</span></span>
+        ${w.advice === "replay" ? `<button class="btn small" data-wreplay="${w.id}">Отправить реестр доставки</button>` : ""}</div>`).join("")}
+      <div style="padding:6px 0 2px;text-align:right"><button class="btn small" data-wlosthide>Больше не показывать</button></div></div>`;
+  })() : "";
+  if (!st.waits.length) return `<div class="section">${lost}</div>`;
+  // Свободная книга, которую пробовали недавно, ждёт своей очереди: следующая попытка — сами, без оператора.
+  const soon = (w: any) => !w.retry_in ? "свободна — сейчас допишется"
+    : `свободна — попробует ${w.retry_in >= 5400 ? "примерно через час" : w.retry_in >= 60 ? `через ${Math.round(w.retry_in / 60)} мин` : "через минуту"}`;
+  return `<div class="section"><div class="section-head"><h2 class="section-title">Ждут закрытия Excel — ${n(st.waits.length)}</h2></div>
+    ${note("Эти книги были открыты в Excel во время записи. Они допишутся сами, как только их закроют (пульт проверяет каждые 10 секунд). Можно закрыть книгу и дописать сразу или не записывать вовсе.")}
+    <div style="max-height:240px;overflow:auto;border-top:var(--lw) solid var(--line)">${st.waits.map((w: any) => `<div class="list-row" style="padding:8px 4px">
+      <span class="grow"><span class="nm">${esc(w.employee)}</span><span class="muted"> · ${esc(w.file)}</span><br>
+      <span class="sub">${w.busy ? `открыта${w.owner ? ` у ${esc(w.owner)}` : ""} — ждёт` : soon(w)}${w.attempts ? ` · попыток: ${n(w.attempts)}` : ""}</span>
+      ${w.last_reason ? `<br><span class="sub">Последняя попытка: ${esc(w.last_reason)}</span>` : ""}</span>
+      <button class="btn small" data-wnow="${w.id}" ${w.busy ? "disabled" : ""}>Дописать сейчас</button>
+      <button class="btn small" data-wforget="${w.id}">Не записывать</button></div>`).join("")}</div>${lost}</div>`;
+}
 
 function decisionKey(c: any): string { return JSON.stringify([c.book_path || "", c.contract_id, c.key]); }
 
@@ -178,6 +251,9 @@ function conflictTable(list: any[], decide: boolean, labels: Record<string, stri
 
 async function enrichTab(el: HTMLElement) {
   st.enr ||= await local("/enr/state");
+  const waits = await local("/enr/waits").then((r: any) => ({ waits: r.waits || [], lost: r.lost || [] }))
+    .catch(() => ({ waits: [] as any[], lost: [] as any[] }));
+  st.waits = waits.waits; st.waitsLost = waits.lost;
   if (!st.since && !st.until) { st.since = st.enr.since || ""; st.until = st.enr.until || ""; }
   const e = st.enr;
   const cols = e.conflict_columns as [string, string][];
@@ -206,6 +282,7 @@ async function enrichTab(el: HTMLElement) {
         <div class="toolbar" style="margin-top:8px"><button class="btn small" data-dall="file">Везде оставить как в книге</button><button class="btn small" data-dall="server">Везде записать сервер</button></div>
         ${conflictTable(st.check.conflicts, true, e.decision_labels, cols)}</div>` : ""}
       ${st.check.office.length ? `<div class="section"><div class="section-head"><h2 class="section-title">Правки офиса (${n(st.check.office.length)})</h2></div>${conflictTable(st.check.office, false, {}, cols)}</div>` : ""}` : ""}
+    ${waitsHtml()}
     ${st.applyRes ? `<div class="section"><div class="section-head"><h2 class="section-title">Итог записи</h2></div>
       <pre style="white-space:pre-wrap;font:13px/1.5 var(--mono);color:var(--ink-2)">${esc((st.applyRes.lines || []).join("\n"))}</pre>
       ${st.applyRes.ledger_error ? `<div class="notice err"><span class="grow">${esc(st.applyRes.ledger_error)}</span><button class="btn small" data-replay>Повторить отправку из квитанции</button></div>` : ""}</div>` : ""}`;
@@ -258,6 +335,20 @@ async function enrichTab(el: HTMLElement) {
     logEl().textContent = "Открываю книги…";
     st.applyRes = await job("/enr/apply", body, (s) => { logEl().textContent = s; });
     st.check = null; toast(st.applyRes.toast); redraw();
+  }));
+  el.querySelectorAll<HTMLButtonElement>("[data-wnow]").forEach((b) => b.addEventListener("click", guard(async () => {
+    await local("/enr/wait-now", { id: Number(b.dataset.wnow) }); redraw();
+  })));
+  el.querySelectorAll<HTMLButtonElement>("[data-wforget]").forEach((b) => b.addEventListener("click", guard(async () => {
+    if (!(await ask("Лист ожидания", "Не записывать эту книгу?", "Не записывать"))) return;
+    await local("/enr/wait-forget", { id: Number(b.dataset.wforget) }); redraw();
+  })));
+  el.querySelectorAll<HTMLButtonElement>("[data-wreplay]").forEach((b) => b.addEventListener("click", guard(async () => {
+    // Реестр доставленного этой книги: сервер не принял его во время дописывания.
+    const r = await job("/enr/replay", { id: Number(b.dataset.wreplay) }); toast(r.toast); redraw();
+  })));
+  el.querySelector("[data-wlosthide]")?.addEventListener("click", guard(async () => {
+    await local("/enr/lost-forget", {}); st.waitsLost = []; redraw();
   }));
   el.querySelector("[data-replay]")?.addEventListener("click", guard(async () => {
     const r = await job("/enr/replay", {}); toast(r.toast); st.applyRes.ledger_error = ""; redraw();

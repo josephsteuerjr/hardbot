@@ -493,9 +493,34 @@ def prepare_import(book: dict, picked: list[str], *, full_registry: bool = False
              "authoritative_employees": authoritative_employees}, proof_path)
 
 
+def office_conflict_view(report: dict) -> list[dict]:
+    """Спорные правки одного звонка — как их показать: клиент, поле, значения по договорам."""
+    from fields import BY_KEY
+    out = []
+    for item in report.get("office_conflicts") or []:
+        if not isinstance(item, dict) or not item.get("variants"):
+            continue
+        title = BY_KEY[item["field"]].title if item.get("field") in BY_KEY else str(item.get("field"))
+        out.append({
+            "call": item.get("call"), "field": item.get("field"), "title": title,
+            "client": str(item.get("client") or "—"), "birth_date": item.get("birth_date") or "",
+            "call_at": str(item.get("call_at") or "")[:16].replace("T", " "),
+            "variants": [{"contract_id": str(v["contract_id"]), "value": str(v["value"])}
+                         for v in item["variants"]],
+        })
+    return out
+
+
+def office_choices(decisions: dict) -> list[dict]:
+    """Выбор оператора по спорам — в теле импорта."""
+    return [{"call": call, "field": field, "winner": winner}
+            for (call, field), winner in decisions.items()]
+
+
 def preview_body(prepared: dict, *, full_registry: bool, restore_manual: bool,
-                 replace_current_comments: bool, allow_soft_office_edits: bool = False) -> dict:
-    return {
+                 replace_current_comments: bool, allow_soft_office_edits: bool = False,
+                 office_choices: list | None = None) -> dict:
+    body = {
         "data_exchange_contract": enrich.DATA_EXCHANGE_CONTRACT,
         "source_kind": prepared["source_kind"],
         "source_proof": prepared["source_proof"],
@@ -509,6 +534,9 @@ def preview_body(prepared: dict, *, full_registry: bool, restore_manual: bool,
         "replace_current_visit_comments": replace_current_comments,
         "allow_soft_office_edits": allow_soft_office_edits,
     }
+    if office_choices:
+        body["office_choices"] = office_choices
+    return body
 
 
 def expected_from_preview(d: dict, body: dict) -> dict | str:

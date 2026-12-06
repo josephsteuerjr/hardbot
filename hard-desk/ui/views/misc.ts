@@ -86,8 +86,18 @@ const ENTERED_STATUS = (x: any) => (x.status === "active" ? "активен" : "
 let enteredQuery = "", enteredExpanded = false, enteredSelected = "";
 let enteredSequence = 0;
 
+// Заявка — не только «ожидает»: устройство может быть активно без личной сверки, и тогда
+// сотрудник всё равно ждёт (тот же критерий, что пропуск сотрудника; считает сервер).
+// Один критерий для списка, таблицы и карточки профиля: ревью 06.12.2026 поймало карточку,
+// где такое устройство называлось «Подтверждён».
+const isRequest=(d:any)=>d.status==='pending'||d.needs_approval===true;
+const DEVICE_STATE=(d:any)=>isRequest(d)?(d.status==='active'?'Нужно подтверждение руководителя':'Ждёт подтверждения'):'Подтверждён';
+
 function entryState(row: any): string {
   if (row.password_review_pending) return row.must_change_password ? "Сотрудник меняет временный пароль" : "Пароль: ждёт владельца";
+  // Сервер считает состояние одним критерием с пропуском сотрудника: «pending» здесь означает,
+  // что человек ждёт, даже если формально устройство активно.
+  if (row.state==="pending" && row.status==="active") return row.state_reason || "Ждёт подтверждения устройства";
   return ({active:"Доступ открыт",awaiting:"Ждёт подтверждения",disabled:"Доступ закрыт",blocked:"Заблокирован"} as Record<string,string>)[row.status] || row.status;
 }
 
@@ -95,7 +105,7 @@ function enteredDetails(root: HTMLElement, row: any, accountSession: boolean): v
   enteredSelected=row.username;
   const host=root.querySelector<HTMLElement>('#team-profile')!;
   host.innerHTML=`<section class="section"><h3>${esc(row.employee)}</h3><dl class="kv"><dt>Логин</dt><dd>${esc(row.username)}</dd><dt>Офис</dt><dd>${esc(row.office||'—')}</dd><dt>Доступ</dt><dd>${esc(entryState(row))}</dd></dl>
-    ${['phone','desktop'].map(kind=>`<h4>${kind==='phone'?'Телефон':'Компьютер'}</h4>${(row.devices||[]).filter((d:any)=>d.kind===kind).map((d:any)=>`<div class="list-row"><div class="grow"><b>${esc(d.label||'Устройство')}</b><div class="sub">${d.status==='active'?'Подтверждён':'Ждёт подтверждения'}${d.last_seen?' · '+esc(ago(d.last_seen)):''}</div><div class="sub">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия пока не сообщалась')}</div></div></div>`).join('')||'<p class="muted">Нет заявки</p>'}`).join('')}
+    ${['phone','desktop'].map(kind=>`<h4>${kind==='phone'?'Телефон':'Компьютер'}</h4>${(row.devices||[]).filter((d:any)=>d.kind===kind).map((d:any)=>`<div class="list-row"><div class="grow"><b>${esc(d.label||'Устройство')}</b><div class="sub">${esc(DEVICE_STATE(d))}${d.last_seen?' · '+esc(ago(d.last_seen)):''}</div><div class="sub">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия пока не сообщалась')}</div></div></div>`).join('')||'<p class="muted">Нет заявки</p>'}`).join('')}
     ${accountSession&&row.can_reset_password?'<button class="btn" data-team-reset>Сменить пароль</button>':''}
     <div data-reset-form></div></section>`;
   host.querySelector('[data-team-reset]')?.addEventListener('click',()=>{
@@ -125,8 +135,8 @@ async function drawEntered(root: HTMLElement, accountSession: boolean): Promise<
   const r=await api("/api/manager/entered");
   if(!root.isConnected||sequence!==enteredSequence)return;
   if(!r.ok){ root.innerHTML=problem(r.text || "Список заявок не загрузился."); return; }
-  const rows=(r.data?.entered || []).slice().sort((a:any,b:any)=>Number((b.devices||[]).some((d:any)=>d.status==='pending'))-Number((a.devices||[]).some((d:any)=>d.status==='pending')));
-  const pending=rows.flatMap((x:any)=>(x.devices||[]).filter((d:any)=>d.status==='pending').map((d:any)=>({row:x,device:d})));
+  const rows=(r.data?.entered || []).slice().sort((a:any,b:any)=>Number((b.devices||[]).some(isRequest))-Number((a.devices||[]).some(isRequest)));
+  const pending=rows.flatMap((x:any)=>(x.devices||[]).filter(isRequest).map((d:any)=>({row:x,device:d})));
   root.innerHTML=`<div class="section"><h2>Регистрация и устройства команды</h2>
     <div class="notice"><b>Как подтвердить вход</b><p>Сотрудник создаёт профиль или входит на телефоне либо в программе на ПК. Его заявка появится здесь. Сверьте ФИО и нажмите кнопку под заявкой.</p><p>Для заявки с компьютера лично проверьте сотрудника за этим ПК. Новый вход заменяет предыдущий в том же канале.</p></div>
     <h3>Ждут подтверждения: ${pending.length}</h3>
@@ -137,7 +147,7 @@ async function drawEntered(root: HTMLElement, accountSession: boolean): Promise<
     cols:[{key:"employee",title:"Сотрудник",value:x=>x.employee},{key:"username",title:"Логин",value:x=>x.username},{key:"office",title:"Офис",value:x=>x.office},
       {key:"status",title:"Доступ",value:entryState},
       {key:"devices",title:"Устройства и заявки",value:x=>(x.devices||[]).map((d:any)=>d.label).join(", "),html:x=>(x.devices||[]).map((d:any)=>
-        `<div class="list-row"><span>${esc(d.kind==="phone"?"Телефон":"Компьютер")}: ${esc(d.label)} · ${esc(d.status==="active"?"подтверждён":"ожидает")}</span>
+        `<div class="list-row"><span>${esc(d.kind==="phone"?"Телефон":"Компьютер")}: ${esc(d.label)} · ${esc(d.status==="active"?(d.needs_approval?"нужно подтверждение":"подтверждён"):"ожидает")}</span>
           </div>`).join("")}
       ,{key:'actions',title:'Профиль',value:()=>'',filter:false,html:x=>`<button class="btn small" data-team-profile="${esc(x.username)}">Открыть профиль</button>`}
     ]});table.setRows(rows);table.setQuery(enteredQuery);

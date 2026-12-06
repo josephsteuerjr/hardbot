@@ -60,6 +60,21 @@ app.whenReady().then(async () => {
     await until('![...document.querySelectorAll("[data-device]")].find(x=>x.dataset.device==="94")');
     assert.equal(await js('"gps_exception_minutes" in window.__account.requests.at(-1).body'),false);
     assert.equal(await js('window.__account.requests.some(r=>r.path==="/api/manager/account_phone_request")'),false);
+    // 06.12.2026, the owner's bug: the employee waits while the manager's list says «confirmed».
+    // An ACTIVE device without the manager's personal review is listed as a request and can be confirmed.
+    assert.equal(await js('[...document.querySelectorAll("[data-device]")].find(x=>x.dataset.device==="95")?.textContent'),'Подтвердить телефон');
+    await until('!![...document.querySelectorAll("[data-device]")].find(x=>x.dataset.device==="95")');
+    assert.equal(await js('document.querySelector("#entered-pending").textContent.includes("Сотрудник без сверки")'),true);
+    // The employee's profile card says the same (review 06.12.2026: the card called such a device «Подтверждён»).
+    await js('document.querySelector("#entered-all").open=true;document.querySelector("[data-team-profile=unreviewed]").click()');
+    assert.match(await js('document.querySelector("#team-profile").textContent'),/Сотрудник без сверки[\s\S]*Ждёт подтверждения устройства[\s\S]*Телефон без сверки[\s\S]*Нужно подтверждение руководителя/);
+    assert.equal(await js('document.querySelector("#team-profile .list-row").textContent.includes("Подтверждён")'),false);
+    await js('[...document.querySelectorAll("[data-device]")].find(x=>x.dataset.device==="95").click()');
+    await until('!!document.querySelector("#ask [data-yes]")');
+    await js('document.querySelector("#ask [data-yes]").click()');
+    await until('![...document.querySelectorAll("[data-device]")].find(x=>x.dataset.device==="95")');
+    assert.equal(await js('window.__account.requests.at(-1).body.observed_pc'),false);
+    assert.match(await js('document.querySelector("#team-profile").textContent'),/Доступ открыт[\s\S]*Подтверждён/);
     await js('document.querySelector("#entered-all").open=true;document.querySelector("[data-team-profile=foreign]").click()');
     assert.equal(await js('!!document.querySelector("[data-team-reset]")'),false);
     await js('document.querySelector("[data-team-profile=synthetic-staff]").click();document.querySelector("[data-team-reset]").click()');

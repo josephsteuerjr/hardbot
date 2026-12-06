@@ -29,6 +29,10 @@ window.hard.api = async (method, path, query, body) => {
       {id:91,kind:'desktop',label:'Рабочий ПК',status:window.__account.pcApproved?'active':'pending'},
       {id:94,kind:'phone',label:'Телефон без GPS',gps_present:false,status:window.__account.phoneApproved?'active':'pending'}]},
     {username:'foreign',employee:'Чужая команда',can_approve:false,devices:[{id:92,kind:'desktop',status:'pending'}]},
+    // 06.12.2026: the device is active but nobody reviewed the person — the employee waits, so it is a request.
+    {username:'unreviewed',employee:'Сотрудник без сверки',office:'Стенд',status:'active',can_approve:true,can_reset_password:true,
+      state:window.__account.unreviewedApproved?'ready':'pending',ready:!!window.__account.unreviewedApproved,devices:[
+      {id:95,kind:'phone',label:'Телефон без сверки',status:'active',needs_approval:!window.__account.unreviewedApproved}]},
     {username:'synthetic',employee:'Сам руководитель',can_approve:false,devices:[{id:93,kind:'desktop',status:'pending'}]}
   ]}};
   if(path==='/api/manager/account_reset') {
@@ -39,6 +43,7 @@ window.hard.api = async (method, path, query, body) => {
     window.__account.requests.push({path,method,body});
     if(body.device_id===91 && body.observed_pc===true)window.__account.pcApproved=true;
     else if(body.device_id===94 && !('gps_exception_reason' in body) && !('gps_exception_minutes' in body))window.__account.phoneApproved=true;
+    else if(body.device_id===95 && body.observed_pc===false)window.__account.unreviewedApproved=true;
     else throw Error('Unexpected approval payload: '+JSON.stringify(body));
     return {ok:true,status:200,data:{ok:true,active:true}};
   }

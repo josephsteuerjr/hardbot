@@ -57,6 +57,8 @@ def _state(row):
             'password_review', 'Подтвердите устройство после смены пароля сотрудником.')
     if any(d['status'] == 'pending' for d in row['devices']):
         return 'pending', 'Ожидает подтверждения устройства руководителем.'
+    if any(d.get('needs_approval') for d in row['devices']):
+        return 'pending', 'Устройство подтверждено без личной сверки: подтвердите сотрудника и устройство, чтобы открыть доступ.'
     if row['status'] != 'active':
         return 'awaiting', 'Профиль ожидает подтверждения; сотруднику нужно войти на устройстве.'
     if not row['devices']:
@@ -117,8 +119,13 @@ def snapshot(uid, manager, team, *, is_owner=False, shell_version=0):
                 recommended = DESKTOP_VERSIONS.get(product)
                 update = bool(client and ((client['source']=='pwa' and shell_version and client['shell_version']<shell_version)
                     or (client['source']=='desktop' and recommended and reported and reported<client_versions.protocol_version(recommended))))
+                # Устройство ждёт или активно без личной сверки руководителя: сотрудник ждёт,
+                # значит и здесь это заявка (тот же критерий, что пропуск сотрудника).
+                waits = bool(d['status'] in ('pending','active') and accounts.device_waits_for_review(conn,
+                    role=a['role'] if a else '', account_id=d['account_id'], device_id=d['id'],
+                    kind=d['kind'], approved_by=d['approved_by']))
                 safe_devices.append({k:d[k] for k in ('id','kind','label','status','first_seen','last_seen','approved_at')} | {
-                    'at':d['first_seen'], 'client':client, 'update_available':update,
+                    'at':d['first_seen'], 'client':client, 'update_available':update, 'needs_approval':waits,
                     'recommended_version':str(shell_version) if client and client['source']=='pwa' else recommended,
                     'can_revoke':reviewable})
             row = dict(key=key,employee=f['employee'],employee_id=f['employee_id'],
@@ -137,16 +144,18 @@ def snapshot(uid, manager, team, *, is_owner=False, shell_version=0):
             if row['locked_until'] and row['locked_until'] <= accounts._now():row['locked_until']=''
             row['state'],row['state_reason']=_state(row)
             row['ready']=bool(a and a['status']=='active' and not a['must_change_password'] and not a['password_review_pending']
-                              and not row['locked_until'] and any(d['status']=='active' for d in safe_devices))
+                              and not row['locked_until'] and any(d['status']=='active' for d in safe_devices)
+                              and not any(d['needs_approval'] for d in safe_devices))
             row['last_seen']=max((d['last_seen'] or '' for d in safe_devices),default='')
             for kind in ('phone','desktop'):
                 d=next((d for d in safe_devices if d['kind']==kind),None)
-                row[kind]=dict(label=d['label'],at=d['at'],confirmed=d['status']=='active') if d else None
+                row[kind]=dict(label=d['label'],at=d['at'],confirmed=d['status']=='active' and not d['needs_approval']) if d else None
             out.append(row)
     out.sort(key=lambda r:(r['state'] not in ('pending','password_review','awaiting'),db._name_key(r['employee'])))
     summary={k:sum(r['state']==k for r in out) for k in (
         'ready','unregistered','pending','password_change','password_review','awaiting','no_device','disabled','inactive','locked','identity_conflict')}
-    summary.update(total=len(out),ready=sum(r['ready'] for r in out),requests=sum(d['status']=='pending' for r in out for d in r['devices']),
+    summary.update(total=len(out),ready=sum(r['ready'] for r in out),
+                   requests=sum(d['status']=='pending' or d.get('needs_approval') for r in out for d in r['devices']),
                    without_phone=sum(not r['phone'] for r in out),without_desktop=sum(not r['desktop'] for r in out),
                    updates=sum(d['update_available'] for r in out for d in r['devices']))
     return dict(ok=True,employees=out,entered=[r for r in out if r['username']],summary=summary,

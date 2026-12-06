@@ -5180,6 +5180,56 @@ def person_key(row) -> tuple:
     return (row["client"] or "", "\x00договор:" + (row["contract_id"] or ""))
 
 
+OFFICE_CONFLICT_TEXT = ("Разные офисные исправления одного звонка у договоров одного клиента: "
+                        "разберите конфликт до импорта")
+OFFICE_CHOICE_UNUSED_TEXT = ("Выбор по спору не может быть применён: у договора-победителя нет правки по этому "
+                             "полю. Сделайте свежий предпросмотр и выберите заново.")
+# Экран требует решить все споры файла, значит лимит решений не должен быть ниже реального числа споров
+# (в отчёте около 330 байт на спор): 500 решений делали импорт файла с 501 спором невозможным.
+MAX_OFFICE_CHOICES = 5000
+
+
+def office_call_key(row) -> str:
+    """Ключ одного звонка Софта: оператор, момент звонка и человек."""
+    return json.dumps([row["responsible_soft"] or "", row["bot_call_at"], list(person_key(row))],
+                      ensure_ascii=False, separators=(",", ":"))
+
+
+def _office_choice_map(choices) -> tuple[dict, str | None]:
+    """Решения оператора по спорным правкам звонка: {(ключ звонка, поле): договор-победитель}."""
+    if choices is None:
+        return {}, None
+    if not isinstance(choices, list) or len(choices) > MAX_OFFICE_CHOICES:
+        return {}, f"импорт заблокирован: office_choices должен быть списком не длиннее {MAX_OFFICE_CHOICES}"
+    allowed = set(SOFT_SNAPSHOT_KEYS[:3]) | set(COMMON_RESULT_KEYS)
+    mapped = {}
+    for choice in choices:
+        call, field, winner = ((choice.get("call"), choice.get("field"), choice.get("winner"))
+                               if isinstance(choice, dict) else (None, None, None))
+        if (not isinstance(call, str) or not call or len(call) > 1000 or field not in allowed
+                or not isinstance(winner, str) or not winner or len(winner) > 128):
+            return {}, ("импорт заблокирован: каждый элемент office_choices должен содержать call "
+                        "(ключ звонка из отчёта), field (поле результата звонка) и winner (номер договора)")
+        mapped[(call, field)] = winner
+    return mapped, None
+
+
+def _office_conflict_add(store: dict, call_id: str, call_row, key: str, contracts: list[str],
+                         first_cid, first_value, cid, value) -> None:
+    """Спор одного поля одного звонка: какие договоры человека несут какие значения."""
+    item = store.get((call_id, key))
+    if item is None:
+        item = store[(call_id, key)] = {
+            "call": call_id, "client": call_row["client"], "birth_date": call_row["birth_date"],
+            "call_at": call_row["bot_call_at"], "field": key,
+            "contracts": sorted(contracts), "variants": []}
+    for contract_id, variant in ((first_cid, first_value), (cid, value)):
+        if not any(str(v["contract_id"]) == str(contract_id) and str(v["value"]) == str(variant)
+                   for v in item["variants"]):
+            item["variants"].append({"contract_id": contract_id, "value": variant})
+    item["variants"].sort(key=lambda v: str(v["contract_id"]))
+
+
 def _group_persons(rows: list[sqlite3.Row]) -> list[dict]:
     """Объединить договоры в людей по (ФИО, дата рождения)."""
     groups: dict[tuple, list] = {}
@@ -8591,6 +8641,7 @@ def import_grid(
     restore_manual_unassigned: bool = False,
     replace_current_visit_comments: bool = False,
     allow_soft_office_edits: bool = False,
+    office_choices: list | None = None,
     expected_soft_office_effect_digest: str | None = None,
     expected_auto_unassigned: int | None = None,
     expected_auto_unassigned_digest: str | None = None,
@@ -8693,6 +8744,11 @@ def import_grid(
               "office_cells": 0, "office_contracts": 0, "office_applied": {},
               "allow_soft_office_edits": allow_soft_office_edits,
               "soft_office_applied": {},
+              # Спорные правки одного звонка (у договоров одного клиента в файле
+              # разные значения одного поля): клиент, договоры и значения — чтобы
+              # пульт показал выбор, а не одну общую фразу.
+              "office_conflicts": [],
+              "office_choice_dropped": 0,   # правки, отброшенные выбором оператора (запомнены в журнале)
               "soft_office_effect_digest": hashlib.sha256(b"[]").hexdigest(),
               "office_by_key": {}, "protected_by_key": {},
               "office_promise_unparsed": 0,
@@ -8776,6 +8832,10 @@ def import_grid(
         return report
     if allow_soft_office_edits and not preview_only and expected_soft_office_effect_digest is None:
         report.update(blocked=True, error="Для офисных правок Софта нужен свежий предпросмотр точного множества замен")
+        return report
+    office_choice_map, choice_error = _office_choice_map(office_choices)
+    if choice_error:
+        report.update(blocked=True, error=choice_error)
         return report
 
     if (
@@ -9619,6 +9679,9 @@ def import_grid(
         fresh_overlays: dict[str, dict] = {}
         fresh_logs: dict[str, dict] = {}
         office_cids: set[str] = set()
+        office_conflicts: dict = {}
+        office_dropped: set = set()      # (звонок, поле), где выбор отбросил правку других строк
+        office_won: set = set()          # (звонок, поле), где договор-победитель сам принёс правку
         protected_cids: set[str] = set()
         isolated_call_cids: set[str] = set()
         comment_effect_rows: list[dict[str, str]] = []
@@ -9850,15 +9913,42 @@ def import_grid(
                         report["protected_cells"] += 1
                         protected_cids.add(cid)
                 if edits:
-                    office_cids.add(cid)
+                    call_id = office_call_key(call_row)
                     siblings = conn.execute("SELECT * FROM clients WHERE responsible_soft=? AND bot_call_at=?",
                                             (call_row["responsible_soft"], call_row["bot_call_at"])).fetchall()
-                    for sibling in siblings:
+                    person = [sibling for sibling in siblings if person_key(sibling) == person_key(call_row)]
+                    if verified_source["scope"] is not None:
+                        person = [sibling for sibling in person if sibling["contract_id"] in grouped]
+                    # Решение оператора по спору (office_choices): правка строки
+                    # договора-победителя идёт всему звонку, отличающиеся правки
+                    # остальных строк этого поля не идут. Решение действует, только
+                    # пока его договор есть среди строк этого звонка.
+                    chosen = {key: office_choice_map[(call_id, key)] for key in edits
+                              if (call_id, key) in office_choice_map
+                              and any(sibling["contract_id"] == office_choice_map[(call_id, key)] for sibling in person)}
+                    dropped = {key: value for key, value in edits.items() if key in chosen and chosen[key] != cid}
+                    edits = {key: value for key, value in edits.items()
+                             if key not in chosen or chosen[key] == cid}
+                    if dropped:
+                        # Проигравшее значение запоминаем в журнале значений строки, которая его
+                        # несла: иначе повторный импорт того же файла счёл бы его НОВОЙ офисной
+                        # правкой и молча откатил бы выбор оператора (адверсарное ревью 06.12.2026).
+                        conn.execute("UPDATE clients SET call_value_log=? WHERE contract_id=?",
+                                     (json.dumps(_call_log_add(_call_value_log(call_row), dropped), ensure_ascii=False), cid))
+                        report["office_choice_dropped"] += len(dropped)
+                        office_dropped.update((call_id, key) for key in dropped)
+                        # Строки звонка перечитываем: ниже журнал значений этих же строк дополняется.
+                        siblings = conn.execute("SELECT * FROM clients WHERE responsible_soft=? AND bot_call_at=?",
+                                                (call_row["responsible_soft"], call_row["bot_call_at"])).fetchall()
+                        person = [sibling for sibling in siblings if person_key(sibling) == person_key(call_row)]
+                        if verified_source["scope"] is not None:
+                            person = [sibling for sibling in person if sibling["contract_id"] in grouped]
+                if edits:
+                    office_cids.add(cid)
+                    # Правку по спорному полю несёт сам договор-победитель — выбор исполним.
+                    office_won.update((call_id, key) for key in edits if chosen.get(key) == cid)
+                    for sibling in person:
                         scid = sibling["contract_id"]
-                        if person_key(sibling) != person_key(call_row):
-                            continue
-                        if verified_source["scope"] is not None and scid not in grouped:
-                            continue
                         sibling_edits = {k:v for k,v in edits.items()
                                          if k not in COMMON_RESULT_KEYS or call_owns_field(sibling,k)}
                         if not sibling_edits:
@@ -9866,12 +9956,18 @@ def import_grid(
                         prior_effects = report["soft_office_applied"].get(scid, {})
                         incompatible = [key for key, value in sibling_edits.items()
                                         if key in prior_effects and str(prior_effects[key]["after"]) != str(value)]
-                        if incompatible:
-                            conn.rollback()
-                            report.update(blocked=True, office_conflicts=[{
-                                "contract_id": scid, "fields": sorted(incompatible)}],
-                                error="Разные офисные исправления одного звонка у договоров одного клиента: разберите конфликт до импорта")
-                            return report
+                        # Договор-победитель спорного поля заменяет уже внесённую правку.
+                        incompatible = [key for key in incompatible if chosen.get(key) != cid]
+                        for key in incompatible:
+                            _office_conflict_add(office_conflicts, call_id, call_row, key,
+                                                 [sibling_["contract_id"] for sibling_ in person],
+                                                 prior_effects[key].get("from") or scid,
+                                                 prior_effects[key]["after"], cid, sibling_edits[key])
+                        # Спорное поле в этот договор не пишем; сам спор соберём в отчёт
+                        # после разбора всего файла — за один проход будут видны все.
+                        sibling_edits = {k:v for k,v in sibling_edits.items() if k not in incompatible}
+                        if not sibling_edits:
+                            continue
                         merged_call = {**(bot_call_snapshot(sibling) or {}), **sibling_edits}
                         sets = ', '.join(f'"{k}"=?' for k in sibling_edits)
                         conn.execute(f"UPDATE clients SET {sets}, call_office_data=?, call_value_log=? WHERE contract_id=?",
@@ -9885,6 +9981,7 @@ def import_grid(
                                 "event_at": sibling["bot_call_at"],
                                 "before": (bot_call_snapshot(sibling) or {}).get(key)})
                             effect["after"] = value
+                            effect["from"] = cid
                     # Эти значения уже прошли свой шлюз, Хард их повторно не судит.
                     for key, value in edits.items():
                         data[key] = value
@@ -10191,6 +10288,22 @@ def import_grid(
                          workday.today().isoformat()),
                     )
                     report["extra_cells"] += 1
+        if office_conflicts:
+            # Спор одного звонка не решается за оператора: весь импорт откатывается,
+            # а список споров (клиент, договоры, значения) уходит с отчётом. Пульт
+            # покажет выбор и пришлёт его как office_choices.
+            conn.rollback()
+            report.update(blocked=True, office_conflicts=list(office_conflicts.values()),
+                          error=OFFICE_CONFLICT_TEXT)
+            return report
+        idle_choices = office_dropped - office_won
+        if idle_choices:
+            # Выбор отбросил чужие правки поля, а сам договор-победитель правки по этому полю не принёс
+            # (её нет в файле или она не прошла якорь): молча терять правки нельзя — отказ с объяснением.
+            conn.rollback()
+            report.update(blocked=True, office_choices_unused=sorted({"|".join(key) for key in idle_choices}),
+                          error=OFFICE_CHOICE_UNUSED_TEXT)
+            return report
         report["office_contracts"] = len(office_cids)        # договоры, не строки
         report["protected_contracts"] = len(protected_cids)
         report["isolated_call_contracts"] = len(isolated_call_cids)
