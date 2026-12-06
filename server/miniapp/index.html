@@ -47,7 +47,7 @@ removePreviousLoginLink();
 if("serviceWorker" in navigator){
   window.addEventListener("load", function(){
     const mobile=location.pathname==="/mobile" || location.pathname.startsWith("/mobile/");
-    const worker=mobile?"/mobile/sw-9164a69ca9aa002f.js":"/sw.js";
+    const worker=mobile?"/mobile/sw-36cfca637a656bd5.js":"/sw.js";
     navigator.serviceWorker.register(worker,{scope:mobile?"/mobile/":"/",updateViaCache:"none"}).catch(function(){});
   });
 }
@@ -684,8 +684,6 @@ const I18N = {
     dgerr:"Не удалось загрузить сводку", dggone:"Доступ к сводке отозван",
     dggoneemp:"Сотрудник больше не в вашей команде",
     freenavfail:"Адрес не распознан",freenavrough:"Точность: только до района",
-    voice:"Надиктовать",voicestop:"Стоп — распознать",voicewait:"Распознаю…",voicefail:"Не распозналось, попробуйте ещё",voiceunavail:"Голос временно недоступен — введите комментарий вручную",
-    voiceoff:"Распознавание речи не подключено — введите комментарий вручную",
     comment:"Комментарий",extraFields:"Из реестра",historicalComment:"Историчный комментарий выезда",tips:"Доп. адрес / доп. номер",lastvisit:"Последний выезд",
     status:"Статус",saved:"Сохранено",none:"Точка не задана",geook:"Точка проверена",
     nocl:"За вами пока никто не закреплён",photos:"Фото",contracts:"Договоры",promise:"Обещания",born:"Дата рождения",
@@ -694,7 +692,7 @@ const I18N = {
     setmark:"Поставить метку",marks:"Метки",map:"Карта",onmap:"на карте",newmark:"Новая метка",mlabel:"Подпись: что это / кто (необязательно)",
     marksaved:"Метка сохранена",nomarks:"Меток пока нет",getloc:"Определяю точку…",standalone:"свободная метка",
     nogeo:"Не получилось определить геолокацию — включите доступ или введите координаты.",
-    navtab:"Навигатор", navph:"Адрес или координаты", navgo:"Проехать", notes:"Заметки", noteph:"Записать для себя — что не влезло в форму", noteadd:"Записать", notesaved:"Заметка сохранена", nonotes:"Заметок пока нет", mehere:"Вы здесь", openmap:"Открыть карту", voiceother:"Записано в карточку, где вы говорили", pendingtitle:"Заявка отправлена", pendingwhy:"За этим сотрудником уже закреплено другое устройство. Руководитель подтвердит — и вы начнёте работать.", pendingwrong:"Выбрали не своё ФИО? Скажите руководителю — поправит он, сменить самому нельзя.", notecase:"Заметка по кейсу", geoon:"Включить геопозицию", geowhy:"Нужна, чтобы отметить, что вы были на адресе",
+    navtab:"Навигатор", navph:"Адрес или координаты", navgo:"Проехать", notes:"Заметки", noteph:"Записать для себя — что не влезло в форму", noteadd:"Записать", notesaved:"Заметка сохранена", nonotes:"Заметок пока нет", mehere:"Вы здесь", openmap:"Открыть карту", pendingtitle:"Заявка отправлена", pendingwhy:"За этим сотрудником уже закреплено другое устройство. Руководитель подтвердит — и вы начнёте работать.", pendingwrong:"Выбрали не своё ФИО? Скажите руководителю — поправит он, сменить самому нельзя.", notecase:"Заметка по кейсу", geoon:"Включить геопозицию", geowhy:"Нужна, чтобы отметить, что вы были на адресе",
     geowait:"Определяю…", geook:"Геопозиция включена",
     geodenied:"Доступ к геопозиции запрещён. Включите его в настройках телефона для этого приложения.",
     geonosignal:"Сигнал не поймался. Выйдите из помещения и попробуйте ещё раз.",
@@ -753,8 +751,6 @@ const I18N = {
     dgerr:"Hisobot yuklanmadi", dggone:"Hisobotga ruxsat bekor qilindi",
     dggoneemp:"Xodim endi jamoangizda emas",
     freenavfail:"Manzil topilmadi",freenavrough:"Aniqlik: faqat tuman darajasida",
-    voice:"Ovozli izoh",voicestop:"To‘xtatish",voicewait:"Aniqlanmoqda…",voicefail:"Bo‘lmadi, yana urinib ko‘ring",voiceunavail:"Ovoz vaqtincha ishlamayapti — izohni qo‘lda kiriting",
-    voiceoff:"Nutqni aniqlash ulanmagan — izohni qo‘lda kiriting",
     comment:"Izoh",extraFields:"Reyestrdan",historicalComment:"Oldingi tashriflar izohi",tips:"Qo‘shimcha manzil / raqam",lastvisit:"Oxirgi chiqish",
     status:"Holat",saved:"Saqlandi",none:"Nuqta yo‘q",geook:"Nuqta tekshirildi",
     nocl:"Sizga hali mijoz biriktirilmagan",photos:"Rasm",contracts:"Shartnomalar",promise:"Va’dalar",born:"Tug‘ilgan sana",
@@ -763,7 +759,7 @@ const I18N = {
     setmark:"Nuqta qo‘yish",marks:"Nuqtalar",map:"Xarita",onmap:"xaritada",newmark:"Yangi nuqta",mlabel:"Izoh: bu nima / kim (ixtiyoriy)",
     marksaved:"Nuqta saqlandi",nomarks:"Hozircha nuqta yo‘q",getloc:"Nuqta aniqlanmoqda…",standalone:"erkin nuqta",
     nogeo:"Geolokatsiyani aniqlab bo‘lmadi — ruxsat bering yoki koordinatani kiriting.",
-    navtab:"Navigator", navph:"Manzil yoki koordinata", navgo:"Borish", notes:"Eslatmalar", noteph:"O‘zingiz uchun yozib qo‘ying", noteadd:"Yozib qo‘yish", notesaved:"Eslatma saqlandi", nonotes:"Hozircha eslatma yo‘q", mehere:"Siz shu yerdasiz", openmap:"Xaritani ochish", voiceother:"Siz gapirgan kartaga yozildi", pendingtitle:"Ariza yuborildi", pendingwhy:"Bu xodimga boshqa qurilma biriktirilgan. Rahbar tasdiqlaydi va siz ishni boshlaysiz.", pendingwrong:"F.I.Sh. noto‘g‘ri tanlandimi? Rahbarga ayting — o‘zingiz o‘zgartira olmaysiz.", notecase:"Ish bo‘yicha eslatma", geoon:"Geolokatsiyani yoqish", geowhy:"Manzilda bo‘lganingizni tasdiqlash uchun kerak",
+    navtab:"Navigator", navph:"Manzil yoki koordinata", navgo:"Borish", notes:"Eslatmalar", noteph:"O‘zingiz uchun yozib qo‘ying", noteadd:"Yozib qo‘yish", notesaved:"Eslatma saqlandi", nonotes:"Hozircha eslatma yo‘q", mehere:"Siz shu yerdasiz", openmap:"Xaritani ochish", pendingtitle:"Ariza yuborildi", pendingwhy:"Bu xodimga boshqa qurilma biriktirilgan. Rahbar tasdiqlaydi va siz ishni boshlaysiz.", pendingwrong:"F.I.Sh. noto‘g‘ri tanlandimi? Rahbarga ayting — o‘zingiz o‘zgartira olmaysiz.", notecase:"Ish bo‘yicha eslatma", geoon:"Geolokatsiyani yoqish", geowhy:"Manzilda bo‘lganingizni tasdiqlash uchun kerak",
     geowait:"Aniqlanmoqda…", geook:"Geolokatsiya yoqildi",
     geodenied:"Geolokatsiyaga ruxsat yo‘q. Telefon sozlamalarida shu ilova uchun yoqing.",
     geonosignal:"Signal yo‘q. Ko‘chaga chiqib, yana urinib ko‘ring.",
@@ -822,8 +818,6 @@ const I18N = {
     dgerr:"Ҳисобот бор нашуд", dggone:"Дастрасӣ ба ҳисобот бекор шуд",
     dggoneemp:"Корманд дигар дар дастаи шумо нест",
     freenavfail:"Нишонӣ шинохта нашуд",freenavrough:"Дақиқӣ: танҳо то ноҳия",
-    voice:"Гуфтан",voicestop:"Ист — шинохт",voicewait:"Шинохта истодааст…",voicefail:"Нашуд, боз кӯшиш кунед",voiceunavail:"Овоз муваққатан дастнорас аст — шарҳро дастӣ нависед",
-    voiceoff:"Шинохти нутқ пайваст нест — шарҳро дастӣ нависед",
     comment:"Шарҳ",extraFields:"Аз феҳрист",historicalComment:"Шарҳи таърихии боздид",tips:"Суроға / рақами иловагӣ",lastvisit:"Сафари охирин",
     status:"Ҳолат",saved:"Захира шуд",none:"Нуқта нест",geook:"Нуқта тасдиқ шуд",
     nocl:"Ба шумо ҳоло мизоҷе вобаста нашудааст",photos:"Расм",contracts:"Шартномаҳо",promise:"Ваъдаҳо",born:"Санаи таваллуд",
@@ -832,7 +826,7 @@ const I18N = {
     setmark:"Гузоштани нуқта",marks:"Нуқтаҳо",map:"Харита",onmap:"дар харита",newmark:"Нуқтаи нав",mlabel:"Шарҳ: ин чист / кӣ (ихтиёрӣ)",
     marksaved:"Нуқта захира шуд",nomarks:"Ҳоло нуқта нест",getloc:"Нуқта муайян мешавад…",standalone:"нуқтаи озод",
     nogeo:"Геолокатсия муайян нашуд — иҷозат диҳед ё координата ворид кунед.",
-    navtab:"Навигатор", navph:"Суроға ё координата", navgo:"Рафтан", notes:"Қайдҳо", noteph:"Барои худатон нависед", noteadd:"Навиштан", notesaved:"Қайд захира шуд", nonotes:"Ҳоло қайд нест", mehere:"Шумо дар ин ҷо", openmap:"Кушодани харита", voiceother:"Ба корти он ҷо, ки гап задед, навишта шуд", pendingtitle:"Дархост фиристода шуд", pendingwhy:"Ба ин корманд аллакай дастгоҳи дигар вобаста аст. Роҳбар тасдиқ мекунад ва шумо кор мекунед.", pendingwrong:"НН-и худро нодуруст интихоб кардед? Ба роҳбар гӯед — худатон иваз карда наметавонед.", notecase:"Қайд оид ба парванда", geoon:"Фаъол кардани геомавқеъ", geowhy:"Барои тасдиқи он ки шумо дар суроға будед",
+    navtab:"Навигатор", navph:"Суроға ё координата", navgo:"Рафтан", notes:"Қайдҳо", noteph:"Барои худатон нависед", noteadd:"Навиштан", notesaved:"Қайд захира шуд", nonotes:"Ҳоло қайд нест", mehere:"Шумо дар ин ҷо", openmap:"Кушодани харита", pendingtitle:"Дархост фиристода шуд", pendingwhy:"Ба ин корманд аллакай дастгоҳи дигар вобаста аст. Роҳбар тасдиқ мекунад ва шумо кор мекунед.", pendingwrong:"НН-и худро нодуруст интихоб кардед? Ба роҳбар гӯед — худатон иваз карда наметавонед.", notecase:"Қайд оид ба парванда", geoon:"Фаъол кардани геомавқеъ", geowhy:"Барои тасдиқи он ки шумо дар суроға будед",
     geowait:"Муайян мешавад…", geook:"Геомавқеъ фаъол шуд",
     geodenied:"Иҷозат ба геомавқеъ нест. Дар танзимоти телефон барои ин барнома фаъол кунед.",
     geonosignal:"Сигнал нест. Аз бино бароед ва боз кӯшиш кунед.",
@@ -1718,7 +1712,7 @@ const PHOTO_MAX_BYTES=25*1024*1024;
 // Версия ЭТОЙ оболочки. Сервер отдаёт свою в meta.shellVersion, и если он
 // ушёл вперёд — приложение предложит обновиться само. Держать в синхроне с
 // sw.js: тест test_pwa_shell_lock не даст забыть.
-const SHELL_VERSION=118;
+const SHELL_VERSION=119;
 let LOGIN_GPS=null;
 const ORIGINAL_FETCH=window.fetch.bind(window);
 window.fetch=async(input,init)=>{
@@ -3868,11 +3862,6 @@ function panelForm(d,t){
     ${promiseSection(d)}
     <div class="fsec"><div class="fsec-h">${t.comment}</div>
       <label class="fld">${t.comment}</label><textarea id="f_visit_comment" maxlength="4000">${esc(d.visit_comment||d.call_comment||"")}</textarea>
-      ${(STATE.meta&&STATE.meta.voice)
-        ?`<button class="btn line" id="micbtn" style="margin-top:8px" onclick="toggleVoice()">🎤 <span>${esc(t.voice)}</span></button>`
-        :`<button class="btn line frozen" id="micbtn" style="margin-top:8px" disabled
-            title="${esc(t.voiceoff)}">🎤 <span>${esc(t.voice)}</span></button>
-          <div class="muted" style="font-size:11px;margin-top:2px">${esc(t.voiceoff)}</div>`}
       <label class="fld">${t.tips}</label><textarea id="f_tips" maxlength="4000">${esc(d.tips||"")}</textarea>
     </div>
     <div class="fsec"><div class="fsec-h">${t.photos}</div>
@@ -4929,66 +4918,6 @@ function draftsLeftHTML(t){
   return `<div class="box" style="border-color:var(--danger);margin-bottom:10px">
     <div>✍️ ${esc(t.draftsleft)}: <b>${ds.length}</b></div>
     ${ds.slice(0,5).map(p=>`<button class="btn line" style="margin-top:6px" onclick="openP(${jsq(p.rep)})">${esc(p.client)} ›</button>`).join("")}</div>`;
-}
-
-// Голосовой комментарий: диктовка → /api/voice → текст в поле.
-// Выездники часто плохо пишут по-русски; голосом быстрее и полнее.
-let REC=null,VOICE_WAIT=false,REC_TIMER=null,REC_REP=null;
-async function toggleVoice(){
-  const t=L(), btn=$("micbtn");
-  if(VOICE_WAIT) return;
-  if(REC){ try{REC.stop();}catch(e){} return; }
-  if(!(navigator.mediaDevices&&window.MediaRecorder)){ toast(t.voicefail); return; }
-  let stream=null;
-  try{ stream=await navigator.mediaDevices.getUserMedia({audio:true}); }
-  catch(e){ toast(t.voicefail); return; }
-  const chunks=[];
-  REC=new MediaRecorder(stream);
-  REC_REP=STATE.cur?STATE.cur.rep:null;   // карточка открытая в момент начала записи — см. onstop
-  REC.ondataavailable=e=>{ if(e.data&&e.data.size) chunks.push(e.data); };
-  REC.onstop=async()=>{
-    stream.getTracks().forEach(x=>x.stop());
-    clearTimeout(REC_TIMER);REC_TIMER=null;   // предохранитель прошлой записи не остановит новую
-    REC=null;
-    if(btn) btn.innerHTML="🎤 <span>"+esc(t.voice)+"</span>";
-    const blob=new Blob(chunks,{type:(chunks[0]&&chunks[0].type)||"audio/webm"});
-    if(blob.size<800) return;   // случайный тап — тишину не шлём
-    VOICE_WAIT=true;
-    toast(t.voicewait);
-    const fd=new FormData(); fd.append("voice",blob,"voice.webm");
-    const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),70000);
-    // КАКАЯ карточка была открыта, когда говорили. Распознавание идёт до минуты,
-    // и за это время выездник успевает уйти к следующему должнику. Раньше текст
-    // вставлялся в ту карточку, что открыта в момент ОТВЕТА, и автосохранение
-    // уносило его на сервер под чужим КД: и мусор в чужой строке реестра, и
-    // смешение персональных данных двух людей. Заметить это нельзя — человек уже
-    // смотрит следующий адрес.
-    const rep0 = REC_REP;   // при ручной остановке STATE.cur — та же карточка, при автостопе — уже следующая
-    try{
-      const r=await fetch("/api/voice?rep="+enc(rep0||""),
-                          {method:"POST",headers:authHeaders(),body:fd,signal:ctl.signal});
-      if(r.status===429||r.status===503){ toast(t.voiceunavail); return; }
-      if(!r.ok) throw 0;
-      const j=await r.json();
-      if(!(j&&j.text)){ toast(t.voicefail); return; }
-      const sameCase = STATE.cur && STATE.cur.rep===rep0;
-      const ta=$("f_visit_comment");
-      if(sameCase && ta){
-        ta.value=(ta.value?ta.value.trim()+" ":"")+j.text;
-        ta.dispatchEvent(new Event("input",{bubbles:true}));   // черновик подхватит
-        toast("✓");
-      }else if(rep0){
-        // Ушли из карточки, пока говорили. Текст не теряем — дописываем в её
-        // черновик и честно говорим, к кому он лёг.
-        appendToDraft(rep0, j.text);
-        toast(t.voiceother);
-      }else toast(t.voicefail);
-    }catch(e){ toast(e&&e.name==="AbortError"?t.voiceunavail:t.voicefail); }
-    finally{ clearTimeout(timer); VOICE_WAIT=false; }
-  };
-  REC.start();
-  if(btn) btn.innerHTML="⏹ <span>"+esc(t.voicestop)+"</span>";
-  clearTimeout(REC_TIMER);REC_TIMER=setTimeout(()=>{ if(REC){ try{REC.stop();}catch(e){} } }, 60000);   // предохранитель
 }
 
 // --- Фото должны уехать РАНЬШЕ карточки визита -------------------------------

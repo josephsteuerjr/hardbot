@@ -18,7 +18,7 @@
  * `hard-shell-v<N>` в этом файле. Поэтому номер записан литералом и стоит раньше
  * любых других упоминаний имени кэша.
  */
-const CACHE = "hard-shell-v118";
+const CACHE = "hard-shell-v119";
 const matchShell = req => caches.open(CACHE).then(cache => cache.match(req));
 // До этого момента навигация идёт через сеть, даже если оболочка уже в кэше: так
 // «Обновить» (reloadForUpdate в index.html) не получает из кэша ту же старую копию,
@@ -60,7 +60,7 @@ async function refreshShell(req){
 }
 self.addEventListener("message",event=>{
   if(event.data?.type==="GET_VERSION"){
-    event.ports[0]?.postMessage({version:"9164a69ca9aa002f"});
+    event.ports[0]?.postMessage({version:"36cfca637a656bd5"});
     return;
   }
   if(event.data?.type==="ERASE_PROFILE"){
