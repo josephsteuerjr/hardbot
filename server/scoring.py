@@ -26,6 +26,7 @@ Killer-фильтры (зеркало выездник/курьер): для а�
 
 from __future__ import annotations
 import math
+import sqlite3
 from collections import Counter
 from datetime import date, datetime
 
@@ -164,13 +165,27 @@ def _score_expected(items: list[dict], weights: dict, audience: str,
     # объяснения), и на 12 тысячах договоров это была треть экрана.
     fast = isinstance(model, scoring_model.Model)
     feats = [scoring_model.features(it, today) for it in items] if fast else [None] * len(items)
+    # У тысяч договоров признаки совпадают полностью (категорий мало), а ожидание и
+    # его объяснение зависят только от признаков — произведение лифтов и текст причин
+    # считаются один раз на набор значений.
+    products: dict[tuple, tuple[float, float]] = {}
+    explanations: dict[tuple, list[str]] = {}
 
     def expectation(it, f):
-        return model.expected(it, today, feats=f) if fast else model.expected(it, today)
+        if not fast:
+            return model.expected(it, today)
+        key = tuple(f.values())
+        if key not in products:
+            products[key] = model.product(f)
+        return model.capped(products[key], it.get("debt"))
 
     def reasons(it, f):
-        return (scoring_model.explain(model, it, top=2, today=today, feats=f) if fast
-                else scoring_model.explain(model, it, top=2, today=today))
+        if not fast:
+            return scoring_model.explain(model, it, top=2, today=today)
+        key = tuple(f.values())
+        if key not in explanations:
+            explanations[key] = scoring_model.explain(model, it, top=2, today=today, feats=f)
+        return explanations[key]
 
     expected = [expectation(it, f) for it, f in zip(items, feats)]
     for it, exp in zip(items, expected):
@@ -298,16 +313,20 @@ def compute_priority(items: list[dict], weights: dict, audience: str = "courier"
     } for it in scored]
 
     city_counts = Counter(it["city"] for it in resolved if it["city"] != "—")
+    # Города вне курируемого Согда: центр кластера — среднее его же точек. Точки
+    # собираются за один проход по договорам (прежде — отдельный проход на каждый
+    # город), а среднее считается той же sum() по тому же списку — до последнего знака.
+    points: dict[str, list] = {}
+    for it in resolved:
+        if it["city"] != "—" and it.get("lat") is not None:
+            points.setdefault(it["city"], []).append((it["lat"], it["lon"]))
     cities = []
     for name, count in city_counts.most_common():
         c = sughd_centroid(name)
         if c:
             lat, lon = c[0], c[1]
         else:
-            # Города вне курируемого Согда: центр кластера — среднее его же точек.
-            # Иначе у Ташкента и Самарканда не было бы ни центра, ни порядка обхода.
-            pts = [(it["lat"], it["lon"]) for it in resolved
-                   if it["city"] == name and it.get("lat") is not None]
+            pts = points.get(name, [])
             lat = sum(p[0] for p in pts) / len(pts) if pts else None
             lon = sum(p[1] for p in pts) / len(pts) if pts else None
         cities.append({"name": name, "count": count, "lat": lat, "lon": lon})
@@ -329,6 +348,17 @@ _ITEM_FIRST_KEYS = ("address", "city", "client_location", "who_at_address", "pro
                     "paid_months", "geo_lat", "geo_lon", "geo_precision")
 
 
+_PRIORITY_SQL = ("SELECT %s FROM clients WHERE COALESCE(unassigned_reason,'') = '' "
+                 "AND COALESCE(unassigned_from,'') = ''")
+# Колонки реестра, которые читает список приоритета: по исходникам всех функций пути и по
+# настоящему портфелю. Прежде читались все 94 колонки каждой строки — это была треть экрана.
+_PRIORITY_COLUMNS = ("address", "assign_date", "birth_date", "bot_visit_at", "bot_visit_data", "city", "client",
+                     "client_location", "contact_with", "contract_id", "country", "debt_today", "debt_total", "geo_lat",
+                     "geo_lon", "geo_precision", "kd_date", "office_edit_data", "overall_result", "paid_months", "partner",
+                     "phone", "product_type", "promise_date", "unassigned_from", "unassigned_reason", "visit_comment",
+                     "visit_date", "visits_count", "who_at_address")
+
+
 def _items_from_db() -> list[dict]:
     import db
     from exchange_contract import OFFICE_RESULT_SNAPSHOT_KEY
@@ -339,11 +369,13 @@ def _items_from_db() -> list[dict]:
         # индексе приоритета и перебивал одноимённого. Фильтр — по МЕТКЕ
         # открепления, а не по непустому responsible: строки, у которых
         # ответственного не было никогда, остаются в скоринге как раньше.
-        rows = conn.execute(
-            "SELECT * FROM clients "
-            "WHERE COALESCE(unassigned_reason,'') = '' "
-            "AND COALESCE(unassigned_from,'') = ''"
-        ).fetchall()
+        try:
+            rows = conn.execute(_PRIORITY_SQL % ", ".join(_PRIORITY_COLUMNS)).fetchall()
+        except sqlite3.OperationalError:          # в реестре нет какой-то из колонок — читаем всё, как раньше
+            rows = conn.execute(_PRIORITY_SQL % "*").fetchall()
+        # Словари вместо sqlite3.Row: доступ по ключу и вопрос «есть ли ключ»
+        # делаются десятки тысяч раз, по словарю они в разы быстрее.
+        rows = [dict(row) for row in rows]
     persons = db._group_persons(rows)
     items = []
     for p in persons:

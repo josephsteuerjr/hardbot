@@ -160,11 +160,22 @@ class Model:
     def expected(self, item: dict, today: date | None = None, *, feats: dict | None = None) -> float:
         """Ожидаемый сбор с договора, в валюте портфеля. feats — уже посчитанные
         признаки (features), если вызывающий их знает."""
+        return self.capped(self.product(features(item, today) if feats is None else feats), item.get("debt"))
+
+    def product(self, feats: dict) -> tuple[float, float]:
+        """Вероятность и сумма ДО ограничений — по уже посчитанным признакам.
+        Одинаковые наборы значений дают одинаковый результат, поэтому вызывающий
+        может не повторять умножения для каждого договора."""
         p, a = self.base_p, self.base_a
-        for feature, value in (features(item, today) if feats is None else feats).items():
+        for feature, value in feats.items():
             lp, la = self._pair(feature, value)
             p *= lp
             a *= la
+        return p, a
+
+    def capped(self, product: tuple[float, float], raw) -> float:
+        """Ограничения модели: вероятность не выше 0.95 и не больше долга договора."""
+        p, a = product
         value = max(0.0, min(0.95, p)) * max(0.0, a) * self.calibration
         # Больше долга не соберёшь. Ограничение доменное, а не подгонка: без него
         # мультипликативная модель на хвосте выдавала «≈172 000 ₽» там, где человек
@@ -175,7 +186,6 @@ class Model:
         # погашенного долга отсечка просто выключалась: человек с нулём получал
         # полное модельное ожидание и уходил в верх очереди. Отсутствие поля —
         # это «неизвестно» (ограничивать нечем), а ноль — это «взыскивать нечего».
-        raw = item.get("debt")
         if raw in (None, ""):
             return value
         return min(value, max(0.0, _num(raw)))
