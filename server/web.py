@@ -430,9 +430,12 @@ def _read_screen(handler):
     поток, а активность работников, справочник и настройки читаются один раз.
     Только для ручек-чтений — у записи (выездник, импорт, входы) области нет."""
     @functools.wraps(handler)
-    async def wrapped(request: web.Request) -> web.Response:
+    async def wrapped(request: web.Request, *args, **kwargs) -> web.Response:
+        # Дополнительные аргументы проходят как есть: обёрнута и общая функция
+        # восьми страниц «Контроля» _admin_control(request, вид). 06.12.2026 без
+        # этой передачи все они отвечали 500.
         with db.read_scope():
-            return await handler(request)
+            return await handler(request, *args, **kwargs)
     return wrapped
 
 
@@ -8485,8 +8488,8 @@ async def start_site(bot=None, host: str = "0.0.0.0", port: int = 8080):
     # попадают адрес должника (/api/geocode?q=…) и живые координаты выездника
     # (/api/route?lat=…&lon=…). Логи контейнера читает кто угодно с доступом
     # к серверу и уезжают в бэкапы — это хранение ПД там, где его быть не должно.
-    # Свой логгер печатает метод, ПУТЬ БЕЗ ЗАПРОСА, код и размер — этого хватает
-    # для диагностики.
+    # Свой логгер печатает метод, ПУТЬ БЕЗ ЗАПРОСА, код ответа и секунды — этого
+    # хватает для диагностики.
     runner = web.AppRunner(build_app(bot), access_log_class=_PathOnlyAccessLogger)
     await runner.setup()
     site = web.TCPSite(runner, host, port)
