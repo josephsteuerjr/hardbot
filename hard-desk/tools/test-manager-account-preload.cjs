@@ -33,8 +33,24 @@ window.hard.api = async (method, path, query, body) => {
     {username:'unreviewed',employee:'Сотрудник без сверки',office:'Стенд',status:'active',can_approve:true,can_reset_password:true,
       state:window.__account.unreviewedApproved?'ready':'pending',ready:!!window.__account.unreviewedApproved,devices:[
       {id:95,kind:'phone',label:'Телефон без сверки',status:'active',needs_approval:!window.__account.unreviewedApproved}]},
-    {username:'synthetic',employee:'Сам руководитель',can_approve:false,devices:[{id:93,kind:'desktop',status:'pending'}]}
+    {username:'synthetic',employee:'Сам руководитель',can_approve:false,devices:[{id:93,kind:'desktop',status:'pending'}]},
+    {username:'locked-staff',account_id:991,employee:'Запертый сотрудник',office:'Стенд',status:'active',
+      state:window.__account.unlocked?'ready':'locked',state_reason:window.__account.unlocked?'Доступ открыт.':'Временная блокировка после неверного пароля.',
+      can_approve:false,can_reset_password:true,can_unlock:!window.__account.unlocked,devices:[]}
   ]}};
+  if(path==='/api/manager/registration' && method==='GET')return {ok:true,status:200,data:{ok:true,
+    emails:[{email:'allowed@rim-borso.ru',created_by:'manager:synthetic',created_at:'2026-12-07T08:00:00+00:00'}],
+    requests:window.__account.registrationDone?[]:[{id:'registration-request-1',email:'new@rim-borso.ru',username:'new-user',device_kind:'phone',device_label:'Телефон',expires_at:'2026-12-14T08:00:00+00:00'}],
+    employees:[{employee:'Новый Сотрудник',employee_id:'synthetic-person',office:'Стенд',products:['hard']}]}};
+  if(path==='/api/manager/registration' && method==='POST'){
+    window.__account.requests.push({path,method,body});
+    if(body.action==='approve')window.__account.registrationDone=true;
+    return {ok:true,status:200,data:{ok:true,active:body.action==='approve'}};
+  }
+  if(path==='/api/manager/account_unlock'){
+    window.__account.requests.push({path,method,body});window.__account.unlocked=true;
+    return {ok:true,status:200,data:{ok:true,unlocked:true}};
+  }
   if(path==='/api/manager/account_reset') {
     window.__account.requests.push({path,method,body});
     return {ok:true,status:200,data:{ok:true,password_review_pending:false}};

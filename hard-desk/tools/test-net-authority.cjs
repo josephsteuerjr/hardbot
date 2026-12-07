@@ -124,6 +124,26 @@ const cacheKey = (method, p, token) => crypto.createHash('sha256').update(SERVER
     assert.equal(r.ok, true); assert.equal(store.readToken(), 'account-manager');
   });
 
+  await run('registration: the email gate and signed application do not write a login token', async () => {
+    const previous = store.readFieldToken();
+    answer = async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (url.endsWith('/api/account/register_gate')) {
+        assert.equal(body.email, 'new@rim-borso.ru'); assert.equal(body.device.kind, 'desktop');
+        return json({ ok: true, allowed: true });
+      }
+      if (url.endsWith('/api/account/pc_challenge')) return json(pcProof.issue(body));
+      assert.ok(url.endsWith('/api/account/register'));
+      pcProof.verify(body, 'new@rim-borso.ru');
+      return json({ ok: true, pending: true, request_id: 'synthetic-request' }, 202);
+    };
+    const gate = await net.accountRegistrationGate(SERVER, 'new@rim-borso.ru');
+    assert.equal(gate.ok, true); assert.equal(gate.data.allowed, true);
+    const registered = await net.accountRegister(SERVER, 'new@rim-borso.ru', 'new-user', 'Synthetic123!');
+    assert.equal(registered.ok, true); assert.equal(registered.data.request_id, 'synthetic-request');
+    assert.equal(store.readFieldToken(), previous);
+  });
+
   await run('401: any refused computer token is wiped and reported as revoked', async () => {
     for (const [label, reply] of [['device_legacy', () => json({ error: 'device_legacy' }, 401)], ['plain auth', () => new Response('auth', { status: 401 })]]) {
       signedIn('probe-token-1'); store.cachePut(cacheKey('GET', '/api/manager/portfolio', 'probe-token-1'), { private: 'synthetic screen' });

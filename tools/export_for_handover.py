@@ -150,6 +150,7 @@ ALWAYS_CLEAR = {
     "account_logins",
     "account_approval_events",  # журнал доступа прежней установки, остаётся в её архиве
     "account_phone_requests",  # короткие коды/утверждения людей прежней установки
+    "account_registration_emails", "account_registration_requests",  # белый список и заявки этой установки
     # Контрольный обзвон безопасника: внутренняя проверка людей этой установки,
     # другому владельцу она не передаётся (вместе с историей вердиктов).
     "control_checks", "control_check_log",

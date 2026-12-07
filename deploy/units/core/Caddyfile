@@ -1,5 +1,12 @@
 # Профиль proxy: HTTPS для приложения «Хард» без своего nginx.
 # DOMAIN подставляется из .env; сертификат Caddy получает и продлевает сам.
+{
+    servers {
+        trusted_proxies static 10.110.47.4
+        client_ip_headers X-Real-IP
+    }
+}
+
 {$DOMAIN} {
     encode gzip
     request_body {
@@ -9,6 +16,7 @@
         # Адрес клиента для правил входа (server/rollback_access.py): без этого
         # заголовка сервер отвечает 503 login_ingress на вход по логину.
         header_up X-Rimborso-Login-Client {remote_host}
+        header_up X-Rimborso-Login-Client-Ip {client_ip}
         transport http {
             read_timeout 120s
         }

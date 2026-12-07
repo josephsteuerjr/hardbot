@@ -90,6 +90,11 @@ def _admin_access_starts_fresh():
     try:
         import web
         web._ADMIN_FAILS.clear()
+        web._ADMIN_DEVICE_FAILS.clear()
+        web._ADMIN_GATE_FAILS.clear()
+        web._ADMIN_GATE_DEVICE_FAILS.clear()
+        web._ADMIN_REGISTER_FAILS.clear()
+        web._ADMIN_REGISTER_DEVICE_FAILS.clear()
     except (ImportError, AttributeError):
         pass
     yield

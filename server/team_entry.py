@@ -142,6 +142,7 @@ def snapshot(uid, manager, team, *, is_owner=False, shell_version=0):
                 can_request_phone=False,can_revoke=reviewable,
                 action_reason='' if reviewable else 'Подтверждение и управление доступны своему руководителю; привилегированные и отключённые профили ведёт администратор.')
             if row['locked_until'] and row['locked_until'] <= accounts._now():row['locked_until']=''
+            row['can_unlock']=bool(reviewable and row['locked_until'])
             row['state'],row['state_reason']=_state(row)
             row['ready']=bool(a and a['status']=='active' and not a['must_change_password'] and not a['password_review_pending']
                               and not row['locked_until'] and any(d['status']=='active' for d in safe_devices)
@@ -200,3 +201,30 @@ def revoke(uid, body, *, is_owner=False, ip=''):
         accounts._approval_event(c,acc['id'],d['id'],uid,by,'device','revoked',ip)
         result=team_work._remember(c,actor,op,sha,dict(ok=True,device_id=d['id'],revoked=True))
         c.commit();return result
+
+
+def unlock(uid, body, *, is_owner=False, ip=''):
+    if (not isinstance(body,dict) or type(body.get('account_id')) is not int
+            or not isinstance(body.get('username'),str)):
+        raise ValueError('Выберите профиль текущей команды.')
+    with db.connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        manager,team=accounts._manager_review_context(uid,is_owner)
+        acc=c.execute('SELECT * FROM accounts WHERE id=? AND username=?',
+                      (body['account_id'],accounts.normalize_username(body['username']))).fetchone()
+        if not accounts._reviewable(c,acc,uid,manager,team):
+            raise PermissionError('Профиль недоступен для управления.')
+        actor=f'team-entry:{uid}'
+        op,sha,replay=team_work._replay(c,actor,body)
+        if replay:return replay
+        if not acc['locked_until'] or acc['locked_until'] <= accounts._now():
+            raise ValueError('Блокировка уже снята или истекла. Обновите список.')
+        by=f'manager:{uid}:{manager.get("name") or ""}'
+        c.execute('UPDATE accounts SET failed_attempts=0,locked_until=NULL,failed_at=NULL,updated_at=? WHERE id=?',
+                  (accounts._now(),acc['id']))
+        accounts._approval_event(c,acc['id'],None,uid,by,'lock_reset','approved',ip,
+                                 'Temporary password lock cleared without a password change')
+        result=team_work._remember(c,actor,op,sha,dict(ok=True,account_id=acc['id'],unlocked=True))
+        c.commit()
+    db.audit_access(uid,'account_lock_reset',acc['employee'],f"account={acc['id']} by={by} ip={ip}")
+    return result

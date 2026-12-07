@@ -65,8 +65,9 @@ def call(method, path, headers=None, body=None):
 
 def register():
     pc = PCS.setdefault("pc", identity())
-    return call("POST", "/api/account/register", body={"employee": EMP, "username": EMP_USER, "password": EMP_SECRET,
-                                                       "pc_proof": proof(pc, EMP, EMP_USER, EMP_SECRET)})
+    result = accounts.create_account(EMP, EMP_USER, EMP_SECRET, self_service=True,
+                                     registration_channel='public', registration_pc=proof(pc, EMP, EMP_USER, EMP_SECRET))
+    return (201 if result.get('ok') else 400), result
 
 
 def staff_login():

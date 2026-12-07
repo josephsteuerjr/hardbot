@@ -14,5 +14,6 @@ https://{$APP_LAN_IP} {
         # Адрес клиента для правил входа (server/rollback_access.py): без этого
         # заголовка сервер отвечает 503 login_ingress на вход по логину.
         header_up X-Rimborso-Login-Client {remote_host}
+        header_up X-Rimborso-Login-Client-Ip {client_ip}
     }
 }

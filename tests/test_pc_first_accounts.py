@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 import pytest
 
+import account_registration
 import accounts
 import db
 import pc_registration
@@ -42,7 +43,7 @@ def pc_login(username,ident):
 def http(method,path,body=None,headers=None):
     async def run():
         async with TestClient(TestServer(web.build_app(None))) as c:
-            r=await c.request(method,path,json=body,headers={'X-Client-Version':'3.2.0',**(headers or {})})
+            r=await c.request(method,path,json=body,headers={'X-Client-Version':'3.2.0','X-Rimborso-Login-Client':'203.0.113.9',**(headers or {})})
             return r.status,await r.json() if r.content_type=='application/json' else {}
     return asyncio.run(run())
 
@@ -65,8 +66,9 @@ def world(tmp_path,monkeypatch):
 
 
 def register(ident,name='Own Employee',username='own-employee'):
-    return http('POST','/api/account/register',{'employee':name,'username':username,'password':PASSWORD,
-        'role':'full','office':'Forged scope','pc_proof':proof(ident,name,username)})
+    result=accounts.create_account(name,username,PASSWORD,self_service=True,
+        registration_channel='internal',registration_pc=proof(ident,name,username))
+    return (201 if result.get('ok') else 400),result
 
 
 def approve_pc(ident,name='Own Employee',username='own-employee'):
@@ -80,20 +82,24 @@ def approve_pc(ident,name='Own Employee',username='own-employee'):
 
 def test_unsigned_mobile_registration_and_forged_pc_fields_rejected(world):
     for fields in ({},{'entrance':'internal','device':{'kind':'desktop','fp':'forged'}},{'pc_proof':{'challenge_id':'unknown','signature':'bad'}}):
-        assert http('POST','/api/account/register',{'employee':'Own Employee','username':'forged','password':PASSWORD,**fields})[0]==400
+        assert http('POST','/api/account/register',{'employee':'Own Employee','username':'forged','password':PASSWORD,**fields})[0]==202
     with db.connect() as c: assert c.execute('SELECT count(*) FROM accounts').fetchone()[0]==0
 
 
 def test_signed_registration_atomic_pending_pc_and_replay(world):
-    p=proof(world,'Own Employee','own-employee')
-    body={'employee':'Own Employee','username':'own-employee','password':PASSWORD,'pc_proof':p,'role':'full'}
+    email='own-employee@rim-borso.ru'
+    assert account_registration.change(MANAGER,{'action':'allow','email':email})['ok']
+    p=proof(world,email,'own-employee')
+    body={'email':email,'username':'own-employee','password':PASSWORD,'pc_proof':p,
+          'device':{'kind':'desktop','fp':world[2],'label':'Synthetic PC'}}
     status,data=http('POST','/api/account/register',body)
-    assert status==201,data
+    assert status==202 and data['request_id'],data
     with db.connect() as c:
-        a=c.execute('SELECT * FROM accounts').fetchone(); d=c.execute('SELECT * FROM account_devices').fetchone()
-    assert a['role']=='agent' and a['status']=='awaiting' and d['kind']=='desktop' and d['status']=='pending'
-    assert accounts.device_gate_by_token('agent_devices',d['agent_dev_id'])[0]=='pending'
-    assert http('POST','/api/account/register',body)[0]==400
+        assert c.execute('SELECT count(*) FROM accounts').fetchone()[0]==0
+        request=c.execute('SELECT * FROM account_registration_requests').fetchone()
+    assert request['status']=='pending' and request['device_kind']=='desktop'
+    status,replayed=http('POST','/api/account/register',body)
+    assert status==202 and replayed['request_id']==data['request_id'] and replayed['replayed']
 
 
 def test_pc_first_no_phone_required_and_personal_observation_required(world):
@@ -110,7 +116,8 @@ def test_pc_first_no_phone_required_and_personal_observation_required(world):
 
 
 def test_zero_portfolio_roster_is_selectable_and_scoped(world):
-    rows=http('GET','/api/account/staff')[1]['employees']
+    with db.connect() as conn:
+        rows=account_registration._unregistered(conn)
     assert 'Zero Portfolio' in {x['employee'] for x in rows}
     data,dev=approve_pc(world,'Zero Portfolio','zero-portfolio')
     assert data['role']=='agent'

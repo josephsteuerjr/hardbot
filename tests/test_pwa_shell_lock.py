@@ -40,7 +40,7 @@ def test_shell_cache_was_bumped_for_new_index():
     text = (ROOT / "server" / "miniapp" / "index.html").read_text("utf-8")
     index_sha = hashlib.sha256(text.replace(chr(13) + chr(10), chr(10)).encode("utf-8")).hexdigest()
     assert index_sha == (
-        "25591cec25d0d2233aa7645cff00d16976a0bb1e4de7ab8e32c19077dd2cad8b"
+        "970a239c105a2369be0d3fb4e115b6346a3dabc5cc940f2c7e50b770cd227bb9"
     ), "оболочка изменилась — обнови этот хэш И версию CACHE в sw.js"
-    assert 'const CACHE = "hard-shell-v120";' in SW
-    assert "const SHELL_VERSION=120;" in text
+    assert 'const CACHE = "hard-shell-v122";' in SW
+    assert "const SHELL_VERSION=122;" in text

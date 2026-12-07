@@ -1695,6 +1695,8 @@ def init_db() -> None:
         import pc_registration
         staff_roster.init_schema(conn)
         pc_registration.init_schema(conn)
+        import account_registration
+        account_registration.init_schema(conn)
         import team_work
         team_work.init_schema(conn)
         import root_bootstrap

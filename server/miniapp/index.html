@@ -47,7 +47,7 @@ removePreviousLoginLink();
 if("serviceWorker" in navigator){
   window.addEventListener("load", function(){
     const mobile=location.pathname==="/mobile" || location.pathname.startsWith("/mobile/");
-    const worker=mobile?"/mobile/sw-fe98593ccfd73db7.js":"/sw.js";
+    const worker=mobile?"/mobile/sw-0a08dbb3ed979bd1.js":"/sw.js";
     navigator.serviceWorker.register(worker,{scope:mobile?"/mobile/":"/",updateViaCache:"none"}).catch(function(){});
   });
 }
@@ -1712,7 +1712,7 @@ const PHOTO_MAX_BYTES=25*1024*1024;
 // Версия ЭТОЙ оболочки. Сервер отдаёт свою в meta.shellVersion, и если он
 // ушёл вперёд — приложение предложит обновиться само. Держать в синхроне с
 // sw.js: тест test_pwa_shell_lock не даст забыть.
-const SHELL_VERSION=120;
+const SHELL_VERSION=122;
 let LOGIN_GPS=null;
 const ORIGINAL_FETCH=window.fetch.bind(window);
 window.fetch=async(input,init)=>{
@@ -2250,38 +2250,40 @@ window.addEventListener('hashchange', removePreviousLoginLink);
 // С октября 2026 у экрана ДВЕ вкладки: «По ссылке» (прежний путь, не менялся) и
 // «По логину» — вход сотрудника логином и паролем (docs/account-login-plan.md).
 // Тексты этой вкладки не в I18N: аккаунты заводят только русскоязычным сотрудникам.
-let AUTH_TAB="login", AUTH_EXPIRED=false, AUTH_USER="", AUTH_BUSY=false;
+let AUTH_TAB="login", AUTH_EXPIRED=false, AUTH_USER="", AUTH_BUSY=false, AUTH_REGISTER_EMAIL="";
 const AUTH_INPUT_CSS="display:block;width:100%;max-width:280px;margin:0 auto 10px;padding:13px 12px;border:1px solid var(--border);border-radius:11px;font-size:16px";
 function renderAppAuthGone(expired=false){
   AUTH_EXPIRED=!!expired;
   hideBottomNav();
-  const registering=AUTH_TAB==="register";
-  $("app").innerHTML=`<div class="center" style="padding:24px 18px"><h2>${registering?"Создать профиль сотрудника":AUTH_EXPIRED ? "Срок доступа истёк" : "Вход в профиль"}</h2>
-    <p class="muted">${registering?"Выберите себя в списке и придумайте логин и пароль. Ваш руководитель подтвердит телефон во «Входе команды». Компьютер для регистрации не нужен.":"Войдите со своим логином и паролем. Если профиля ещё нет, создайте его здесь."}</p>
+  const registering=AUTH_TAB==="register",gate=registering&&!AUTH_REGISTER_EMAIL;
+  $("app").innerHTML=`<div class="center" style="padding:24px 18px"><h2>${gate?"Регистрация по рабочей почте":registering?"Заявка на регистрацию":AUTH_EXPIRED ? "Срок доступа истёк" : "Вход в профиль"}</h2>
+    <p class="muted">${gate?"Введите адрес, который руководитель добавил в список регистрации.":registering?"Придумайте логин и пароль. Руководитель узнает вас по логину и выберет ваше ФИО в общем реестре.":"Войдите со своим логином и паролем. Если профиля ещё нет, создайте его здесь."}</p>
     <div style="max-width:300px;margin:0 auto;text-align:left">
-      ${registering?`<label class="fld" for="loginemployee">Сотрудник</label><select id="loginemployee" style="${AUTH_INPUT_CSS}"><option value="">Загружаем список…</option></select><p class="muted" id="staffhint"></p>`:""}
-      <label class="fld" for="loginuser">Логин</label><input id="loginuser" autocomplete="username" autocapitalize="off" style="${AUTH_INPUT_CSS}">
-      <label class="fld" for="loginpass">Пароль</label><input id="loginpass" type="password" autocomplete="${registering?"new-password":"current-password"}" style="${AUTH_INPUT_CSS}" onkeydown="if(event.key==='Enter')${registering?"accountRegister()":"accountLogin()"}">
-      ${registering?`<p class="muted">От 8 символов, с буквой и цифрой.</p><label class="fld" for="loginpass2">Повторите пароль</label><input id="loginpass2" type="password" autocomplete="new-password" style="${AUTH_INPUT_CSS}" onkeydown="if(event.key==='Enter')accountRegister()">`:""}
+      ${gate?`<label class="fld" for="loginemail">Рабочая почта</label><input id="loginemail" type="email" autocomplete="email" placeholder="name@rim-borso.ru" style="${AUTH_INPUT_CSS}" onkeydown="if(event.key==='Enter')accountRegistrationGate()">`:""}
+      ${!gate?`<label class="fld" for="loginuser">Логин</label><input id="loginuser" autocomplete="username" autocapitalize="off" style="${AUTH_INPUT_CSS}">
+      <label class="fld" for="loginpass">Пароль</label><input id="loginpass" type="password" autocomplete="${registering?"new-password":"current-password"}" style="${AUTH_INPUT_CSS}" onkeydown="if(event.key==='Enter')${registering?"accountRegister()":"accountLogin()"}">`:""}
+      ${registering&&!gate?`<p class="muted">От 8 символов, с буквой и цифрой.</p><label class="fld" for="loginpass2">Повторите пароль</label><input id="loginpass2" type="password" autocomplete="new-password" style="${AUTH_INPUT_CSS}" onkeydown="if(event.key==='Enter')accountRegister()">`:""}
       <div class="muted" style="margin:12px 0">Геопозиция для входа не нужна. Телефон сотрудника подтверждает его руководитель.</div><div id="loginerr" style="display:none;color:var(--danger)"></div>
-      <button class="btn acc" id="loginbtn" onclick="${registering?"accountRegister()":"accountLogin()"}">${registering?"Создать профиль":"Войти"}</button>
+      <button class="btn acc" id="loginbtn" onclick="${gate?"accountRegistrationGate()":registering?"accountRegister()":"accountLogin()"}">${gate?"Продолжить":registering?"Отправить заявку":"Войти"}</button>
       <button class="btn" style="margin-top:12px" onclick="authTab('${registering?"login":"register"}')">${registering?"Уже есть профиль — войти":"Нет профиля — зарегистрироваться"}</button>
-      <p class="muted">Руководитель подтверждает устройства сотрудников во «Входе команды».</p></div></div>`;
-  if(registering) loadRegistrationStaff();
+      <p class="muted">После подтверждения заявки войдите с выбранными логином и паролем.</p></div></div>`;
 }
 
-function authTab(x){ if(AUTH_BUSY)return; AUTH_TAB=x==="register"?"register":"login"; renderAppAuthGone(); }
-async function loadRegistrationStaff(){
-  const select=$("loginemployee");
-  if(!select)return;
+function authTab(x){ if(AUTH_BUSY)return; AUTH_TAB=x==="register"?"register":"login"; AUTH_REGISTER_EMAIL=""; renderAppAuthGone(); }
+async function accountRegistrationGate(){
+  if(AUTH_BUSY)return;
+  const email=($("loginemail")?.value||"").trim();if(!email)return;
+  AUTH_BUSY=true;authErr("");authBusy(true);
   try{
-    const response=await fetch("/api/account/staff",{cache:"no-store"});
-    const data=await response.json();
-    if(!response.ok||!data.ok)throw new Error("staff");
-    if(!select.isConnected)return;
-    select.innerHTML='<option value="">Выберите своё ФИО</option>'+(data.employees||[]).map(r=>`<option value="${esc(r.employee)}">${esc(r.employee)}${r.office?" · "+esc(r.office):""}</option>`).join("");
-    if($("staffhint"))$("staffhint").textContent="Нет вашего ФИО? Обратитесь к руководителю. Если профиль уже создан на ПК, войдите с тем же логином.";
-  }catch(e){if(select.isConnected){select.innerHTML='<option value="">Список не загрузился</option>';authErr("Не удалось загрузить сотрудников. Вернитесь ко входу и повторите регистрацию.");}}
+    const device=await deviceProfile();
+    const response=await fetch("/api/account/register_gate",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({email,audience:"mobile",device:{kind:"phone",fp:device.fp,label:device.label}})});
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error("gate");
+    if(!result.allowed)return;
+    AUTH_REGISTER_EMAIL=email;renderAppAuthGone();
+  }catch(e){authErr("Нет ответа сервера. Повторите попытку.");}
+  finally{AUTH_BUSY=false;authBusy(false);}
 }
 
 // --- Вход по логину и паролю: устройство --------------------------------------
@@ -2346,25 +2348,24 @@ async function deviceProfile(){
   return _DEVICE_PROFILE;
 }
 function authErr(msg){ const e=$("loginerr"); if(e){ e.textContent=msg||""; e.style.display=msg?"block":"none"; } }
-function authBusy(on){ const b=$("loginbtn"); if(b){ b.disabled=!!on; b.textContent=AUTH_TAB==="register"?(on?"Создаём…":"Создать профиль"):(on?"Вхожу…":"Войти"); } }
+function authBusy(on){ const b=$("loginbtn"); if(b){ const gate=AUTH_TAB==="register"&&!AUTH_REGISTER_EMAIL; b.disabled=!!on; b.textContent=gate?(on?"Проверяем…":"Продолжить"):AUTH_TAB==="register"?(on?"Отправляем…":"Отправить заявку"):(on?"Вхожу…":"Войти"); } }
 async function accountRegister(){
-  if(AUTH_BUSY)return;
-  const employee=($("loginemployee")?.value||"").trim(),username=($("loginuser")?.value||"").trim();
+  if(AUTH_BUSY||!AUTH_REGISTER_EMAIL)return;
+  const username=($("loginuser")?.value||"").trim();
   const password=$("loginpass")?.value||"",repeat=$("loginpass2")?.value||"";
-  if(!employee||!username||!password){authErr("Выберите себя и заполните логин и пароль.");return;}
+  if(!username||!password){authErr("Заполните логин и пароль.");return;}
   if(password!==repeat){authErr("Пароли не совпадают.");return;}
   AUTH_BUSY=true;authErr("");authBusy(true);
   try{
-    if(typeof STATE!=="undefined"&&STATE.uid&&localStorage.getItem("app_token_sqlite_20261203"))await wipeDevice({keepQueue:true});
-    try{localStorage.removeItem("app_token_sqlite_20261203");}catch(e){}
     const device=await deviceProfile();
     const response=await fetch("/api/account/register",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({employee,username,password,audience:"mobile",device:{kind:"phone",fp:device.fp,label:device.label}})});
+      body:JSON.stringify({email:AUTH_REGISTER_EMAIL,username,password,audience:"mobile",device:{kind:"phone",fp:device.fp,label:device.label}})});
     const result=await response.json();
-    if(!response.ok||!result.ok||!result.token){authErr(result.error||"Профиль не создан. Повторите попытку.");return;}
-    saveProfileValue("app_token_sqlite_20261203",result.token);saveProfileValue("account_role_sqlite_20261203","agent");AUTH_USER=result.username;
-    stampTokenUrl();toast("Профиль создан. Телефон ожидает подтверждения руководителя.");boot();
-  }catch(e){authErr("Нет ответа сервера. Попробуйте войти с выбранным логином: профиль мог уже создаться.");}
+    if(!response.ok||!result.ok){authErr(result.error||"Заявка не отправлена. Повторите попытку.");return;}
+    if(!result.request_id)return;
+    AUTH_REGISTER_EMAIL="";AUTH_TAB="login";renderAppAuthGone();
+    authErr("Заявка отправлена. После подтверждения руководителем войдите с выбранными логином и паролем.");
+  }catch(e){authErr("Нет ответа сервера. Повторите отправку с теми же данными.");}
   finally{AUTH_BUSY=false;authBusy(false);}
 }
 async function accountLogin(){
@@ -5719,7 +5720,14 @@ async function dgLoad(){
             :                        "/api/manager/promises"+dgQ({mode:DG.contour||"hard"});
   if(url===null){ if(seq===DG.seq) dgRender({screen:"photos"}); return; }
   let j=null;
-  try{ j=await api(url); STATE.online=true; DG.last=Date.now(); }
+  try{
+    j=await api(url);
+    if(DG.view==="account_entries"){
+      try{j.registration=await api("/api/manager/registration");}
+      catch(e){j.registration={unavailable:true,emails:[],requests:[],employees:[]};}
+    }
+    STATE.online=true; DG.last=Date.now();
+  }
   catch(e){ if(seq===DG.seq) dgFail(e); return; }
   if(seq!==DG.seq) return;                    // устаревший ответ — молча в корзину
   DG.date=j.date; DG.today=j.today; DG.prev=j.prev_date; DG.next=j.next_date;
@@ -5851,16 +5859,18 @@ function dgAssignScreen(j,b){
 // только индексы в DG.links (апостроф в ФИО, см. правило вкладки выше).
 function dgAccountEntries(j,b){
   DG.accountEntries=(j.employees||j.entered||[]).slice();DG.entryResources=j.resources||{};
-  const all=DG.accountEntries,summary=j.summary||{},pending=all.reduce((n,r)=>n+(r.devices||[]).filter(dgNeedsApproval).length,0);
+  DG.registration=j.registration||{emails:[],requests:[],employees:[]};
+  const all=DG.accountEntries,summary=j.summary||{},pending=all.reduce((n,r)=>n+(r.devices||[]).filter(dgNeedsApproval).length,0)+(DG.registration.requests||[]).length;
   b.innerHTML=`<button class="back" onclick="dgGo('stats')">‹ к сводке</button>`+dgTop('Вход команды','Доступ и устройства')+
     `<div class="row2"><button class="box" onclick="DG.entryFilter='';dgAccountEntriesDraw()">В команде · ${all.length}</button><button class="box" onclick="DG.entryFilter='pending';dgAccountEntriesDraw()">Заявки · ${pending}</button><button class="box" onclick="DG.entryFilter='unregistered';dgAccountEntriesDraw()">Без профиля · ${summary.unregistered||0}</button><button class="box" onclick="DG.entryFilter='ready';dgAccountEntriesDraw()">С доступом · ${summary.ready||0}</button></div>
+     <div id="team-registration"></div>
      <div class="row2"><button class="btn" onclick="dgLoad()">Обновить</button><button class="btn" onclick="dgEntryCopyLogins()">Скопировать логины</button></div>
      <label class="fld" for="team-entry-search">Поиск сотрудника</label><input id="team-entry-search" type="search" style="${AUTH_INPUT_CSS}" placeholder="ФИО, логин, офис или устройство" value="${esc(DG.entryQuery||'')}" oninput="DG.entryQuery=this.value;dgAccountEntriesDraw()">
      <div class="row2"><select id="team-entry-state" aria-label="Состояние входа" onchange="DG.entryFilter=this.value;dgAccountEntriesDraw()"><option value="">Все состояния</option><option value="pending">Заявки устройств</option><option value="unregistered">Без профиля</option><option value="ready">С доступом</option><option value="attention">Требуют внимания</option><option value="no_phone">Нет телефона</option><option value="no_desktop">Нет ПК</option><option value="updates">Нужно обновление</option></select>
      <select aria-label="Направление" onchange="DG.entryProduct=this.value;dgAccountEntriesDraw()"><option value="">Хард и Софт</option><option value="hard" ${DG.entryProduct==='hard'?'selected':''}>Хард</option><option value="soft" ${DG.entryProduct==='soft'?'selected':''}>Софт</option></select></div>
      <p class="muted">Последняя связь — обращение устройства к серверу. Обновлено ${esc(dgWhen(j.generated_at))}.</p>
      <div id="team-entry-pending"></div><h3>Сотрудники</h3><div id="team-entry-list"></div>`;
-  dgAccountEntriesDraw();
+  dgAccountEntriesDraw();dgRegistrationDraw();
 }
 function accountSearchText(value){return String(value||'').normalize('NFKC').toLowerCase().replace(/ё/g,'е');}
 function accountEntryStatus(row){
@@ -5883,9 +5893,46 @@ function dgAccountEntriesDraw(){
   pending.innerHTML=waiting.length?'<h3>Ждут подтверждения</h3>'+waiting.map(({row,i})=>`<div class="box"><b>${esc(row.employee)}</b>${(row.devices||[]).map((d,k)=>dgNeedsApproval(d)?`<div class="lrow">${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'')}${row.can_approve?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:`<p class="muted">${esc(row.state_reason||'Подтверждает свой руководитель')}</p>`}</div>`:'').join('')}</div>`).join(''):'';
   list.innerHTML=rows.map(({row,i})=>`<details class="lrow" ontoggle="if(this.open)dgEntryProfile(${i},this)"><summary><b>${esc(row.employee)}</b><div class="psub">${esc(row.username||'Профиль не создан')} · ${esc(row.office||'Офис не указан')}</div><div class="psub">${esc(accountEntryStatus(row))}</div><div class="psub">${['phone','desktop'].map(kind=>{const ds=(row.devices||[]).filter(d=>d.kind===kind);return (kind==='phone'?'Телефон':'ПК')+': '+(!ds.length?'нет заявки':ds.some(dgNeedsApproval)?'ждёт подтверждения':'подтверждён');}).map(esc).join(' · ')}</div></summary><div data-entry-body><p class="muted">Загрузка профиля…</p></div></details>`).join('')||`<p class="muted">${(DG.accountEntries||[]).length?'Нет сотрудников по выбранным условиям.':'В области доступа нет сотрудников. Администратору нужно проверить состав команды, офис или направление руководителя.'}</p>`;
 }
+function dgRegistrationDraw(){
+  const host=$("team-registration");if(!host)return;
+  const data=DG.registration||{},emails=data.emails||[],requests=data.requests||[],employees=data.employees||[];
+  if(data.unavailable){host.innerHTML='<p class="muted">Почтовая регистрация недоступна на этом сервере. Заявки устройств показаны ниже.</p>';return;}
+  const options=employees.map(e=>`<option value="${esc(e.employee)}">${esc(e.employee)}${e.office?" · "+esc(e.office):""}</option>`).join("");
+  host.innerHTML=`<h3>Регистрация по рабочей почте</h3><div class="box"><label class="fld" for="registration-email">Добавить адрес @rim-borso.ru</label><input id="registration-email" type="email" style="${AUTH_INPUT_CSS}" autocomplete="off"><button class="btn acc" onclick="dgRegistrationAdd(this)">Добавить адрес</button></div>
+    ${emails.map((e,i)=>`<div class="lrow"><span>${esc(e.email)}</span><button class="btn" onclick="dgRegistrationRemove(${i},this)">Убрать</button></div>`).join("")}
+    ${requests.length?'<h3>Заявки на регистрацию</h3>':''}${requests.map((r,i)=>`<div class="box"><b>${esc(r.username)}</b><div class="muted">${esc(r.email)} · ${esc(r.device_kind==='phone'?'Телефон':'Компьютер')} · ${esc(r.device_label||'')}</div><div class="muted">Истекает ${esc(dgWhen(r.expires_at))}</div><label class="fld" for="registration-person-${i}">Сотрудник из общего реестра</label><select id="registration-person-${i}" style="${AUTH_INPUT_CSS}"><option value="">Выберите человека</option>${options}</select><button class="btn acc" onclick="dgRegistrationApprove(${i},this)">Подтвердить сотрудника</button><button class="btn" onclick="dgRegistrationReset(${i},this)">Сбросить заявку</button></div>`).join("")}`;
+}
+async function dgRegistrationAction(button,body){
+  if(button.disabled)return;button.disabled=true;
+  try{const result=await api('/api/manager/registration',{method:'POST',body:JSON.stringify(body)});
+    if(!result?.ok)throw new Error(result?.error||'Действие не выполнено');
+  }catch(e){toast(String(e?.detail||e?.message||e));}
+  finally{if(button.isConnected)button.disabled=false;await dgLoad();}
+}
+async function dgRegistrationAdd(button){
+  const email=($("registration-email")?.value||'').trim();if(!email)return;
+  return dgRegistrationAction(button,{action:'allow',email});
+}
+async function dgRegistrationRemove(i,button){
+  const row=(DG.registration?.emails||[])[i];if(!row)return;
+  if(!confirm('Убрать адрес '+row.email+'? Его ожидающие заявки будут сброшены.'))return;
+  return dgRegistrationAction(button,{action:'remove',email:row.email});
+}
+async function dgRegistrationReset(i,button){
+  const row=(DG.registration?.requests||[])[i];if(!row)return;
+  if(!confirm('Сбросить заявку '+row.username+'? Сотрудник сможет подать её заново.'))return;
+  return dgRegistrationAction(button,{action:'reset',request_id:row.id});
+}
+async function dgRegistrationApprove(i,button){
+  const row=(DG.registration?.requests||[])[i];if(!row)return;
+  const employee=($("registration-person-"+i)?.value||'');if(!employee){toast('Выберите сотрудника из общего реестра');return;}
+  const message='Вы узнали '+row.username+' как '+employee+'? Аккаунт будет сотрудническим. '+(row.device_kind==='desktop'?'Лично сверьте сотрудника и этот компьютер.':'Подтвердите личность сотрудника и его телефон.');
+  if(!await dgConfirmAccountDevice(message,'Подтвердить регистрацию'))return;
+  return dgRegistrationAction(button,{action:'approve',request_id:row.id,employee,observed_pc:row.device_kind==='desktop'});
+}
 function dgEntryInstruction(i){
   const row=DG.accountEntries[i],res=DG.entryResources||{};
-  const lines=[row.employee,row.username?'Логин: '+row.username:'Зарегистрируйте личный профиль и выберите своё ФИО.','Телефон: '+(res.login_url||'https://hard.rimborso.ru/')];
+  const lines=[row.employee,row.username?'Логин: '+row.username:'Зарегистрируйте заявку по рабочей почте, которую руководитель добавил в список.','Телефон: '+(res.login_url||'https://hard.rimborso.ru/')];
   for(const p of row.products||[])if(res.downloads?.[p])lines.push((p==='hard'?'Хард':'Софт')+': '+res.downloads[p].url);
   lines.push('Войдите по личному паролю и сообщите руководителю о заявке устройства. Для подтверждения ПК руководитель лично сверяет сотрудника и компьютер.');
   return dgCopyText(lines.join('\n'));
@@ -5899,11 +5946,12 @@ async function dgEntryProfile(i,details){
     const profile=result.employee;DG.accountEntries[i]=profile;
     const res=DG.entryResources||{};
     const device=(d,k)=>`<div class="box"><b>${esc(d.kind==='phone'?'Телефон':'Компьютер')} · ${esc(d.label||'Устройство')}</b><div class="muted">${esc(dgNeedsApproval(d)?'Нужно подтверждение руководителя':{active:'Подтверждён',pending:'Ждёт подтверждения',revoked:'Отозван'}[d.status]||d.status)}</div><div class="muted">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия не сообщалась')}</div><div class="muted">${d.last_seen?'Последняя связь: '+esc(dgWhen(d.last_seen)):'Связь не зафиксирована'}</div>${d.update_available?`<p>Доступно обновление ${esc(d.recommended_version)}. Сохраните работу и обновите приложение.</p>`:''}${profile.can_approve&&dgNeedsApproval(d)?`<button class="btn acc" onclick="dgApproveAccountDevice(${i},${k},this)">Подтвердить ${d.kind==='phone'?'телефон':'ПК'}</button>`:''}${d.can_revoke?`<button class="btn" onclick="dgEntryRevoke(${i},${k},this)">Отозвать устройство</button>`:''}</div>`;
-    const historyLabel=h=>({login:'Вход',login_failed:'Ошибка входа',account:'Профиль',device:'Устройство',phone_identity:'Сверка телефона',pc_observation:'Сверка ПК',password_reset:'Сброс пароля',owner_password_reset:'Сброс администратором',password:'Смена пароля',logout:'Выход'}[h.action||h.kind]||h.action||h.kind);
+    const historyLabel=h=>({login:'Вход',login_failed:'Ошибка входа',account:'Профиль',device:'Устройство',phone_identity:'Сверка телефона',pc_observation:'Сверка ПК',password_reset:'Сброс пароля',owner_password_reset:'Сброс администратором',lock_reset:'Снятие ограничения',registration_request:'Заявка регистрации',password:'Смена пароля',logout:'Выход'}[h.action||h.kind]||h.action||h.kind);
     details.querySelector('[data-entry-body]').innerHTML=`<p>${esc(profile.state_reason||'')}</p>${profile.username?`<p>Логин: <b>${esc(profile.username)}</b> <button class="btn" onclick="dgCopyText(DG.accountEntries[${i}].username)">Копировать логин</button></p>`:''}<button class="btn" onclick="dgEntryInstruction(${i})">Скопировать инструкцию входа</button>
       ${(profile.products||[]).filter(p=>res.downloads?.[p]).map(p=>`<p><a href="${esc(res.downloads[p].url)}" target="_blank" rel="noreferrer">Установщик ${p==='hard'?'Хард':'Софт'} ${esc(res.downloads[p].version)}</a></p>`).join('')}
       ${['phone','desktop'].map(kind=>(profile.devices||[]).some(d=>d.kind===kind)?(profile.devices||[]).map((d,k)=>d.kind===kind?device(d,k):'').join(''):`<p>${kind==='phone'?'Телефон':'Компьютер'}: нет заявки.</p>`).join('')}
       ${profile.can_reset_password?`<button class="btn" onclick="dgResetAccountPassword(${i})">Сменить пароль</button>`:''}
+      ${profile.can_unlock?`<button class="btn" onclick="dgUnlockAccount(${i})">Сбросить ограничение</button>`:''}
       ${!profile.can_approve&&profile.username?`<p class="muted">${esc(profile.action_reason||'')}</p>`:''}
       <details><summary>История входов и решений · ${(profile.history||[]).length}</summary>${(profile.history||[]).map(h=>`<div class="lrow">${esc(historyLabel(h))}<div class="psub">${esc(dgWhen(h.at))}${h.decision?' · '+esc({approved:'Подтверждено',denied:'Отказано',pending:'Ожидание',revoked:'Отозвано'}[h.decision]||h.decision):''}${h.label?' · '+esc(h.label):''}</div></div>`).join('')||'<p class="muted">Истории пока нет.</p>'}</details>
       ${(profile.past_devices||[]).length?'<details><summary>Отозванные устройства</summary>'+profile.past_devices.map(d=>'<div class="lrow">'+esc(d.label)+' · '+esc(dgWhen(d.revoked_at))+'</div>').join('')+'</details>':''}`;
@@ -5921,6 +5969,14 @@ async function dgEntryRevoke(i,k,button){
   finally{if(button.isConnected)button.disabled=false;}
 }
 
+async function dgUnlockAccount(i){
+  const row=(DG.accountEntries||[])[i];if(!row?.can_unlock)return;
+  if(!await dgConfirmAccountDevice(row.employee+': снять временную блокировку после неверных паролей? Пароль не меняется.','Сбросить ограничение','Сбросить'))return;
+  try{
+    const result=await api('/api/manager/account_unlock',{method:'POST',body:JSON.stringify({username:row.username,account_id:row.account_id,operation_id:'entry-unlock-'+uuid()})});
+    if(!result?.ok)throw new Error(result?.error||'Результат не подтверждён');toast('Ограничение снято');await dgLoad();
+  }catch(e){toast(e.detail||'Результат не подтверждён. Обновите профиль.');}
+}
 function dgResetAccountPassword(i){
   const row=(DG.accountEntries||[])[i];if(!row?.can_reset_password||$('accountresetsheet'))return;
   const operationId='manager-reset-'+uuid();

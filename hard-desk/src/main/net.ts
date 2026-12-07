@@ -452,7 +452,23 @@ export async function accountStaff(server: string): Promise<ApiResult> {
   } catch (error) { return troubleOf(error); }
 }
 
-export async function accountRegister(server: string, employee: string, username: string, password: string): Promise<ApiResult> {
+export async function accountRegistrationGate(server: string, email: string): Promise<ApiResult> {
+  const base = serverOrigin(server || readSettings().fieldServer || "");
+  if (!base) return { ok: false, status: 400, text: "Проверьте адрес сервера." };
+  try {
+    const identity = pcIdentity();
+    const response = await request(base + "/api/account/register_gate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: email.trim().toLowerCase(), audience: "employee",
+        device: { kind: "desktop", fp: identity.fingerprint, label: deviceName() } }) });
+    const data = await response.json().catch(() => null) as any;
+    if (!response.ok || !data?.ok) return { ok: false, status: response.status,
+      text: data?.error || "Проверка адреса не выполнена. Повторите позже." };
+    return { ok: true, status: response.status, data };
+  } catch (error) { return troubleOf(error); }
+}
+
+export async function accountRegister(server: string, email: string, username: string, password: string): Promise<ApiResult> {
   const blocked = fieldEraseBlock();
   if (blocked) return blocked;
   const base = serverOrigin(server || readSettings().fieldServer || "");
@@ -465,18 +481,15 @@ export async function accountRegister(server: string, employee: string, username
       body: JSON.stringify({ public_key: identity.publicKey, fingerprint: identity.fingerprint, label: deviceName() }) });
     const c = await challenge.json() as any;
     if (!challenge.ok || !c.ok) return { ok: false, status: challenge.status, text: c.error || "Не удалось зарегистрировать компьютер." };
-    employee = employee.trim(); username = username.trim().toLowerCase();
-    const message = [c.challenge_id, c.nonce, employee, username, createHash("sha256").update(password).digest("hex")].join("\n");
+    email = email.trim().toLowerCase(); username = username.trim().toLowerCase();
+    const message = [c.challenge_id, c.nonce, email, username, createHash("sha256").update(password).digest("hex")].join("\n");
     const signature = sign(null, Buffer.from(message), identity.privateKey).toString("base64");
     const response = await request(base + "/api/account/register", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ employee, username, password, pc_proof: { challenge_id: c.challenge_id, signature } }) });
+      body: JSON.stringify({ email, username, password, device: { kind: "desktop", fp: identity.fingerprint, label: deviceName() },
+        pc_proof: { challenge_id: c.challenge_id, signature } }) });
     const data = await response.json() as any;
-    if (!response.ok || !data.ok || !data.token) return { ok: false, status: response.status, text: data.error || "Профиль не создан." };
-    if (readCallQueue()?.entries.length) return { ok: false, status: 409, text: "Профиль создан. Войдите после отправки очереди прежнего профиля." };
-    clearCache();
-    writeFieldToken(data.token);
-    writeSettings({ fieldServer: base, fieldDevice: { name: deviceName(), employee: data.employee, username: data.username, telegram_id: data.uid } });
-    return { ok: true, status: response.status, data: { ...data, token: undefined } };
+    if (!response.ok || !data.ok) return { ok: false, status: response.status, text: data.error || "Заявка не отправлена." };
+    return { ok: true, status: response.status, data };
   } catch (error) { return troubleOf(error); }
 }
 

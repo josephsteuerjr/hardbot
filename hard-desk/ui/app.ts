@@ -225,31 +225,46 @@ function enrollFieldScreen(note = "") {
 
 async function registerFieldScreen() {
   const server = shell?.server || DEFAULT_SERVER;
-  const result = await hard.accountStaff(server);
-  if (!result.ok) { enrollFieldScreen(result.text || "Список сотрудников не загрузился. Проверьте связь и повторите."); return; }
-  const employees = result.data?.employees || [];
   $("view-inner").innerHTML = `<div class="page enroll"><h1>Создать профиль</h1>
-    <p>Выберите себя. Руководитель подтвердит регистрацию, когда лично сверит вас за этим компьютером.</p>
-    <div class="row"><select class="input" id="reg-employee" aria-label="Сотрудник"><option value="">Выберите своё ФИО</option>
-      ${employees.map((x:any) => `<option value="${esc(x.employee)}">${esc(x.employee)}${x.office ? ' · '+esc(x.office) : ''}</option>`).join("")}</select></div>
-    <div class="row" style="margin-top:10px"><input class="input" id="reg-login" placeholder="Придумайте логин" autocomplete="username"></div>
+    <p>Введите рабочую почту, которую руководитель добавил в список регистрации.</p>
+    <div class="row"><input class="input" id="reg-email" type="email" placeholder="name@rim-borso.ru" autocomplete="email"></div>
+    <button class="btn primary" id="reg-gate">Продолжить</button> <button class="btn" id="reg-back">Назад</button>
+    <div class="err" id="reg-error"></div></div>`;
+  $("reg-back").addEventListener("click",()=>enrollFieldScreen());
+  $("reg-gate").addEventListener("click",async()=>{
+    const email=$<HTMLInputElement>("reg-email").value.trim();
+    if(!email)return;
+    const button=$<HTMLButtonElement>("reg-gate");button.disabled=true;
+    try{
+      const result=await hard.accountRegistrationGate(server,email);
+      if(!result.ok){$("reg-error").textContent=result.text||"Проверка не выполнена.";return;}
+      if(!result.data?.allowed)return;
+      registerFieldForm(server,email);
+    }finally{if(button.isConnected)button.disabled=false;}
+  });
+}
+
+function registerFieldForm(server: string, email: string): void {
+  $("view-inner").innerHTML = `<div class="page enroll"><h1>Заявка на регистрацию</h1>
+    <p>Придумайте логин и пароль. Руководитель узнает вас по логину и выберет ваше ФИО в общем реестре.</p>
+    <div class="row"><input class="input" id="reg-login" placeholder="Придумайте логин" autocomplete="username"></div>
     <div class="row" style="margin-top:10px"><input class="input" id="reg-password" type="password" placeholder="Пароль: от 8 символов, буква и цифра" autocomplete="new-password"></div>
     <div class="row" style="margin-top:10px"><input class="input" id="reg-repeat" type="password" placeholder="Повторите пароль" autocomplete="new-password"></div>
-    <p class="hint">Один профиль подходит для Харда, Софта и телефона. Если вас нет в списке, обратитесь к руководителю.</p>
-    <button class="btn primary" id="reg-go">Создать профиль</button> <button class="btn" id="reg-back">Назад</button>
+    <p class="hint">После подтверждения войдите с этими логином и паролем. Один профиль подходит для Харда, Софта и телефона.</p>
+    <button class="btn primary" id="reg-go">Отправить заявку</button> <button class="btn" id="reg-back">Назад</button>
     <div class="err" id="reg-error"></div></div>`;
   $("reg-back").addEventListener("click",()=>enrollFieldScreen());
   $("reg-go").addEventListener("click",async()=>{
-    const employee=$<HTMLSelectElement>("reg-employee").value, username=$<HTMLInputElement>("reg-login").value;
-    const password=$<HTMLInputElement>("reg-password").value;
-    if(!employee || !username || !password) { $("reg-error").textContent="Выберите ФИО, логин и пароль."; return; }
-    if(password!==$<HTMLInputElement>("reg-repeat").value) { $("reg-error").textContent="Пароли не совпадают."; return; }
-    const button=$<HTMLButtonElement>("reg-go"); button.disabled=true;
-    try {
-      const r=await hard.accountRegister(server,employee,username,password);
-      if(!r.ok) { $("reg-error").textContent=r.text || "Профиль не создан."; return; }
-      await openAfterEnrollment();
-    } finally { if(button.isConnected)button.disabled=false; }
+    const username=$<HTMLInputElement>("reg-login").value,password=$<HTMLInputElement>("reg-password").value;
+    if(!username||!password){$("reg-error").textContent="Заполните логин и пароль.";return;}
+    if(password!==$<HTMLInputElement>("reg-repeat").value){$("reg-error").textContent="Пароли не совпадают.";return;}
+    const button=$<HTMLButtonElement>("reg-go");button.disabled=true;
+    try{
+      const result=await hard.accountRegister(server,email,username,password);
+      if(!result.ok){$("reg-error").textContent=result.text||"Заявка не отправлена.";return;}
+      if(!result.data?.request_id)return;
+      enrollFieldScreen("Заявка отправлена. После подтверждения руководителем войдите с выбранными логином и паролем.");
+    }finally{if(button.isConnected)button.disabled=false;}
   });
 }
 

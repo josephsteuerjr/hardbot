@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 
+import account_registration
 import accounts
 import db
 import staff_roster
@@ -35,6 +36,11 @@ def detail(headers, tid, path=TASKS):
 def change(headers, tid, action, path=TASKS, **fields):
     row = detail(headers, tid, path)
     return post(path, headers, action, id=tid, revision=row['revision'], **fields)
+
+
+def registration_candidates():
+    with db.connect() as conn:
+        return account_registration._unregistered(conn)
 
 
 def roster():
@@ -81,7 +87,7 @@ def test_remove_deletes_profile_revokes_devices_and_preserves_facts_tasks(world)
         assert c.execute('SELECT count(*) FROM staff_tasks WHERE id=?', (tid,)).fetchone()[0] == 1
         assert c.execute('SELECT count(*) FROM account_deletions').fetchone()[0] == 1
         assert c.execute('SELECT active FROM staff_roster r JOIN employee_identities i ON i.id=r.employee_id WHERE i.display_name=?', ('Foreign Employee',)).fetchone()[0] == 1
-    assert 'Own Employee' not in [x['employee'] for x in call('GET', '/api/account/staff')[1]['employees']]
+    assert 'Own Employee' not in [x['employee'] for x in registration_candidates()]
     assert post(BOARD, world, 'add', employee='Own Employee')[0] == 200
     assert call('GET', BOARD, world)[1]['employees'][0]['login_status'] == 'none'
     assert db.agent_device_check(token)[0] != 'ok'
@@ -124,7 +130,7 @@ def test_remove_from_board_keeps_account_devices_roster_portfolio_and_tasks(worl
     assert db.agent_device_check(token)[0] == 'ok'
     assert db.agent_device_check(phone['token'])[0] == 'ok'
     assert call('GET', '/api/staff_tasks', {'X-App-Token': token})[1]['tasks'][0]['id'] == tid
-    assert 'Own Employee' in [x['employee'] for x in call('GET', '/api/account/staff')[1]['employees']]
+    assert 'Own Employee' in [x['employee'] for x in registration_candidates()]
     assert post(BOARD, world, 'add', employee='Own Employee')[0] == 200
     assert call('GET', BOARD, world)[1]['employees'][0]['on_board']
     with db.connect() as c:

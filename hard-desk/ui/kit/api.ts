@@ -39,7 +39,8 @@ interface Bridge {
    *  и пишет полевой токен; рендерер пароль не хранит. */
   accountLogin(server: string, username: string, password: string): Promise<ApiResult>;
   accountStaff(server: string): Promise<ApiResult>;
-  accountRegister(server: string, employee: string, username: string, password: string): Promise<ApiResult>;
+  accountRegistrationGate(server: string, email: string): Promise<ApiResult>;
+  accountRegister(server: string, email: string, username: string, password: string): Promise<ApiResult>;
   /** Privileged manager/security/full entry; never grants analyst /admin access. */
   accountManagerLogin(server: string, username: string, password: string): Promise<ApiResult>;
   logout(): Promise<boolean>;
