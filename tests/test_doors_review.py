@@ -44,6 +44,61 @@ def test_root_challenge_successes_are_counted_per_address(world):
     assert out[-1] == 200, 'another address shares the counter'
     with db.connect() as c:
         assert c.execute('SELECT count(*) FROM owner_bootstrap_challenges').fetchone()[0] == web._ADMIN_FAIL_LIMIT + 1
+    web._ADMIN_FAILS.clear()
+
+
+def test_root_challenge_limit_holds_for_a_burst(world):
+    """The request is counted before the body is read and anything is written: a burst of simultaneous
+    requests from one address does not pass the limit (a remark of the review of 07.12.2026)."""
+    web._ADMIN_FAILS.clear()
+    flood = '203.0.113.50'
+
+    async def run():
+        async with TestClient(TestServer(web.build_app(None))) as client:
+            async def one(number):
+                r = await client.post('/api/account/root_challenge', json={'operation_id': 'synthetic-burst-%04d' % number},
+                                      headers={**CLIENT, 'X-Rimborso-Login-Client': flood})
+                return r.status
+            return await asyncio.gather(*[one(i) for i in range(web._ADMIN_FAIL_LIMIT * 3)])
+    out = asyncio.run(run())
+    assert out.count(200) == web._ADMIN_FAIL_LIMIT and out.count(429) == web._ADMIN_FAIL_LIMIT * 2, out
+    with db.connect() as c:
+        written = c.execute("SELECT count(*) FROM owner_bootstrap_challenges WHERE operation_id LIKE 'synthetic-burst-%'").fetchone()[0]
+    assert written == web._ADMIN_FAIL_LIMIT
+    web._ADMIN_FAILS.clear()
+
+
+def test_root_challenge_entries_close_the_other_doors_of_the_same_address(world):
+    """One window per address, as designed: after the limit of this step the password door of the same
+    address answers 429; another address is answered as before."""
+    web._ADMIN_FAILS.clear()
+    flood, other = '203.0.113.50', '198.51.100.77'
+    headers = lambda ip: {**CLIENT, 'X-Rimborso-Login-Client': ip}
+    wrong = {'username': 'nobody', 'current': 'wrong-password-1', 'new': 'Another456!'}
+
+    async def run():
+        async with TestClient(TestServer(web.build_app(None))) as client:
+            for i in range(web._ADMIN_FAIL_LIMIT):
+                assert (await client.post('/api/account/root_challenge', json={'operation_id': 'synthetic-window-%04d' % i},
+                                          headers=headers(flood))).status == 200
+            return [(await client.post('/api/account/password', json=wrong, headers=headers(flood))).status,
+                    (await client.post('/api/account/password', json=wrong, headers=headers(other))).status]
+    assert asyncio.run(run()) == [429, 403]
+    web._ADMIN_FAILS.clear()
+
+
+def test_full_request_table_answers_too_many_requests(world):
+    """A full table is a limit, not a bad identifier: 429 with the reason in words (it was 400 «operation_id»)."""
+    with db.connect() as c:
+        c.executemany('INSERT INTO owner_bootstrap_challenges VALUES(?,?,?)',
+                      [('synthetic-fill-%04d' % i, 'not-a-real-hash', '2999-01-01T00:00:00+00:00') for i in range(1200)])
+        c.commit()
+    status, body = post('/api/account/root_challenge', {'operation_id': 'synthetic-full-0001'},
+                        headers={'X-Rimborso-Login-Client': '198.51.100.77'})
+    assert status == 429 and 'Слишком много запросов' in body['error'], (status, body)
+    status, body = post('/api/account/root_challenge', {'operation_id': 'short'}, headers={'X-Rimborso-Login-Client': '198.51.100.77'})
+    assert status == 400 and body['error'] == 'operation_id', (status, body)
+    web._ADMIN_FAILS.clear()
 
 
 def test_root_challenge_successes_do_not_count_as_wrong_passwords(world):

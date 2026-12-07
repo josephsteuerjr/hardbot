@@ -5811,14 +5811,16 @@ async def _account_capabilities(request):
 
 async def _account_root_challenge(request):
     _admin_too_many_fails(request)
+    # Запрос считается СРАЗУ, до чтения тела и записи в базу: между проверкой предела и счётом нет
+    # ожиданий, поэтому залп одновременных запросов с одного адреса не проходит весь (замечание
+    # ревью 07.12.2026). Считаются и успехи — своей пометкой: каждый запрос этой ступени пишет в базу,
+    # а её единственная «неудача» — неверный идентификатор, одними неудачами предел не ставился.
+    _admin_auth_failed(request,scope='root_challenge')
     body=await _json_object(request)
     import root_bootstrap
     try: result=await asyncio.to_thread(root_bootstrap.challenge,str((body or {}).get('operation_id') or ''))
-    except ValueError: raise _json_error(web.HTTPBadRequest,'operation_id')
-    # Успех тоже считается (своей пометкой): каждый запрос этой ступени пишет в базу,
-    # а её единственная «неудача» — неверный идентификатор. Ревизия дверей без входа
-    # 07.12.2026: иначе дверь без входа писала в базу без всякого предела.
-    _admin_auth_failed(request,scope='root_challenge')
+    except root_bootstrap.TooManyRequests as exc: raise _json_error(web.HTTPTooManyRequests,str(exc)) from None
+    except ValueError: raise _json_error(web.HTTPBadRequest,'operation_id') from None
     return web.json_response(result)
 
 
@@ -6410,6 +6412,10 @@ def _admin(request: web.Request) -> None:
 # даже не тратит обмен), поэтому обнулять им счётчик ЧУЖИХ неудач нельзя. Иначе
 # цикл «19 попыток мастер-ключа + одно открытие своей ссылки» давал бы с одного
 # адреса бесконечный перебор ключа и одноразовых кодов привязки.
+#
+# Одно исключение с 07.12.2026 (ревизия дверей без входа): ступень root_challenge —
+# без входа и пишет в базу — считает и УСПЕШНЫЕ запросы, своей пометкой: её единственная
+# «неудача» — неверный идентификатор, и одними неудачами предел не ставился.
 _ADMIN_FAILS: dict[str, list[tuple[float, str]]] = {}
 _ADMIN_FAIL_WINDOW = 300.0   # секунд
 _ADMIN_FAIL_LIMIT = 20       # неудач за окно с одного адреса

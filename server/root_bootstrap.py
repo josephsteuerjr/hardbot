@@ -30,6 +30,10 @@ def init_schema(conn):
         operation_id TEXT PRIMARY KEY, nonce_hash TEXT NOT NULL, expires_at TEXT NOT NULL)''')
 
 
+class TooManyRequests(RuntimeError):
+    """The table of requests is full. One address is bounded by the counter of the doors; addresses are many."""
+
+
 def challenge(operation_id):
     if not re.fullmatch(r'[A-Za-z0-9_-]{12,100}',operation_id):raise ValueError('operation_id')
     nonce=secrets.token_urlsafe(32)
@@ -38,7 +42,7 @@ def challenge(operation_id):
         now=dt.datetime.now(dt.timezone.utc).isoformat()
         c.execute('DELETE FROM owner_bootstrap_challenges WHERE expires_at<?',(now,))
         if c.execute('SELECT count(*) FROM owner_bootstrap_challenges').fetchone()[0]>=1200:
-            raise ValueError('Слишком много запросов. Повторите через пять минут.')
+            raise TooManyRequests('Слишком много запросов. Повторите через пять минут.')
         c.execute('INSERT INTO owner_bootstrap_challenges VALUES(?,?,?) ON CONFLICT(operation_id) DO UPDATE SET '
             'nonce_hash=excluded.nonce_hash,expires_at=excluded.expires_at',
             (operation_id,db.app_token_key(nonce),(dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=5)).isoformat()))
