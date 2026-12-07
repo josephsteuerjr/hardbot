@@ -1,6 +1,6 @@
 interface Candidate { source: string; label: string; last: number; kind: string }
-interface State { name: string; version: string; removing: boolean; target: string; installed: boolean; current: boolean; candidates: Candidate[]; preview: boolean; automaticUpdate: boolean; canRecover: boolean; backup?: string; message?: string }
-declare global { interface Window { setup: { state(): Promise<State>; choose(kind: "folder" | "file"): Promise<State>; apply(source: string): Promise<{ ok: boolean; message?: string; backup?: string }>; recover(): Promise<{ ok: boolean; message?: string; backup?: string }>; finish(launch: boolean): Promise<boolean>; window(action: string): void; progress(fn: (text: string) => void): void } } }
+interface State { name: string; version: string; removing: boolean; target: string; installed: boolean; current: boolean; candidates: Candidate[]; preview: boolean; automaticUpdate: boolean; canRecover: boolean; backup?: string; message?: string; removedFormer?: string[] }
+declare global { interface Window { setup: { state(): Promise<State>; choose(kind: "folder" | "file"): Promise<State>; apply(source: string): Promise<{ ok: boolean; message?: string; backup?: string; removedFormer?: string[] }>; recover(): Promise<{ ok: boolean; message?: string; backup?: string; removedFormer?: string[] }>; finish(launch: boolean): Promise<boolean>; window(action: string): void; progress(fn: (text: string) => void): void } } }
 export {};
 let state: State, chosen = "", scene = "welcome", recoveredBackup = "";
 const main = document.querySelector<HTMLElement>("#main")!;
@@ -14,7 +14,7 @@ function draw() {
     const notes = state.installed ? "Мастер закроет запущенную программу. Вход, настройки и очередь сохранятся."
       : state.current ? "Сохранённый вход, настройки и очередь будут доступны после установки."
       : "Программа установится для вашей учётной записи Windows.";
-    main.innerHTML = `<h1>${action} программу</h1><p class="product-name">${esc(state.name)}</p><p class="lead">${notes}</p><div class="receipt"><div class="path">${esc(state.target)}</div></div><div class="actions"><button class="primary" id="apply">${action}</button>${state.current ? "" : '<button class="quiet" id="next">Перенести прежние настройки</button>'}${state.canRecover ? '<button class="quiet" id="recover">Сбросить вход и переустановить</button>' : ""}<button class="quiet" id="cancel">Отмена</button></div>`;
+    main.innerHTML = `<h1>${action} программу</h1><p class="product-name">${esc(state.name)}</p><p class="lead">${notes} Прежние CRM-приложения будут удалены штатно, а их настройки и очередь сохранены.</p><div class="receipt"><div class="path">${esc(state.target)}</div></div><div class="actions"><button class="primary" id="apply">${action}</button>${state.current ? "" : '<button class="quiet" id="next">Перенести прежние настройки</button>'}${state.canRecover ? '<button class="quiet" id="recover">Сбросить вход и переустановить</button>' : ""}<button class="quiet" id="cancel">Отмена</button></div>`;
     button("apply", () => { chosen = ""; void apply(); });
     button("recover", () => { scene = "recovery"; draw(); });
     button("next", () => { scene = "profile"; draw(); }); button("cancel", () => window.setup.window("close"));
@@ -30,17 +30,18 @@ function draw() {
     const choose = async (kind: "folder" | "file") => { try { state = await window.setup.choose(kind); if (state.candidates.length === 1) chosen = state.candidates[0].source; draw(); } catch { state.message = "Не удалось прочитать выбранную копию. Попробуйте другую папку."; draw(); } };
     button("folder", () => void choose("folder")); button("file", () => void choose("file")); button("apply", () => void apply()); button("back", () => { scene = "welcome"; draw(); });
   } else if (scene === "done") {
-    main.innerHTML = `<h1>${state.removing ? "Удаление завершено" : recoveredBackup ? "Восстановление завершено" : "Установка завершена"}</h1><p class="lead">${state.removing ? "Ваши настройки и очередь остались на компьютере." : recoveredBackup ? "Старый вход сброшен, новая версия установлена. Войдите логином и паролем. Очередь и черновики сохранены." : chosen ? "Выбранные настройки перенесены." : state.current ? "Ваш вход и настройки сохранены." : "Откройте программу и войдите в свой профиль."}</p>${recoveredBackup ? `<div class="receipt"><div class="path">Резервная копия: ${esc(recoveredBackup)}</div></div>` : ""}<div class="actions">${state.removing ? "" : `<button class="primary" id="launch">Открыть программу</button>`}<button class="${state.removing ? "primary" : "quiet"}" id="finish">Готово</button></div>`;
+    main.innerHTML = `<h1>${state.removing ? "Удаление завершено" : recoveredBackup ? "Восстановление завершено" : "Установка завершена"}</h1><p class="lead">${state.removing ? "Ваши настройки и очередь остались на компьютере." : recoveredBackup ? "Старый вход сброшен, новая версия установлена. Войдите логином и паролем. Очередь и черновики сохранены." : chosen ? "Выбранные настройки перенесены." : state.current ? "Ваш вход и настройки сохранены." : "Откройте программу и войдите в свой профиль."}</p>${state.removedFormer?.length ? '<p class="lead">Прежние CRM-приложения удалены; их настройки сохранены.</p>' : ""}${recoveredBackup ? `<div class="receipt"><div class="path">Резервная копия: ${esc(recoveredBackup)}</div></div>` : ""}<div class="actions">${state.removing ? "" : `<button class="primary" id="launch">Открыть программу</button>`}<button class="${state.removing ? "primary" : "quiet"}" id="finish">Готово</button></div>`;
     button("launch", () => void window.setup.finish(true)); button("finish", () => void window.setup.finish(false));
   }
 }
 async function apply(recovery = false) {
   const title = recovery ? "Восстановление программы" : state.removing ? "Удаление программы" : state.installed || state.automaticUpdate ? "Обновление программы" : "Установка программы";
   main.innerHTML = `<h1>${title}</h1><p class="product-name">${esc(state.name)}</p><p class="lead" id="progress" role="status">Проверяем файлы…</p><div class="progress-line"></div>`;
-  let result: { ok: boolean; message?: string; backup?: string };
+  let result: { ok: boolean; message?: string; backup?: string; removedFormer?: string[] };
   try { result = recovery ? await window.setup.recover() : await window.setup.apply(chosen); } catch { result = { ok: false, message: "Мастер не завершил операцию. Повторите запуск." }; }
   if (result.ok) {
     recoveredBackup = result.backup || "";
+    state.removedFormer = result.removedFormer || [];
     if (state.automaticUpdate) { await window.setup.finish(false); return; }
     scene = "done"; draw();
   } else {

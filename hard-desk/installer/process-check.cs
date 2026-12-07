@@ -49,10 +49,14 @@ class ProcessCheck {
         // built since 30.11 also keep it under the Uninstall key.
         using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64)) {
           var path = "";
-          using (var install = hive.OpenSubKey("Software\\" + args[1]))
+          bool present = false;
+          using (var install = hive.OpenSubKey("Software\\" + args[1])) {
+            present = install != null;
             path = install == null ? "" : Convert.ToString(install.GetValue("InstallLocation", ""));
+          }
           if (String.IsNullOrWhiteSpace(path))
             using (var key = hive.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + args[1])) {
+              present = present || key != null;
               path = key == null ? "" : Convert.ToString(key.GetValue("InstallLocation", ""));
               if (String.IsNullOrWhiteSpace(path) && key != null) {
                 var uninstall = Convert.ToString(key.GetValue("UninstallString", ""));
@@ -63,8 +67,15 @@ class ProcessCheck {
               }
             }
           if (!Directory.Exists(path)) path = "";
-          File.WriteAllText(args[2], new JavaScriptSerializer().Serialize(new { path = path }), new UTF8Encoding(false)); return 0;
+          File.WriteAllText(args[2], new JavaScriptSerializer().Serialize(new { path = path, present = present }), new UTF8Encoding(false)); return 0;
         }
+      }
+      if (args.Length == 2 && args[0] == "unregister") {
+        using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64)) {
+          hive.DeleteSubKeyTree("Software\\" + args[1], false);
+          hive.DeleteSubKeyTree("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + args[1], false);
+        }
+        return 0;
       }
       if (args.Length == 3 && args[0] == "cleanup") {
         var path = Path.GetFullPath(args[1]);

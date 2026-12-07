@@ -230,3 +230,51 @@ def test_explicit_product_alias_cannot_create_a_second_account_for_one_person(wo
     assert status == 400
     with db.connect() as conn:
         assert conn.execute('SELECT count(*) FROM accounts WHERE username=?', ('second-login',)).fetchone()[0] == 0
+
+
+def test_non_owner_analyst_cannot_manage_registration(world):
+    from test_pc_first_accounts import identity, proof
+    initial = 'Synthetic123!'
+    assert accounts.create_account('Synthetic Analyst', 'ordinary-analyst', initial, role='analyst')['ok']
+    assert accounts.approve_account('ordinary-analyst', 'principal:test')['ok']
+    assert accounts.change_password('ordinary-analyst', initial, EMP_SECRET)['ok']
+    with db.connect() as conn:
+        account_id = conn.execute("SELECT id FROM accounts WHERE username='ordinary-analyst'").fetchone()[0]
+        conn.execute("INSERT INTO account_admin_grants VALUES(?,?,?,?,?,?)",
+                     (account_id, 'ordinary-analyst', 'test-fixture', 'synthetic-operation', 'now', 0))
+        conn.commit()
+    pc = identity()
+    entered = accounts.login('ordinary-analyst', EMP_SECRET,
+        device={'kind': 'desktop', 'fp': pc[2], 'label': 'Synthetic Analyst PC'}, entrance='public',
+        audience='analyst', pc_proof=proof(pc, '', 'ordinary-analyst', EMP_SECRET))
+    assert entered['action'] == 'ok'
+    headers = {'X-Pult-Token': entered['token']}
+    assert call('GET', '/admin/accounts.json', headers)[0] == 200
+    status, answer = call('GET', '/admin/registration.json', headers)
+    assert status == 403 and answer['error'] == 'registration_owner_required'
+
+
+def test_primary_owner_can_manage_registration_from_analyst(world):
+    assert call('GET', '/admin/registration.json', world)[0] == 403
+    with db.connect() as conn:
+        account_id = conn.execute("SELECT id FROM accounts WHERE username='synthetic-leader'").fetchone()[0]
+        conn.execute("INSERT INTO account_admin_grants VALUES(?,?,?,?,?,?)",
+                     (account_id, 'root-owner', 'ssh-root', 'synthetic-owner-operation', 'now', 1))
+        conn.commit()
+    status, listing = call('GET', '/admin/registration.json', world)
+    assert status == 200 and listing['ok'] and not listing['emails']
+    assert call('POST', '/admin/registration.json', world,
+                {'action': 'allow', 'email': EMAIL})[0] == 200
+    created = apply()[1]
+    status, listing = call('GET', '/admin/registration.json', world)
+    assert status == 200 and listing['emails'][0]['email'] == EMAIL
+    assert listing['requests'][0]['id'] == created['request_id']
+    status, approved = call('POST', '/admin/registration.json', world, {
+        'action': 'approve', 'request_id': created['request_id'], 'employee': EMP})
+    assert status == 200 and approved['active'] and approved['role'] == 'agent'
+    with db.connect() as conn:
+        account = conn.execute("SELECT role,status,employee FROM accounts WHERE username='new-employee'").fetchone()
+        request = conn.execute("SELECT approved_by FROM account_registration_requests WHERE id=?",
+                               (created['request_id'],)).fetchone()
+        assert tuple(account) == ('agent', 'active', EMP)
+        assert request['approved_by'].startswith(f'manager:{web.ADMIN_ID}:')

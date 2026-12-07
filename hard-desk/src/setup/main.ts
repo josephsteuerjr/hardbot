@@ -15,6 +15,7 @@ const rawFs = require("original-fs") as typeof import("node:fs");
 
 let win: BrowserWindow | null = null, busy = false, completed = false, removing = false;
 let target = "", candidates: OldProfile[] = [], profile = "", preview = false, automaticUpdate = false, lastBackup = "";
+let removedFormer: string[] = [];
 const product = FIXED_PRODUCT!;
 const helper = () => join(process.resourcesPath, "process-check.exe");
 const exeName = () => "hard-" + product.id + ".exe";
@@ -44,12 +45,54 @@ function executeNsis(exe: string, args: string[]): Promise<number> {
     child.once("exit", code => resolve(code ?? 2));
   });
 }
+function registrationInfo(key: string): { present: boolean; path: string } {
+  const file = join(app.getPath("userData"), "registration-" + key + ".json");
+  execFileSync(helper(), ["registration", key, file], { windowsHide: true, timeout: 8000, stdio: "ignore" });
+  const value = jsonFile(file);
+  return { present: value?.present === true || !!value?.path, path: String(value?.path || "") };
+}
 function registration(): string {
   // electron-builder's stable UUIDv5 key, derived from the public product id.
   const keys: Record<string, string> = JSON.parse(readFileSync(join(__dirname, "setup-registry.json"), "utf8"));
-  const file = join(app.getPath("userData"), "registration.json");
-  execFileSync(helper(), ["registration", keys[product.id], file], { windowsHide: true, timeout: 8000, stdio: "ignore" });
-  return String(jsonFile(file)?.path || "");
+  return registrationInfo(keys[product.id]).path;
+}
+const FORMER_INSTALLATIONS = [
+  { appId: "ru.rimborso.crm.pilot", executable: "hard-crm" },
+  { appId: "ru.rimborso.crm.manager.internal", executable: "hard-crm" },
+  { appId: "ru.rimborso.crm.analyst.internal", executable: "hard-crm" },
+  ...["hard", "manager", "analyst"].flatMap(id => [
+    { appId: "ru.rimborso.rehearsal." + id, executable: "hard-" + id },
+    { appId: "ru.rimborso.rehearsal.release-upgrade." + id, executable: "hard-" + id },
+  ]),
+];
+function formerRegistryKey(appId: string): string {
+  const bytes = createHash("sha1").update(Buffer.from("50e065bc313411e69bab38c9862bdaf3", "hex")).update(appId).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 15) | 80; bytes[8] = (bytes[8] & 63) | 128;
+  const hex = bytes.toString("hex");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+async function removeFormerInstallations(): Promise<void> {
+  for (const former of FORMER_INSTALLATIONS) {
+    const key = formerRegistryKey(former.appId), found = registrationInfo(key);
+    if (!found.present) continue;
+    if (!found.path) {
+      execFileSync(helper(), ["unregister", key], { windowsHide: true, timeout: 8000, stdio: "ignore" });
+      if (registrationInfo(key).present) throw new Error("Windows не сняла регистрацию прежней CRM.");
+      removedFormer.push(former.appId);
+      continue;
+    }
+    const executable = former.executable + ".exe", uninstaller = join(found.path, "Uninstall " + former.executable + ".exe");
+    if (!existsSync(join(found.path, executable)) || !existsSync(uninstaller)) throw new Error("Прежняя CRM найдена, но её деинсталлятор повреждён: " + found.path);
+    progress("Удаляем прежнюю CRM…");
+    await closeApplication(found.path, executable);
+    const native = join(app.getPath("userData"), "former-remove-" + key + ".exe");
+    rawFs.copyFileSync(uninstaller, native);
+    const code = await executeNsis(native, ["/S", "/currentuser", "_?=" + found.path]);
+    for (let i = 0; i < 100 && existsSync(join(found.path, executable)); i++) await new Promise(r => setTimeout(r, 200));
+    if (code !== 0 || existsSync(join(found.path, executable)) || registrationInfo(key).present)
+      throw new Error("Прежняя CRM не удалилась. Профиль сохранён; повторите установку.");
+    removedFormer.push(former.appId);
+  }
 }
 // Hard was released under another name until 3.4.16. Its shortcuts point to the
 // executable this installation replaces: remove them next to the new ones.
@@ -168,11 +211,12 @@ function boot(): void {
 }
 function state() { return { name: product.name, version: app.getVersion(), removing, target, visible: win?.isVisible() ?? false, installed: existsSync(join(target, exeName())), current: hasProfile(profile, product.id),
   candidates: candidates.map(c => ({ source: c.source, label: c.label, last: c.last, kind: c.kind })), preview, automaticUpdate,
-  canRecover: !removing && product.id !== "analyst" && existsSync(join(target, exeName())), backup: lastBackup }; }
+  canRecover: !removing && product.id !== "analyst" && existsSync(join(target, exeName())), backup: lastBackup, removedFormer }; }
 function progress(text: string) { win?.webContents.send("setup:progress", text); }
-async function apply(source: string, recovery = false): Promise<{ ok: boolean; message?: string; backup?: string }> {
+async function apply(source: string, recovery = false): Promise<{ ok: boolean; message?: string; backup?: string; removedFormer?: string[] }> {
   if (busy || completed || preview) return { ok: false, message: preview ? "Это предварительный просмотр" : "Дождитесь окончания операции" };
   busy = true;
+  removedFormer = [];
   let recoveryBackup = "", recoveryReceipt = "";
   try {
     const candidate = source ? candidates.find(c => c.source === source) : null;
@@ -216,6 +260,7 @@ async function apply(source: string, recovery = false): Promise<{ ok: boolean; m
       removeFormerShortcuts();
     }
     if (!removing) {
+      await removeFormerInstallations();
       progress("Устанавливаем " + product.name + "…");
       // electron-updater passes --force-run to the OUTER wizard. Forward it
       // to NSIS, which owns launching the installed executable after replacement.
@@ -232,7 +277,7 @@ async function apply(source: string, recovery = false): Promise<{ ok: boolean; m
       const receipt = jsonFile(recoveryReceipt);
       if (code !== 0 || receipt?.status !== "completed") throw new Error(String(receipt?.error || "Новая версия не подтвердила сброс входа. Профиль и резервная копия сохранены."));
     }
-    completed = true; return { ok: true, backup: recoveryBackup || undefined };
+    completed = true; return { ok: true, backup: recoveryBackup || undefined, removedFormer };
   } catch (error) { return { ok: false, message: (error as Error).message + (recoveryBackup ? " Резервная копия: " + recoveryBackup : "") }; }
   finally { busy = false; }
 }

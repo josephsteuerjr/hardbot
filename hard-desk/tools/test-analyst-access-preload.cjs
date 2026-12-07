@@ -1,5 +1,5 @@
 require('./qa-desktop-preload.cjs');
-window.__access={calls:[],files:[],session:false};
+window.__access={calls:[],files:[],session:false,registrationEmails:[]};
 window.hard.state=async()=>({mode:'analyst',fixedProduct:true,productId:'analyst',product:'Взыскание СНГ — Аналитик',theme:'light',version:'3.2.0',kit:false});
 window.hard.saveText=async(name,text)=>{window.__access.files.push({name,text});return{ok:true};};
 window.hard.local=async(path,body={})=>{
@@ -13,7 +13,11 @@ window.hard.local=async(path,body={})=>{
   else if(path==='/account/password')data={ok:true};
   else if(path==='/admin'){
     if(body.path==='/admin/devices.json')data={devices:[]};
-    else if(body.path==='/admin/accounts.json')data={accounts:[],approver:'synthetic-real-person',cutover_active:true};
+    else if(body.path==='/admin/accounts.json')data={accounts:[],approver:'synthetic-real-person',cutover_active:true,password_review_owner:true};
+    else if(body.path==='/admin/registration.json'){
+      if(body.method==='POST'&&body.body.action==='allow')window.__access.registrationEmails.push(body.body.email);
+      data={ok:true,emails:window.__access.registrationEmails.map(email=>({email})),requests:[],employees:[]};
+    }
     else if(body.path==='/admin/staff_roster.json')data=body.method==='GET'?{employees:[],managers:[{telegram_id:101,name:'Synthetic Leader',role:'manager'}]}:
       {ok:true,rows:body.body.items.length,current_rows:0,sha256:'synthetic-preview'};
     else if(body.path==='/admin/account_action.json')data={ok:true,employee:'Synthetic Leader',temporary_password:'Syn'+'thetic-issued-456!'};

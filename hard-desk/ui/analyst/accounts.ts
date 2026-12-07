@@ -1,7 +1,7 @@
 // «Аккаунты и устройства» аналитика: вход по логину и паролю. Кто уже ввёл
 // (телефон и компьютер), статус аккаунта и devices с подтверждением от имени
-// владельца; журнал последних входов. Новых admin-ручек нет — только
-// /admin/accounts.json и /admin/account_approve.json.
+// владельца; журнал последних входов. Владелец также управляет белым списком
+// регистрации через /admin/registration.json.
 import { ask, esc, n, toast } from "../kit/dom";
 import type { Section } from "../kit/shell";
 import { DataTable, type Col } from "../kit/table";
@@ -47,6 +47,7 @@ let selected: string | null = null;
 let approver = "";
 let cutoverActive = false;
 let passwordReviewOwner = false;
+let registrationData: any = null;
 let accountQuery = '', accountExpanded = false;
 
 /** Карточка выбранного аккаунта: устройства с подтверждением и журнал входов. */
@@ -108,6 +109,44 @@ function details(root: HTMLElement, a: any) {
   box.scrollIntoView({behavior:'smooth',block:'start'});
 }
 
+function drawOwnerRegistration(root: HTMLElement): void {
+  const host=root.querySelector<HTMLElement>('#owner-registration');
+  if(!host||!passwordReviewOwner)return;
+  if(registrationData?.unavailable){host.innerHTML='<p class="notice">Список регистрации пока недоступен на этом сервере.</p>';return;}
+  const emails=registrationData?.emails||[],requests=registrationData?.requests||[],employees=registrationData?.employees||[];
+  const options=employees.map((e:any)=>`<option value="${esc(e.employee)}">${esc(e.employee)}${e.office?' · '+esc(e.office):''}</option>`).join('');
+  host.innerHTML=`<div class="section"><h3>Регистрация по рабочей почте</h3>
+    <label>Разрешённый адрес @rim-borso.ru<input class="input" type="email" id="owner-registration-email" autocomplete="off"></label>
+    <button class="btn primary" id="owner-registration-add">Добавить адрес</button>
+    ${emails.map((e:any,i:number)=>`<div class="list-row"><span>${esc(e.email)}</span><button class="btn small" data-owner-email-remove="${i}">Убрать</button></div>`).join('')}
+    ${requests.length?'<h3>Заявки на регистрацию</h3>':''}${requests.map((r:any,i:number)=>`<div class="list-row"><div class="grow"><b>${esc(r.username)}</b><div class="sub">${esc(r.email)} · ${esc(r.device_kind==='phone'?'Телефон':'Компьютер')} · ${esc(r.device_label||'')}</div></div>
+      <select class="input" data-owner-registration-person="${i}"><option value="">Сотрудник из общего реестра</option>${options}</select>
+      <button class="btn primary" data-owner-registration-approve="${i}">Подтвердить</button><button class="btn" data-owner-registration-reset="${i}">Сбросить</button></div>`).join('')}</div>`;
+  const action=async(body:any)=>{await adm('POST','/admin/registration.json',body);await load(root);};
+  host.querySelector('#owner-registration-add')?.addEventListener('click',guard(async()=>{
+    const email=host.querySelector<HTMLInputElement>('#owner-registration-email')!.value.trim();if(!email)return;
+    await action({action:'allow',email});toast('Адрес добавлен');
+  }));
+  host.querySelectorAll<HTMLButtonElement>('[data-owner-email-remove]').forEach(button=>button.addEventListener('click',guard(async()=>{
+    const row=emails[Number(button.dataset.ownerEmailRemove)];if(!row)return;
+    if(!await ask('Убрать адрес',`${row.email}. Ожидающие заявки будут сброшены.`,'Убрать'))return;
+    await action({action:'remove',email:row.email});
+  })));
+  host.querySelectorAll<HTMLButtonElement>('[data-owner-registration-reset]').forEach(button=>button.addEventListener('click',guard(async()=>{
+    const row=requests[Number(button.dataset.ownerRegistrationReset)];if(!row)return;
+    if(!await ask('Сбросить заявку',`${row.username}. Сотрудник сможет подать заявку заново.`,'Сбросить'))return;
+    await action({action:'reset',request_id:row.id});
+  })));
+  host.querySelectorAll<HTMLButtonElement>('[data-owner-registration-approve]').forEach(button=>button.addEventListener('click',guard(async()=>{
+    const index=Number(button.dataset.ownerRegistrationApprove),row=requests[index];
+    const employee=host.querySelector<HTMLSelectElement>(`[data-owner-registration-person="${index}"]`)?.value||'';
+    if(!employee){toast('Выберите сотрудника из общего реестра.');return;}
+    const detail=row.device_kind==='desktop'?' Лично сверьте сотрудника и этот компьютер.':' Подтвердите личность сотрудника и его телефон.';
+    if(!await ask('Подтвердить регистрацию',`Вы узнали ${row.username} как ${employee}? Аккаунт будет сотрудническим.${detail}`,'Подтвердить'))return;
+    await action({action:'approve',request_id:row.id,employee,observed_pc:row.device_kind==='desktop'});
+  })));
+}
+
 function drawBulk(root: HTMLElement) {
   const bar = root.querySelector<HTMLElement>("#bulk");
   if (!bar) return;
@@ -124,15 +163,19 @@ async function load(root: HTMLElement) {
   approver = String(d.approver || "");
   cutoverActive = d.cutover_active === true;
   passwordReviewOwner = d.password_review_owner === true;
+  registrationData=null;
+  if(passwordReviewOwner){try{registrationData=await adm('GET','/admin/registration.json');}catch{registrationData={unavailable:true};}}
   all = ((d.accounts || []) as any[]).slice().sort((a, b) => String(a.username || "").localeCompare(String(b.username || ""), "ru"));
   selected = all.some((a) => String(a.username) === selected) ? selected : null;
   const pending=all.filter(a=>a.status==='awaiting'||(a.devices||[]).some((d:any)=>d.status==='pending'));
   root.innerHTML = `${note("Чтобы открыть карточку и действия, нажмите «Открыть профиль» в строке. Аккаунт и каждое устройство подтверждаются отдельно. Сотрудник может зарегистрироваться с телефона или на ПК; вход подтверждает свой руководитель во «Входе команды». Руководителей и служебные профили подтверждает администратор. Геопозиция для входа не требуется.")}
+    <div id="owner-registration"></div>
     <div class="section"><h3>Ждут подтверждения: ${pending.length} профилей</h3>${pending.length?pending.map(a=>`<div class="list-row"><div class="grow"><b>${esc(a.employee||a.username)}</b><div class="sub">${esc(devicesLine(a.devices))}</div></div><button class="btn primary" data-profile="${esc(a.username)}">Открыть профиль</button></div>`).join(''):'<p class="muted">Необработанных заявок нет. Новая заявка появится после регистрации или входа на устройстве.</p>'}</div>
     <div class="bulk" id="bulk" style="margin-top:12px"></div>
     <input class="input" type="search" id="account-search" aria-label="Поиск профиля" placeholder="ФИО, логин, офис или устройство" value="${esc(accountQuery)}">
     <details id="account-all" ${accountExpanded||accountQuery?'open':''}><summary>Все профили (${all.length})</summary><div id="tbl"></div></details>
     <div id="acc"></div>`;
+  drawOwnerRegistration(root);
   const cols: Col<Row>[] = [
     { key: "login", title: "Логин", value: (r) => r.a.username || "", html: (r) => `<span class="who mono">${esc(r.a.username || "")}</span>` },
     { key: "emp", title: "ФИО", value: (r) => r.a.employee || "" },

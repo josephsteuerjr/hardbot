@@ -9,7 +9,7 @@ const env={...process.env,HARD_SETUP_QA_DATA:data,HARD_SETUP_QA_RECOVERY:path.jo
 const version=JSON.parse(fs.readFileSync(path.join(desk,'package.json'),'utf8')).version;
 const outer=path.join(desk,`setup-qa/soft/soft-${version}-setup.exe`);
 const frontend=path.join(desk,'setup-build/qa-soft/outer/win-unpacked/hard-setup-soft.exe');
-const processes=[];let socket=null;
+const processes=[];let socket=null;const cleanupRegistrations=[];
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function run(exe,args,extra={},timeout=120000){const r=spawnSync(exe,args,{env:{...env,...extra},windowsHide:true,encoding:'utf8',timeout});if(r.error)throw r.error;assert.equal(r.status,0,(r.stderr||'').slice(-500));return r;}
 function fixture(dir,make,noToken=false){run(process.execPath,[path.join(desk,'tools/run-electron-test.cjs'),path.join(desk,'tools/test-install-data.cjs')],{HARD_INSTALL_QA_DATA:dir,HARD_INSTALL_QA_MAKE:make?'1':'0',HARD_INSTALL_QA_FIELD_ONLY:'1',HARD_INSTALL_QA_NO_TOKEN:noToken?'1':'0'},30000);}
@@ -42,12 +42,30 @@ async function quitApp(port,p){
  const keys=JSON.parse(asar.extractFile(packaged,'out/setup-registry.json'));
  // Python computes the independent uuid5 oracle, including the QA suffix.
  const oracle=run('python',['-c',"import uuid;print(uuid.uuid5(uuid.UUID('50e065bc-3134-11e6-9bab-38c9862bdaf3'),'ru.rimborso.hard.soft_setupqa'))"]).stdout.trim();assert.equal(keys.soft,oracle);
+ const formerId='ru.rimborso.crm.pilot',staleId='ru.rimborso.rehearsal.hard';
+ const formerKey=run('python',['-c',`import uuid;print(uuid.uuid5(uuid.UUID('50e065bc-3134-11e6-9bab-38c9862bdaf3'),'${formerId}'))`]).stdout.trim();
+ const staleKey=run('python',['-c',`import uuid;print(uuid.uuid5(uuid.UUID('50e065bc-3134-11e6-9bab-38c9862bdaf3'),'${staleId}'))`]).stdout.trim();
+ const formerRoot=path.join(lab,'former-crm'),formerProfile=path.join(lab,'former-profile');fs.mkdirSync(formerRoot);fs.mkdirSync(formerProfile);
+ fs.writeFileSync(path.join(formerRoot,'hard-crm.exe'),'synthetic old program');fs.writeFileSync(path.join(formerProfile,'calls-pending.bin'),'synthetic preserved queue');
+ const formerSource=path.join(lab,'FormerUninstaller.cs'),formerBinary=path.join(lab,'former-uninstaller.exe');
+ fs.writeFileSync(formerSource,`using System;using System.IO;using Microsoft.Win32;class FormerUninstaller{static int Main(string[] args){string root="";foreach(string a in args)if(a.StartsWith("_?="))root=a.Substring(3);if(root.Length==0)return 2;File.Delete(Path.Combine(root,"hard-crm.exe"));using(var hive=RegistryKey.OpenBaseKey(RegistryHive.CurrentUser,RegistryView.Registry64)){hive.DeleteSubKeyTree("Software\\\\${formerKey}",false);hive.DeleteSubKeyTree("Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\${formerKey}",false);}File.WriteAllText(Path.Combine(root,"former-uninstalled.marker"),"ok");return 0;}}`);
+ run(path.join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),['/nologo','/target:winexe','/platform:x64','/out:'+formerBinary,formerSource]);
+ fs.copyFileSync(formerBinary,path.join(formerRoot,'Uninstall hard-crm.exe'));
+ const regAdd=(key,name,value)=>run('reg',['add','HKCU\\'+key,'/v',name,'/t','REG_SZ','/d',value,'/f']);
+ for(const key of [formerKey,staleKey])for(const prefix of ['Software\\','Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'])cleanupRegistrations.push(prefix+key);
+ for(const key of [formerKey,staleKey])for(const prefix of ['Software\\','Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'])assert.notEqual(spawnSync('reg',['query','HKCU\\'+prefix+key],{windowsHide:true}).status,0,'real registration collision');
+ regAdd('Software\\'+formerKey,'InstallLocation',formerRoot);regAdd('Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'+formerKey,'InstallLocation',formerRoot);
+ regAdd('Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'+staleKey,'DisplayName','Synthetic stale CRM');
  fs.writeFileSync(path.join(source,'settings.json'),JSON.stringify({fieldServer:'https://synthetic.invalid',fieldDevice:{id:101,telegram_id:101,employee:'Synthetic employee'},theme:'light'}));fixture(source,true);const protectedSource=hashes(source);
  console.log('QA: real encrypted source created.');
  let wizard=launch(frontend,['/D='+target,'--remote-debugging-port=23471']);let remote=await cdp(23471);
  const state=await remote.evaluate('window.setup.state()');assert.equal(path.resolve(state.target),target);assert.equal(state.current,false);assert.ok(state.candidates.some(x=>x.source===source));
  await remote.evaluate("document.querySelector('#next').click();true");await remote.screenshot('profile-choice.png');
  const applied=await remote.evaluate('window.setup.apply('+JSON.stringify(source)+')');assert.equal(applied.ok,true,applied.message);assert.ok(fs.existsSync(path.join(target,'hard-soft.exe')));assert.deepEqual(hashes(source),protectedSource);assert.deepEqual(hashes(data),protectedSource);fixture(data,false);
+ assert.ok(applied.removedFormer.includes(formerId)&&applied.removedFormer.includes(staleId));assert.equal(fs.existsSync(path.join(formerRoot,'hard-crm.exe')),false);
+ assert.equal(fs.readFileSync(path.join(formerRoot,'former-uninstalled.marker'),'utf8'),'ok');assert.equal(fs.readFileSync(path.join(formerProfile,'calls-pending.bin'),'utf8'),'synthetic preserved queue');
+ for(const key of cleanupRegistrations)assert.notEqual(spawnSync('reg',['query','HKCU\\'+key],{windowsHide:true}).status,0,'former registration left: '+key);
+ console.log('QA: former CRM and stale registration removed; separate profile preserved.');
  console.log('QA: selected source installed and decrypted.');
  await remote.evaluate('setTimeout(()=>window.setup.finish(false),100);true');remote.close();await closed(wizard);
  const executable=path.join(target,'hard-soft.exe');let before=hashes(data);
@@ -81,11 +99,12 @@ async function quitApp(port,p){
  const removing=await remote.evaluate('window.setup.state()');assert.equal(removing.removing,true);assert.equal(path.resolve(removing.target),target);await remote.screenshot('uninstall.png');
  const removed=await remote.evaluate('window.setup.apply("")');assert.equal(removed.ok,true,removed.message);assert.equal(fs.existsSync(executable),false);assert.deepEqual(hashes(data),before);fixture(data,false,true);
  await remote.evaluate('setTimeout(()=>window.setup.finish(false),100);true');remote.close();
- fs.writeFileSync(path.join(lab,'RESULTS.json'),JSON.stringify({qaProductId:true,realIpc:true,folderWithSpaces:true,selectedProfileImported:true,realDpapi:true,sourceUnchanged:true,activeAppClosedByWizard:testActive?'passed':'separately tested',silentSfxReinstall:true,recoveryResetAndReinstall:true,recoveryBackupVerified:true,customUninstall:true,keysQueueDraftPreserved:true},null,2));
+ fs.writeFileSync(path.join(lab,'RESULTS.json'),JSON.stringify({qaProductId:true,realIpc:true,folderWithSpaces:true,selectedProfileImported:true,realDpapi:true,sourceUnchanged:true,activeAppClosedByWizard:testActive?'passed':'separately tested',silentSfxReinstall:true,recoveryResetAndReinstall:true,recoveryBackupVerified:true,customUninstall:true,keysQueueDraftPreserved:true,formerCrmRemoved:true,staleFormerRegistrationRemoved:true,formerProfilePreserved:true},null,2));
  fs.copyFileSync(path.join(lab,'RESULTS.json'),path.join(base,'RESULTS.json'));fs.writeFileSync(path.join(base,'LATEST.json'),JSON.stringify({lab}));
  console.log('Real custom installer QA passed: source migration, DPAPI, spaced path, SFX silent reinstall and custom removal with preserved work.');
 })().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{
  socket?.close();for(const p of processes)if(p.exitCode===null)spawnSync('taskkill.exe',['/PID',String(p.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});
  const un=path.join(target,'Uninstall hard-soft.exe');if(fs.existsSync(un))spawnSync(un,['/S','/currentuser'],{env,windowsHide:true,timeout:30000});
+ for(const key of cleanupRegistrations)spawnSync('reg',['delete','HKCU\\'+key,'/f'],{windowsHide:true,stdio:'ignore'});
  assert.equal(path.dirname(sourceRoot),path.join(os.homedir(),'Downloads'));assert.ok(path.basename(sourceRoot).startsWith('Софт — QA перенос '));fs.rmSync(sourceRoot,{recursive:true,force:true});
 });

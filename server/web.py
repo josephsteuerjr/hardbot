@@ -5823,6 +5823,32 @@ async def _manager_registration(request: web.Request) -> web.Response:
     return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
 
+async def _admin_registration(request: web.Request) -> web.Response:
+    await asyncio.to_thread(_admin, request)
+    actor = request.get('admin_device') or {}
+    principal = str(actor.get('account_approver') or '')
+    if not principal or not await asyncio.to_thread(_password_review_owner, principal):
+        raise _json_error(web.HTTPForbidden, 'registration_owner_required')
+    import account_registration
+    import digest_data
+    manager = digest_data.manager_scope(ADMIN_ID, is_owner=True)
+    team = digest_data.sorted_employees(manager)
+    try:
+        if request.method == 'GET':
+            result = await asyncio.to_thread(account_registration.snapshot, ADMIN_ID, manager, team, is_owner=True)
+        else:
+            body = await _json_object(request)
+            if not body:
+                raise _json_error(web.HTTPBadRequest, 'body')
+            result = await asyncio.to_thread(account_registration.change, ADMIN_ID, body,
+                                             is_owner=True, ip=_admin_peer(request))
+    except PermissionError as exc:
+        raise _json_error(web.HTTPForbidden, str(exc))
+    except ValueError as exc:
+        raise _json_error(web.HTTPBadRequest, str(exc))
+    return web.json_response(result, headers={'Cache-Control': 'no-store'})
+
+
 async def _account_capabilities(request):
     return web.json_response({'ok':True,'version':'3.2.0','pc_first':False,
                               'mobile_registration':True,'root_bootstrap':True})
@@ -8517,6 +8543,8 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/api/manager/registration", _manager_registration)
     app.router.add_post("/api/manager/registration", _manager_registration)
     app.router.add_get("/admin/accounts.json", _admin_accounts)
+    app.router.add_get("/admin/registration.json", _admin_registration)
+    app.router.add_post("/admin/registration.json", _admin_registration)
     app.router.add_post('/admin/account_action.json',_admin_account_action)
     app.router.add_post("/admin/account_approve.json", _admin_account_approve)
     app.router.add_get("/admin/agent_devices.json", _admin_agent_devices)

@@ -38,6 +38,10 @@ app.whenReady().then(async()=>{let w;try{
   await until('!!document.querySelector("#owner-create") && document.querySelector("#owner-next-password").value===""');
   assert.equal(await js('window.__access.calls.find(x=>x.path==="/account/password").body.current'),'Synthetic456!');
   await js('document.querySelector("[data-go=accounts]").click()');await until('!!document.querySelector("[data-create]")');
+  await until('!!document.querySelector("#owner-registration-add")');
+  await js('document.querySelector("#owner-registration-email").value="new.person@rim-borso.ru";document.querySelector("#owner-registration-add").click()');
+  await until('window.__access.registrationEmails.includes("new.person@rim-borso.ru")&&!!document.querySelector("[data-create]")');
+  assert.equal(await js('document.querySelector("#owner-registration").textContent.includes("new.person@rim-borso.ru")'),true);
   await js('document.querySelector("[data-manager]").value="101";document.querySelector("[data-manager-name]").value="Synthetic Canonical Leader";document.querySelector("[data-username]").value="synthetic-leader";document.querySelector("[data-create]").click()');
   await until('!!document.querySelector("#ask")');await js('document.querySelector("#ask [data-yes]").click()');
   await until('window.__access.files.length===1');assert.match(await js('window.__access.files[0].text'),/Логин: synthetic-leader/);
