@@ -3,9 +3,37 @@
 Клиентские очереди продолжают владеть uid. Импорт не переименовывает аккаунты,
 не выбирает одного из однофамильцев и не переписывает исторических авторов.
 """
+import json
 import uuid
 
 import db
+
+
+def person_keys(conn, employee):
+    """Declared names of one identity, including explicit Hard/Soft aliases."""
+    key = db._name_key(employee)
+    keys = {key} if key else set()
+    identifiers = {row['employee_id'] for row in conn.execute('SELECT name,employee_id FROM employee_aliases')
+                   if db._name_key(row['name']) == key}
+    roster = []
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_roster'").fetchone():
+        roster = list(conn.execute('SELECT employee_id,product_names FROM staff_roster'))
+        for row in roster:
+            names = set(json.loads(row['product_names'] or '{}').values())
+            if key in {db._name_key(name) for name in names}:
+                identifiers.add(row['employee_id'])
+    if len(identifiers) == 1:
+        identifier = next(iter(identifiers))
+        keys.update(db._name_key(row['name']) for row in conn.execute(
+            'SELECT name FROM employee_aliases WHERE employee_id=?', (identifier,)))
+        for row in roster:
+            if row['employee_id'] == identifier:
+                keys.update(db._name_key(name) for name in json.loads(row['product_names'] or '{}').values())
+    return keys
+
+
+def same_person(conn, first, second):
+    return bool(person_keys(conn, first) & person_keys(conn, second))
 
 
 def init_schema(conn):

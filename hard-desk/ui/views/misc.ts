@@ -94,6 +94,7 @@ const isRequest=(d:any)=>d.status==='pending'||d.needs_approval===true;
 const DEVICE_STATE=(d:any)=>isRequest(d)?(d.status==='active'?'Нужно подтверждение руководителя':'Ждёт подтверждения'):'Подтверждён';
 
 function entryState(row: any): string {
+  if (row.state === "locked") return row.state_reason || "Временная блокировка";
   if (row.password_review_pending) return row.must_change_password ? "Сотрудник меняет временный пароль" : "Пароль: ждёт владельца";
   // Сервер считает состояние одним критерием с пропуском сотрудника: «pending» здесь означает,
   // что человек ждёт, даже если формально устройство активно.
@@ -107,7 +108,14 @@ function enteredDetails(root: HTMLElement, row: any, accountSession: boolean): v
   host.innerHTML=`<section class="section"><h3>${esc(row.employee)}</h3><dl class="kv"><dt>Логин</dt><dd>${esc(row.username)}</dd><dt>Офис</dt><dd>${esc(row.office||'—')}</dd><dt>Доступ</dt><dd>${esc(entryState(row))}</dd></dl>
     ${['phone','desktop'].map(kind=>`<h4>${kind==='phone'?'Телефон':'Компьютер'}</h4>${(row.devices||[]).filter((d:any)=>d.kind===kind).map((d:any)=>`<div class="list-row"><div class="grow"><b>${esc(d.label||'Устройство')}</b><div class="sub">${esc(DEVICE_STATE(d))}${d.last_seen?' · '+esc(ago(d.last_seen)):''}</div><div class="sub">${esc(d.client?(d.client.source==='pwa'?'Оболочка '+d.client.shell_version:'Версия '+d.client.client_version):'Версия пока не сообщалась')}</div></div></div>`).join('')||'<p class="muted">Нет заявки</p>'}`).join('')}
     ${accountSession&&row.can_reset_password?'<button class="btn" data-team-reset>Сменить пароль</button>':''}
+    ${accountSession&&row.can_unlock?'<button class="btn" data-team-unlock>Сбросить ограничение</button>':''}
     <div data-reset-form></div></section>`;
+  host.querySelector('[data-team-unlock]')?.addEventListener('click',async()=>{
+    if(!await ask('Сбросить ограничение',`Снять временную блокировку у ${row.employee}? Пароль не меняется.`,'Сбросить'))return;
+    const response=await api('/api/manager/account_unlock',undefined,'POST',{username:row.username,account_id:row.account_id,operation_id:'entry-unlock-'+crypto.randomUUID()});
+    if(!response.ok||!response.data?.ok){toast(response.data?.error||response.text||'Результат не подтверждён.');return;}
+    toast('Ограничение снято');await drawEntered(root,accountSession);
+  });
   host.querySelector('[data-team-reset]')?.addEventListener('click',()=>{
     const form=host.querySelector<HTMLElement>('[data-reset-form]')!;
     const operationId='manager-reset-'+crypto.randomUUID();
@@ -130,18 +138,66 @@ function enteredDetails(root: HTMLElement, row: any, accountSession: boolean): v
 }
 
 
+async function registrationAction(root: HTMLElement, accountSession: boolean, body: any): Promise<void> {
+  try{
+    const response=await api('/api/manager/registration',undefined,'POST',body);
+    if(!response.ok||!response.data?.ok)toast(response.data?.error||response.text||'Действие не выполнено.');
+  }catch{toast('Результат не подтверждён. Список обновлён.');}
+  finally{await drawEntered(root,accountSession);}
+}
+
+function drawRegistration(root: HTMLElement, data: any, accountSession: boolean): void {
+  const host=root.querySelector<HTMLElement>('#team-registration')!;
+  if(data?.unavailable){host.innerHTML='<p class="muted">Почтовая регистрация недоступна на этом сервере. Заявки устройств показаны ниже.</p>';return;}
+  const emails=data?.emails||[],requests=data?.requests||[],employees=data?.employees||[];
+  const options=employees.map((e:any)=>`<option value="${esc(e.employee)}">${esc(e.employee)}${e.office?' · '+esc(e.office):''}</option>`).join('');
+  host.innerHTML=`<h3>Регистрация по рабочей почте</h3><div class="section"><label>Адрес сотрудника @rim-borso.ru<input class="input" type="email" id="registration-email" autocomplete="off"></label>
+    ${accountSession?'<button class="btn primary" id="registration-add">Добавить адрес</button>':'<p class="muted">Управление доступно после входа руководителя по учётке.</p>'}
+    ${emails.map((e:any,i:number)=>`<div class="list-row"><span>${esc(e.email)}</span>${accountSession?`<button class="btn small" data-registration-remove="${i}">Убрать</button>`:''}</div>`).join('')}
+    ${requests.map((r:any,i:number)=>`<div class="list-row"><div class="grow"><b>${esc(r.username)}</b><div class="sub">${esc(r.email)} · ${esc(r.device_kind==='phone'?'Телефон':'Компьютер')} · ${esc(r.device_label||'')}</div></div>
+      <select class="input" data-registration-person="${i}"><option value="">Сотрудник из общего реестра</option>${options}</select>
+      ${accountSession?`<button class="btn primary" data-registration-approve="${i}">Подтвердить</button><button class="btn" data-registration-reset="${i}">Сбросить</button>`:''}</div>`).join('')}</div>`;
+  if(!accountSession)return;
+  host.querySelector('#registration-add')?.addEventListener('click',async()=>{
+    const email=host.querySelector<HTMLInputElement>('#registration-email')!.value.trim();if(!email)return;
+    await registrationAction(root,accountSession,{action:'allow',email});
+  });
+  host.querySelectorAll<HTMLButtonElement>('[data-registration-remove]').forEach(button=>button.addEventListener('click',async()=>{
+    const row=emails[Number(button.dataset.registrationRemove)];if(!row)return;
+    if(!await ask('Убрать адрес',`${row.email}. Ожидающие заявки с этого адреса будут сброшены.`,'Убрать'))return;
+    await registrationAction(root,accountSession,{action:'remove',email:row.email});
+  }));
+  host.querySelectorAll<HTMLButtonElement>('[data-registration-reset]').forEach(button=>button.addEventListener('click',async()=>{
+    const row=requests[Number(button.dataset.registrationReset)];if(!row)return;
+    if(!await ask('Сбросить заявку',`${row.username}. Сотрудник сможет подать заявку заново.`,'Сбросить'))return;
+    await registrationAction(root,accountSession,{action:'reset',request_id:row.id});
+  }));
+  host.querySelectorAll<HTMLButtonElement>('[data-registration-approve]').forEach(button=>button.addEventListener('click',async()=>{
+    const index=Number(button.dataset.registrationApprove),row=requests[index];
+    const employee=host.querySelector<HTMLSelectElement>(`[data-registration-person="${index}"]`)?.value||'';
+    if(!employee){toast('Выберите сотрудника из общего реестра.');return;}
+    const detail=row.device_kind==='desktop'?' Лично сверьте сотрудника и этот компьютер.':' Подтвердите личность сотрудника и его телефон.';
+    if(!await ask('Подтвердить регистрацию',`Вы узнали ${row.username} как ${employee}? Аккаунт будет сотрудническим.${detail}`,'Подтвердить'))return;
+    await registrationAction(root,accountSession,{action:'approve',request_id:row.id,employee,observed_pc:row.device_kind==='desktop'});
+  }));
+}
+
 async function drawEntered(root: HTMLElement, accountSession: boolean): Promise<void> {
   const sequence=++enteredSequence;
   const r=await api("/api/manager/entered");
   if(!root.isConnected||sequence!==enteredSequence)return;
   if(!r.ok){ root.innerHTML=problem(r.text || "Список заявок не загрузился."); return; }
+  let registration=await api("/api/manager/registration");
+  if(!registration.ok)registration={ok:false,status:registration.status,data:{unavailable:true,emails:[],requests:[],employees:[]}};
   const rows=(r.data?.entered || []).slice().sort((a:any,b:any)=>Number((b.devices||[]).some(isRequest))-Number((a.devices||[]).some(isRequest)));
   const pending=rows.flatMap((x:any)=>(x.devices||[]).filter(isRequest).map((d:any)=>({row:x,device:d})));
   root.innerHTML=`<div class="section"><h2>Регистрация и устройства команды</h2>
-    <div class="notice"><b>Как подтвердить вход</b><p>Сотрудник создаёт профиль или входит на телефоне либо в программе на ПК. Его заявка появится здесь. Сверьте ФИО и нажмите кнопку под заявкой.</p><p>Для заявки с компьютера лично проверьте сотрудника за этим ПК. Новый вход заменяет предыдущий в том же канале.</p></div>
+    <div id="team-registration"></div>
+    <div class="notice"><b>Как подтвердить вход</b><p>Для новой регистрации сотрудник указывает разрешённую рабочую почту, логин и пароль. Вы узнаёте его по логину и выбираете ФИО из общего реестра.</p><p>При новом входе с устройства подтвердите заявку устройства. Для компьютера лично проверьте сотрудника за этим ПК. Новый вход заменяет предыдущий в том же канале.</p></div>
     <h3>Ждут подтверждения: ${pending.length}</h3>
     <div id="entered-pending">${pending.length?pending.map(({row,device}:any)=>`<div class="list-row"><div class="grow"><b>${esc(row.employee)}</b><div class="sub">${esc(device.kind==='phone'?'Телефон':'Компьютер')} · ${esc(device.label||'')} · ${esc(row.office||'')}</div></div>${accountSession&&row.can_approve?`<button class="btn primary" data-device="${device.id}">Подтвердить ${device.kind==='phone'?'телефон':'ПК'}</button>`:'<span class="muted">Подтверждает свой руководитель</span>'}</div>`).join(''):'<p class="muted">Новых заявок нет. После регистрации или входа сотрудника нажмите «Обновить».</p>'}</div>
     <div class="toolbar"><button class="btn" id="entered-reload">Обновить</button><input class="input" type="search" id="entered-search" aria-label="Поиск профиля" placeholder="ФИО, логин, офис или устройство" value="${esc(enteredQuery)}"></div><details id="entered-all" ${enteredExpanded||enteredQuery?'open':''}><summary>Все профили команды (${rows.length})</summary><div id="entered-tbl"></div></details><div id="team-profile"></div></div>`;
+  drawRegistration(root,registration.data,accountSession);
   const table=new DataTable<any>(root.querySelector("#entered-tbl")!,{id:"team-accounts",key:x=>x.username,exportName:"Регистрация команды",externalSearch:true,
     onRow:row=>enteredDetails(root,row,accountSession),
     cols:[{key:"employee",title:"Сотрудник",value:x=>x.employee},{key:"username",title:"Логин",value:x=>x.username},{key:"office",title:"Офис",value:x=>x.office},

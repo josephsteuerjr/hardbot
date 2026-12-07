@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 
 import db
 import client_versions
+import employee_identity
 
 ROLES = ("agent", "manager", "security", "full", "analyst")
 
@@ -272,7 +273,8 @@ def create_account(employee: str, username: str, password: str, *, office: str =
                    telegram_id: int | None = None, self_service: bool = False,
                    registration_gps: dict | None = None, registration_ip: str = "",
                    registration_pc: dict | None = None,
-                   registration_device: dict | None = None, registration_channel="public", _connection=None) -> dict:
+                   registration_device: dict | None = None, registration_channel="public",
+                   password_digest: str | None = None, _connection=None) -> dict:
     """Завести аккаунт. Роль по умолчанию agent (сотрудник Хард/Софт).
     Руководителям/аналитику нужен внутренний номер пользователя (легаси-поле
     зовётся telegram_id, но Телеграм не используется): берётся из managers
@@ -290,9 +292,9 @@ def create_account(employee: str, username: str, password: str, *, office: str =
     if not USERNAME_RE.match(username):
         return {"ok": False, "error":
                 "Логин: 3–32 символа, латиница/цифры/._- , начинается с буквы или цифры."}
-    if not _valid_password(password or ""):
+    if password_digest is None and not _valid_password(password or ""):
         return {"ok": False, "error": "Пароль от 8 символов, с буквой и цифрой."}
-    password_hash = hash_password(password)
+    password_hash = hash_password(password) if password_digest is None else password_digest
     with (db.connect() if _connection is None else nullcontext(_connection)) as conn:
         if _connection is None: conn.execute("BEGIN IMMEDIATE")
         pc = None
@@ -325,8 +327,8 @@ def create_account(employee: str, username: str, password: str, *, office: str =
                                if db._name_key(r[0]) == db._name_key(employee)), "")
         if conn.execute("SELECT 1 FROM accounts WHERE username=?", (username,)).fetchone():
             return {"ok": False, "error": "Такой логин уже есть."}
-        if any(db._name_key(r["employee"]) == db._name_key(employee)
-               for r in conn.execute("SELECT employee FROM accounts")):
+        if any(employee_identity.same_person(conn, employee, row["employee"])
+               for row in conn.execute("SELECT employee FROM accounts")):
             return {"ok": False, "error": "Аккаунт этого сотрудника уже существует. Восстановите его доступ."}
         resolved_uid = int(telegram_id) if telegram_id is not None else None
         if role in PRIVILEGED and resolved_uid is None:

@@ -87,6 +87,7 @@ RESET_TABLES = {
     "account_logins",
     "account_approval_events",
     "account_phone_requests",  # unconsumed one-time approval codes cannot survive reset
+    "account_registration_emails", "account_registration_requests",
     # Версии клиентов и квитанции восстановления паролей — телеметрия и след
     # действующих аккаунтов этой установки: уходят вместе с ними. Неизрасходованное
     # разрешение на замену компьютера — та же одноразовая дверь, что коды телефона.
@@ -196,6 +197,7 @@ DELETE_ORDER = (
     "account_logins",
     "account_approval_events",
     "account_phone_requests",  # unconsumed one-time approval codes cannot survive reset
+    "account_registration_emails", "account_registration_requests",
     "account_client_versions", "account_password_reset_receipts", "account_reset_device_grants",
     "account_devices",
     "accounts",

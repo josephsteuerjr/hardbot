@@ -7,6 +7,7 @@ import os
 
 MANAGER_SESSION_ROLES = frozenset({'manager', 'full'})
 PROXY_HEADER = 'X-Rimborso-Login-Client'
+CLIENT_IP_HEADER = 'X-Rimborso-Login-Client-Ip'
 TRUSTED_PROXIES = frozenset(ip_address(s.strip()) for s in os.getenv('HARD_LOGIN_PROXY_PEERS', '').split(',') if s.strip())
 INTERNAL_NETWORKS = tuple(ip_network(s.strip()) for s in os.getenv('HARD_LOGIN_INTERNAL_NETWORKS', '').split(',') if s.strip())
 
@@ -35,18 +36,14 @@ def channel(request):
     return ('internal' if any(client in network for network in INTERNAL_NETWORKS) else 'public'), str(client)
 
 
-def client_ip(request):
-    """Адрес клиента по заголовку шлюза — или None, если его нет ровно один
-    или запрос пришёл не от доверенного шлюза. Канал здесь не решается:
-    ручкам защиты от перебора нужен адрес КОГО считают, а не адрес шлюза
-    (ревью 05.12: 20 чужих промахов закрывали смену пароля всему офису)."""
+def _header_client_ip(request, header):
     try:
         direct = ip_address(request.remote or '')
     except ValueError:
         return None
     if direct not in TRUSTED_PROXIES:
         return None
-    values = request.headers.getall(PROXY_HEADER, [])
+    values = request.headers.getall(header, [])
     if len(values) != 1:
         return None
     try:
@@ -56,6 +53,16 @@ def client_ip(request):
     if getattr(client, 'ipv4_mapped', None):
         client = client.ipv4_mapped
     return str(client)
+
+
+def authentic_client_ip(request):
+    """Адрес, который доверенный шлюз получил от прокси ИТ в X-Real-IP."""
+    return _header_client_ip(request, CLIENT_IP_HEADER)
+
+
+def client_ip(request):
+    """Прежний канал адреса клиента; остаётся запасным до обновления шлюза."""
+    return _header_client_ip(request, PROXY_HEADER)
 
 
 def init_schema(conn):

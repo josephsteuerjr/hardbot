@@ -385,7 +385,7 @@ def _manager_gate(request: web.Request) -> tuple[int, dict, list[str]]:
 
 
 # Чтение, которое безопаснику всё равно не положено: ссылки входа команды.
-_LEAD_ONLY_PATHS = frozenset({"/api/manager/app_links"})
+_LEAD_ONLY_PATHS = frozenset({"/api/manager/app_links", "/api/manager/registration"})
 
 
 def _json_error(cls, code: str, **extra):
@@ -5704,31 +5704,36 @@ def _login_channel(request):
     return channel
 
 
+async def _account_register_gate(request: web.Request) -> web.Response:
+    _login_channel(request)
+    stores = (_ADMIN_GATE_FAILS, _ADMIN_GATE_DEVICE_FAILS)
+    _admin_too_many_fails(request, stores)
+    body = await _json_object(request)
+    if body is None:
+        raise _json_error(web.HTTPBadRequest, 'body')
+    _login_device_fp(request, body)
+    _admin_auth_started(request, 'registration_gate', stores)
+    import account_registration
+    result = await asyncio.to_thread(account_registration.gate, body.get('email'))
+    return web.json_response(result, headers={'Cache-Control': 'no-store'})
+
+
 async def _account_register(request: web.Request) -> web.Response:
     channel = _login_channel(request)
-    _admin_too_many_fails(request)
-    try:
-        body = await request.json()
-    except Exception:
-        raise _json_error(web.HTTPBadRequest, "body")
-    if not isinstance(body, dict):
-        raise _json_error(web.HTTPBadRequest, "body")
-    result = await asyncio.to_thread(accounts.create_account,
-                                     str(body.get("employee") or ""),
-                                     str(body.get("username") or ""),
-                                     str(body.get("password") or ""), self_service=True,
-                                     registration_gps=body.get("gps"),
-                                     registration_ip=_admin_peer(request),
-                                     registration_channel=channel, registration_pc=body.get('pc_proof'),
-                                     registration_device=body.get('device') if body.get('audience')=='mobile' else None)
-    if not result.get("ok"):
-        _admin_auth_failed(request, scope="account")
-        return web.json_response(result, status=400)
-    await asyncio.to_thread(db.audit_access, 0, "account_self_register", result["username"],
-                            f"ip={_admin_peer(request)}")
-    if result.get('token'):
-        await _observe_client_version(request, token=result['token'], login=True)
-    return web.json_response({**result, "pending": True}, status=201)
+    stores = (_ADMIN_REGISTER_FAILS, _ADMIN_REGISTER_DEVICE_FAILS)
+    _admin_too_many_fails(request, stores)
+    body = await _json_object(request)
+    if body is None:
+        raise _json_error(web.HTTPBadRequest, 'body')
+    _login_device_fp(request, body)
+    _admin_auth_started(request, 'account', stores)
+    import account_registration
+    result = await asyncio.to_thread(account_registration.submit,
+                                     body.get('email'), body.get('username'), body.get('password'),
+                                     device=body.get('device'), channel=channel, ip=_admin_peer(request),
+                                     pc_proof=body.get('pc_proof'))
+    status = result.pop('http_status', 202 if result.get('ok') else 400)
+    return web.json_response(result, status=status, headers={'Cache-Control': 'no-store'})
 
 
 async def _account_pc_challenge(request):
@@ -5795,13 +5800,27 @@ async def _staff_tasks(request):
 
 
 async def _account_staff(request):
-    import staff_roster
-    with db.connect() as conn:
-        rows=staff_roster.candidates(conn)
-        privileged=accounts._privileged_names(conn)
-    return web.json_response({'ok':True,'employees':[
-        {'employee':r['employee'],'office':r['office'],'products':json.loads(r['products'])}
-        for r in rows if db._name_key(r['employee']) not in privileged]})
+    raise _json_error(web.HTTPForbidden, 'registration_requires_allowlist')
+
+
+async def _manager_registration(request: web.Request) -> web.Response:
+    uid, manager, team = await asyncio.to_thread(_manager_gate, request)
+    import account_registration
+    try:
+        if request.method == 'GET':
+            result = await asyncio.to_thread(account_registration.snapshot, uid, manager, team,
+                                             is_owner=(uid == ADMIN_ID))
+        else:
+            body = await _json_object(request)
+            if not body:
+                raise _json_error(web.HTTPBadRequest, 'body')
+            result = await asyncio.to_thread(account_registration.change, uid, body,
+                                             is_owner=(uid == ADMIN_ID), ip=_admin_peer(request))
+    except PermissionError as exc:
+        raise _json_error(web.HTTPForbidden, str(exc))
+    except ValueError as exc:
+        raise _json_error(web.HTTPBadRequest, str(exc))
+    return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
 
 async def _account_capabilities(request):
@@ -5860,7 +5879,8 @@ async def _account_login(request: web.Request) -> web.Response:
         body = {}
     if not isinstance(body, dict):
         body = {}
-    _admin_too_many_fails(request)   # тот же IP-счётчик, что у остальных дверей
+    _login_device_fp(request, body)
+    attempts = _admin_auth_started(request, 'account')
     device = body.get("device") if isinstance(body.get("device"), dict) else {}
     expected_uid = body.get("expected_uid")
     if expected_uid is not None and (isinstance(expected_uid, bool) or not isinstance(expected_uid, int)):
@@ -5874,10 +5894,8 @@ async def _account_login(request: web.Request) -> web.Response:
                                      audience=str(body.get("audience") or ""),
                                      pc_proof=body.get('pc_proof'),
                                      gps=body.get("gps") if isinstance(body.get("gps"), dict) else None)
-    if result.get("action") in ("bad", "locked"):
-        _admin_auth_failed(request, scope="account")
-    else:
-        _admin_auth_ok(request, scope="account")
+    if result.get("action") in ("ok", "ok_pending"):
+        _admin_auth_release(attempts)
     if result.get("action") in ("ok", "ok_pending"):
         await _observe_client_version(request, token=result['token'], login=True)
         return web.json_response(result)
@@ -5907,7 +5925,6 @@ async def _account_password(request: web.Request) -> web.Response:
     if not result.get("ok"):
         _admin_auth_failed(request, scope="account")
         return web.json_response(result, status=403)
-    _admin_auth_ok(request, scope="account")
     return web.json_response({"ok": True})
 
 
@@ -6047,6 +6064,22 @@ async def _manager_account_approve(request: web.Request) -> web.Response:
                                      gps_exception_reason=str(body.get('gps_exception_reason') or ''),
                                      gps_exception_minutes=body.get('gps_exception_minutes',60))
     return web.json_response(result, status=200 if result.get("ok") else 404)
+
+
+async def _manager_account_unlock(request: web.Request) -> web.Response:
+    uid, _mgr, _team = await asyncio.to_thread(_manager_gate, request)
+    body = await _json_object(request)
+    if not body:
+        raise _json_error(web.HTTPBadRequest, 'body')
+    import team_entry
+    try:
+        result = await asyncio.to_thread(team_entry.unlock, uid, body,
+                                         is_owner=(uid == ADMIN_ID), ip=_admin_peer(request))
+    except PermissionError as exc:
+        raise _json_error(web.HTTPForbidden, str(exc))
+    except ValueError as exc:
+        raise _json_error(web.HTTPBadRequest, str(exc))
+    return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
 
 async def _manager_account_reset(request: web.Request) -> web.Response:
@@ -6413,65 +6446,124 @@ def _admin(request: web.Request) -> None:
 # цикл «19 попыток мастер-ключа + одно открытие своей ссылки» давал бы с одного
 # адреса бесконечный перебор ключа и одноразовых кодов привязки.
 #
-# Одно исключение с 07.12.2026 (ревизия дверей без входа): ступень root_challenge —
-# без входа и пишет в базу — считает и УСПЕШНЫЕ запросы, своей пометкой: её единственная
-# «неудача» — неверный идентификатор, и одними неудачами предел не ставился.
+# Две ступени считают и УСПЕШНЫЕ запросы своими пометками: root_challenge пишет
+# в базу, а registration_gate ограничивает саму проверку адреса. Остальные двери
+# по-прежнему считают только неудачи. Оба окна — по адресу и по отпечатку.
 _ADMIN_FAILS: dict[str, list[tuple[float, str]]] = {}
+_ADMIN_DEVICE_FAILS: dict[str, list[tuple[float, str]]] = {}
+_ADMIN_GATE_FAILS: dict[str, list[tuple[float, str]]] = {}
+_ADMIN_GATE_DEVICE_FAILS: dict[str, list[tuple[float, str]]] = {}
+_ADMIN_REGISTER_FAILS: dict[str, list[tuple[float, str]]] = {}
+_ADMIN_REGISTER_DEVICE_FAILS: dict[str, list[tuple[float, str]]] = {}
 _ADMIN_FAIL_WINDOW = 300.0   # секунд
-_ADMIN_FAIL_LIMIT = 20       # неудач за окно с одного адреса
+_ADMIN_FAIL_LIMIT = 20       # неудач за окно с одного адреса и с одного отпечатка
 
 
 def _admin_peer(request: web.Request) -> str:
+    authentic = rollback_access.authentic_client_ip(request)
+    if authentic:
+        return authentic
     if request.get('login_ingress_peer'):
         return request['login_ingress_peer']
-    # pc_challenge / password / root_challenge не решают канал входа, но адрес
-    # клиента шлюз сообщает им тем же заголовком: считать промахи по нему, а не
-    # по адресу шлюза, за которым сидит вся компания.
-    if rollback_access.client_ip(request):
-        return rollback_access.client_ip(request)
+    # До обновления шлюза и на старом туннеле сохраняется прежний источник.
+    legacy = rollback_access.client_ip(request)
+    if legacy:
+        return legacy
     from trusted_proxy import peer
     return peer(request.remote or "?", request.headers.get("X-Forwarded-For") or "",
                 (db.get_setting("trusted_proxies") or "").split(","))
 
 
-def _admin_auth_ok(request: web.Request, scope: str = "admin") -> None:
-    """Удача снимает неудачи СВОЕЙ двери.
+def _login_device_fp(request: web.Request, body) -> None:
+    device = body.get('device') if isinstance(body, dict) else None
+    fingerprint = device.get('fp') if isinstance(device, dict) else ''
+    request['login_device_fp'] = (str(fingerprint or '').strip()[:256])
 
-    `scope="admin"` — доказано владение ключом/токеном устройства, прощаем всё.
-    `scope="app"` — доказано лишь то, что у человека живая ссылка входа: снимаем
-    только его же промахи по ссылкам, счётчик админских дверей не трогаем.
-    """
-    peer = _admin_peer(request)
-    if scope == "admin":
-        _ADMIN_FAILS.pop(peer, None)
-        return
-    rest = [f for f in _ADMIN_FAILS.get(peer, []) if f[1] != scope]
-    if rest:
-        _ADMIN_FAILS[peer] = rest
+
+def _failure_buckets(request: web.Request, stores=None):
+    address, device = stores or (_ADMIN_FAILS, _ADMIN_DEVICE_FAILS)
+    yield address, _admin_peer(request)
+    fingerprint = request.get('login_device_fp') or ''
+    if fingerprint:
+        yield device, fingerprint
+
+
+def _recent_failures(store, key, now):
+    fails = [f for f in store.get(key, []) if now - f[0] < _ADMIN_FAIL_WINDOW]
+    if fails:
+        store[key] = fails
     else:
-        _ADMIN_FAILS.pop(peer, None)
+        store.pop(key, None)
+    return fails
+
+
+def _admin_auth_ok(request: web.Request, scope: str = "admin") -> None:
+    """Удача снимает неудачи своей двери у адреса и у предъявленного устройства."""
+    for store, key in _failure_buckets(request):
+        if scope == "admin":
+            store.pop(key, None)
+            continue
+        rest = [f for f in store.get(key, []) if f[1] != scope]
+        if rest:
+            store[key] = rest
+        else:
+            store.pop(key, None)
 
 
 def _admin_auth_failed(request: web.Request, scope: str = "admin") -> None:
-    peer = _admin_peer(request)
     now = time.monotonic()
-    fails = [f for f in _ADMIN_FAILS.get(peer, []) if now - f[0] < _ADMIN_FAIL_WINDOW]
-    fails.append((now, scope))
-    _ADMIN_FAILS[peer] = fails
-    if len(_ADMIN_FAILS) > 1000:      # чтобы словарь не рос от случайного шума
-        for stale in [k for k, v in _ADMIN_FAILS.items()
-                      if not v or now - v[-1][0] > _ADMIN_FAIL_WINDOW]:
-            _ADMIN_FAILS.pop(stale, None)
+    for store, key in _failure_buckets(request):
+        fails = _recent_failures(store, key, now)
+        fails.append((now, scope))
+        store[key] = fails
+        if len(store) > 1000:
+            for stale in [k for k, v in store.items()
+                          if not v or now - v[-1][0] > _ADMIN_FAIL_WINDOW]:
+                store.pop(stale, None)
 
 
-def _admin_too_many_fails(request: web.Request) -> None:
-    peer = _admin_peer(request)
+def _admin_too_many_fails(request: web.Request, stores=None) -> None:
     now = time.monotonic()
-    fails = [f for f in _ADMIN_FAILS.get(peer, []) if now - f[0] < _ADMIN_FAIL_WINDOW]
-    _ADMIN_FAILS[peer] = fails
-    if len(fails) >= _ADMIN_FAIL_LIMIT:
-        raise web.HTTPTooManyRequests(text="too many attempts",
-                                      headers={"Retry-After": "60"})
+    for store, key in _failure_buckets(request, stores):
+        fails = _recent_failures(store, key, now)
+        if len(fails) >= _ADMIN_FAIL_LIMIT:
+            retry_after = max(60, int(_ADMIN_FAIL_WINDOW - (now - fails[0][0])) + 1)
+            raise web.HTTPTooManyRequests(text="too many attempts",
+                                          headers={"Retry-After": str(retry_after)})
+
+
+def _admin_auth_started(request: web.Request, scope: str, stores=None):
+    """Reserve both buckets synchronously before password work starts."""
+    now = time.monotonic()
+    prepared = []
+    for store, key in _failure_buckets(request, stores):
+        fails = _recent_failures(store, key, now)
+        if len(fails) >= _ADMIN_FAIL_LIMIT:
+            retry_after = max(60, int(_ADMIN_FAIL_WINDOW - (now - fails[0][0])) + 1)
+            raise web.HTTPTooManyRequests(text="too many attempts",
+                                          headers={"Retry-After": str(retry_after)})
+        prepared.append((store, key, fails))
+    marks = []
+    for store, key, fails in prepared:
+        entry = (now, scope)
+        fails.append(entry)
+        store[key] = fails
+        marks.append((store, key, entry))
+        if len(store) > 1000:
+            for stale in [k for k, v in store.items()
+                          if not v or now - v[-1][0] > _ADMIN_FAIL_WINDOW]:
+                store.pop(stale, None)
+    return marks
+
+
+def _admin_auth_release(marks) -> None:
+    """A successful login cancels only its own reservation, not older failures."""
+    for store, key, entry in marks:
+        rest = [item for item in store.get(key, []) if item is not entry]
+        if rest:
+            store[key] = rest
+        else:
+            store.pop(key, None)
 
 
 def _engineer(request: web.Request) -> dict:
@@ -8395,6 +8487,7 @@ def build_app(bot=None) -> web.Application:
     app.router.add_post("/api/agent/device/logout", _agent_device_logout)
     # Аккаунты «логин-пароль»
     app.router.add_post("/api/account/register", _account_register)
+    app.router.add_post("/api/account/register_gate", _account_register_gate)
     app.router.add_post('/api/account/gps_request',_account_gps_request)
     app.router.add_post('/api/account/pc_challenge',_account_pc_challenge)
     app.router.add_get('/api/account/staff',_account_staff)
@@ -8413,6 +8506,7 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/api/desktop/install-profile", transition_profile.handler, allow_head=False)
     app.router.add_post("/api/manager/account_approve", _manager_account_approve)
     app.router.add_post("/api/manager/account_reset", _manager_account_reset)
+    app.router.add_post("/api/manager/account_unlock", _manager_account_unlock)
     app.router.add_get("/api/manager/entry_profile", _manager_entry_profile)
     app.router.add_post("/api/manager/entry_revoke", _manager_entry_revoke)
     app.router.add_post("/api/manager/account_phone_request", _manager_phone_request)
@@ -8420,6 +8514,8 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/api/account/sessions", _account_sessions)
     app.router.add_post("/api/account/logout", _account_logout)
     app.router.add_get("/api/manager/entered", _manager_entered)
+    app.router.add_get("/api/manager/registration", _manager_registration)
+    app.router.add_post("/api/manager/registration", _manager_registration)
     app.router.add_get("/admin/accounts.json", _admin_accounts)
     app.router.add_post('/admin/account_action.json',_admin_account_action)
     app.router.add_post("/admin/account_approve.json", _admin_account_approve)

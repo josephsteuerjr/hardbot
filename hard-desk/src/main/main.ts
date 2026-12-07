@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { createHash } from "node:crypto";
 import { basename, dirname, extname, join, normalize, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { accountLogin, accountStaff, accountRegister, accountManagerLogin, call, callField, deviceName, enroll, enrollField, fieldIsEnrolled, flushCallQueue, logout, logoutField, setRevokedHandler, uploadField } from "./net";
+import { accountLogin, accountStaff, accountRegister, accountRegistrationGate, accountManagerLogin, call, callField, deviceName, enroll, enrollField, fieldIsEnrolled, flushCallQueue, logout, logoutField, setRevokedHandler, uploadField } from "./net";
 import { stopLegacyPult } from "./legacy";
 import { writeXlsx } from "./xlsx";
 import { local, startBackend } from "./local";
@@ -454,8 +454,11 @@ function wireIpc() {
       : { ok: false, status: 403, kind: "forbidden", text: "Вход сотрудника доступен только в Харде/Софте." });
   handle("hard:accountStaff", (_e, server: string) => MODE === "field" ? accountStaff(String(server || ""))
     : { ok: false, status: 403, text: "Создание профиля доступно в программе сотрудника." });
-  handle("hard:accountRegister", (_e, server: string, employee: string, username: string, password: string) =>
-    MODE === "field" ? accountRegister(String(server || ""), String(employee || ""), String(username || ""), String(password || ""))
+  handle("hard:accountRegistrationGate", (_e, server: string, email: string) =>
+    MODE === "field" ? accountRegistrationGate(String(server || ""), String(email || ""))
+      : { ok: false, status: 403, text: "Создание профиля доступно в программе сотрудника." });
+  handle("hard:accountRegister", (_e, server: string, email: string, username: string, password: string) =>
+    MODE === "field" ? accountRegister(String(server || ""), String(email || ""), String(username || ""), String(password || ""))
       : { ok: false, status: 403, text: "Создание профиля доступно в программе сотрудника." });
   handle("hard:accountManagerLogin", (_e, server: string, username: string, password: string) =>
     MODE === "manager" ? accountManagerLogin(String(server || ""), String(username || ""), String(password || ""))
