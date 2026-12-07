@@ -6,10 +6,10 @@
 //
 // Страница приходит своим протоколом hard://app — её же файлы лежат в out/ui.
 import { BrowserWindow, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, nativeTheme,
-  net as enet, protocol, screen, shell } from "electron";
+  net as enet, protocol, safeStorage, screen, shell } from "electron";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, dirname, extname, join, normalize, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { accountLogin, accountStaff, accountRegister, accountManagerLogin, call, callField, deviceName, enroll, enrollField, fieldIsEnrolled, flushCallQueue, logout, logoutField, setRevokedHandler, uploadField } from "./net";
 import { stopLegacyPult } from "./legacy";
@@ -23,6 +23,7 @@ import { checkUpdates, installUpdate, startUpdates, updateState } from "./update
 import { trustedUiUrl } from "./transport";
 import { grantFile, selectedLocalFile, uploadFile, openFile } from "./file-capabilities";
 import { resumeTransition } from "./transition";
+import { finishBackup, resetLogin } from "../setup/recovery";
 
 // Select the data home, then acquire the lock before copying encryption keys.
 let fixedInstance = true;
@@ -130,10 +131,26 @@ let trayMenu: BrowserWindow | null = null;
 let quitting = false;
 
 if (!(FIXED_PRODUCT ? fixedInstance : app.requestSingleInstanceLock())) {
-  app.quit();
+  app.exit(process.argv.includes("--hard-recovery-cleanup") ? 2 : 0);
 } else {
   app.on("second-instance", (_event, argv) => { if (!argv.includes("--tray")) show(); });
   app.whenReady().then(async () => {
+    if (process.argv.includes("--hard-recovery-cleanup")) {
+      const receipt = process.argv.find(arg => arg.startsWith("--hard-recovery-receipt="))?.slice("--hard-recovery-receipt=".length) || "";
+      try {
+        if (!FIXED_PRODUCT || FIXED_PRODUCT.id === "analyst" || !isAbsolute(receipt) || basename(receipt) !== "receipt.json") throw new Error("Некорректный запрос восстановления.");
+        const request = JSON.parse(readFileSync(receipt, "utf8"));
+        if (request.product !== FIXED_PRODUCT.id || request.status !== "prepared" || typeof request.operation_id !== "string" ||
+            resolve(String(request.source || "")) !== resolve(app.getPath("userData"))) throw new Error("Квитанция восстановления не относится к этому профилю.");
+        const result = resetLogin(app.getPath("userData"), FIXED_PRODUCT.id, bytes => safeStorage.decryptString(bytes));
+        finishBackup(receipt, result.keptWork);
+        app.exit(0);
+      } catch (error) {
+        try { finishBackup(receipt, false, String((error as Error)?.message || error)); } catch { /* prepared receipt remains for diagnosis */ }
+        app.exit(2);
+      }
+      return;
+    }
     await resumeTransition().then(note => { if (note) log("Переход с CRM: " + note + "."); },
       error => log("Переход с CRM: вход прежней программы не перенесён (" + String((error as Error)?.message || error).slice(0, 200) +
         "). Откройте вход по логину и паролю; данные прежней CRM сохранены."));
