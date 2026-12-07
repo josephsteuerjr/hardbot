@@ -79,7 +79,11 @@ def post_import(admin, path: str, body: dict, *, sheet: str, timeout: float = 18
             full_n = len(grid_delta.canonical(grid))
             delta_n = len(json.dumps(delta, ensure_ascii=False))
             if delta_n < full_n // 2:
-                log(f"Шлю разницей: {delta_n // 1024} КБ вместо {full_n // 1024} КБ")
+                # Слово владельца 07.12.2026: «там мгновенно отсылается, но потом применяется,
+                # так и надо писать». Прежняя строка читалась как «Шлюз разницы: 0 КБ».
+                size = f"{delta_n // 1024} КБ" if delta_n >= 1024 else "меньше 1 КБ"
+                log(f"Шлю только разницу с прошлой отправкой: {size} вместо {full_n // 1024} КБ"
+                    " — уходит мгновенно, сервер применяет следом")
                 slim = {k: v for k, v in body.items() if k != "sheets"}
                 slim["sheets_delta"] = delta
                 answer = admin("POST", path, slim, timeout=timeout)
