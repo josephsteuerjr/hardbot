@@ -7,13 +7,14 @@ import { createHash } from "node:crypto";
 import { FIXED_PRODUCT } from "../main/product";
 import { discoverProfiles, hasProfile, jsonFile, profilesAt, type OldProfile } from "../main/profile-discovery";
 import { importData } from "../main/migration";
+import { prepareBackup } from "./recovery";
 import { pathToFileURL } from "node:url";
 // Electron presents app.asar as a virtual directory. Copy its physical bytes
 // through original-fs when preparing the independent removal runtime.
 const rawFs = require("original-fs") as typeof import("node:fs");
 
 let win: BrowserWindow | null = null, busy = false, completed = false, removing = false;
-let target = "", candidates: OldProfile[] = [], profile = "", preview = false, automaticUpdate = false;
+let target = "", candidates: OldProfile[] = [], profile = "", preview = false, automaticUpdate = false, lastBackup = "";
 const product = FIXED_PRODUCT!;
 const helper = () => join(process.resourcesPath, "process-check.exe");
 const exeName = () => "hard-" + product.id + ".exe";
@@ -152,6 +153,7 @@ function boot(): void {
       return state();
     });
     ipcMain.handle("setup:apply", async (e, source: unknown) => { trusted(e); if (typeof source !== "string") return { ok: false }; return apply(source); });
+    ipcMain.handle("setup:recover", async e => { trusted(e); return apply("", true); });
     ipcMain.handle("setup:finish", (e, launch: unknown) => { trusted(e); if (busy) return false; if (completed && !removing && launch === true) { const p = spawn(join(target, exeName()), [], { detached: true, stdio: "ignore", windowsHide: true }); p.unref(); } app.quit(); return true; });
     ipcMain.on("setup:window", (e, action: string) => { if (e.sender !== win?.webContents) return; if (action === "minimize") win?.minimize(); if (action === "close" && !busy) app.quit(); });
     win.on("close", e => { if (busy) e.preventDefault(); });
@@ -165,11 +167,13 @@ function boot(): void {
   app.on("window-all-closed", () => app.quit());
 }
 function state() { return { name: product.name, version: app.getVersion(), removing, target, visible: win?.isVisible() ?? false, installed: existsSync(join(target, exeName())), current: hasProfile(profile, product.id),
-  candidates: candidates.map(c => ({ source: c.source, label: c.label, last: c.last, kind: c.kind })), preview, automaticUpdate }; }
+  candidates: candidates.map(c => ({ source: c.source, label: c.label, last: c.last, kind: c.kind })), preview, automaticUpdate,
+  canRecover: !removing && product.id !== "analyst" && existsSync(join(target, exeName())), backup: lastBackup }; }
 function progress(text: string) { win?.webContents.send("setup:progress", text); }
-async function apply(source: string): Promise<{ ok: boolean; message?: string }> {
+async function apply(source: string, recovery = false): Promise<{ ok: boolean; message?: string; backup?: string }> {
   if (busy || completed || preview) return { ok: false, message: preview ? "Это предварительный просмотр" : "Дождитесь окончания операции" };
   busy = true;
+  let recoveryBackup = "", recoveryReceipt = "";
   try {
     const candidate = source ? candidates.find(c => c.source === source) : null;
     if (source && (!candidate || hasProfile(profile, product.id))) throw new Error("Действующий вход уже сохранён. Перенос поверх него запрещён.");
@@ -177,6 +181,12 @@ async function apply(source: string): Promise<{ ok: boolean; message?: string }>
     if (!dataLocation || (!isAbsolute(dataLocation) && !/^\.\.(?:[\\/]|$)/.test(dataLocation)))
       throw new Error("Папка программы содержит рабочий профиль. Для сохранения данных нужна другая папка программы.");
     const payload = join(process.resourcesPath, "application-installer.exe");
+    if (recovery) {
+      if (removing || product.id === "analyst") throw new Error("Восстановление недоступно для этой операции.");
+      checkRoot(target);
+      const registered = registration();
+      if (!registered || resolve(registered).toLowerCase() !== resolve(target).toLowerCase()) throw new Error("Установленная программа не совпадает с записью Windows. Восстановление остановлено.");
+    }
     if (removing) checkRoot(target);
     else {
       progress("Проверяем файл установки…");
@@ -186,7 +196,15 @@ async function apply(source: string): Promise<{ ok: boolean; message?: string }>
         throw new Error("Установщик повреждён. Используйте новую копию файла.");
     }
     await closeApplication(target,exeName());
-    if (removing) {
+    if (recovery) {
+      progress("Сохраняем резервную копию профиля…");
+      const saved = prepareBackup(profile, product.id as "hard" | "soft" | "manager",
+        process.env.HARD_SETUP_QA_RECOVERY || join(process.env.LOCALAPPDATA || "", "Hard", "recovery"));
+      recoveryBackup = saved.backup;
+      recoveryReceipt = saved.receipt;
+      lastBackup = saved.backup;
+    }
+    if (removing || recovery) {
       progress("Удаляем программу…");
       // Run an independent copy with NSIS's explicit _?= root. Otherwise the
       // uninstaller relaunches itself and its first process may exit early.
@@ -196,7 +214,8 @@ async function apply(source: string): Promise<{ ok: boolean; message?: string }>
       for (let i = 0; i < 100 && existsSync(join(target, exeName())); i++) await new Promise(r => setTimeout(r, 200));
       if (code !== 0 || existsSync(join(target, exeName())) || registration()) throw new Error("Удаление не завершено. Настройки сохранены; повторите операцию.");
       removeFormerShortcuts();
-    } else {
+    }
+    if (!removing) {
       progress("Устанавливаем " + product.name + "…");
       // electron-updater passes --force-run to the OUTER wizard. Forward it
       // to NSIS, which owns launching the installed executable after replacement.
@@ -207,7 +226,13 @@ async function apply(source: string): Promise<{ ok: boolean; message?: string }>
       removeFormerShortcuts();
       if (candidate) { progress("Переносим выбранные настройки…"); importData(candidate.source, profile, product.id); }
     }
-    completed = true; return { ok: true };
-  } catch (error) { return { ok: false, message: (error as Error).message }; }
+    if (recovery) {
+      progress("Сбрасываем старый вход в новой версии…");
+      const code = await execute(join(target, exeName()), ["--hard-recovery-cleanup", "--hard-recovery-receipt=" + recoveryReceipt], 60000);
+      const receipt = jsonFile(recoveryReceipt);
+      if (code !== 0 || receipt?.status !== "completed") throw new Error(String(receipt?.error || "Новая версия не подтвердила сброс входа. Профиль и резервная копия сохранены."));
+    }
+    completed = true; return { ok: true, backup: recoveryBackup || undefined };
+  } catch (error) { return { ok: false, message: (error as Error).message + (recoveryBackup ? " Резервная копия: " + recoveryBackup : "") }; }
   finally { busy = false; }
 }

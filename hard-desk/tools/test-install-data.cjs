@@ -16,6 +16,7 @@ const fixtures={
   [draftName]:JSON.stringify({fields:{'c-comment':{value:'Synthetic unsent draft',checked:false}},touched:['soft_comment']}),
 };
 if(process.env.HARD_INSTALL_QA_FIELD_ONLY==='1')delete fixtures['device.key'];
+if(process.env.HARD_INSTALL_QA_NO_TOKEN==='1'){delete fixtures['field.key'];delete fixtures['device.key'];}
 app.whenReady().then(()=>{
   trace('ready');
   try{

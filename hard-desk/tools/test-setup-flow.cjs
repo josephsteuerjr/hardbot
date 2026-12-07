@@ -5,14 +5,14 @@ const {spawn,spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'../..'),desk=path.join(root,'hard-desk'),base=path.join(root,'_local/installer-custom-2026-10-13/flow-qa');fs.mkdirSync(base,{recursive:true});const lab=fs.mkdtempSync(path.join(base,'run-'));
 const sourceRoot=fs.mkdtempSync(path.join(os.homedir(),'Downloads','Софт — QA перенос '));
 const source=path.join(sourceRoot,'data'),target=path.join(lab,'папка с пробелами','program'),data=path.join(lab,'new-data');fs.mkdirSync(source);fs.mkdirSync(data,{recursive:true});
-const env={...process.env,HARD_SETUP_QA_DATA:data,HARD_USER_DATA:data};delete env.ELECTRON_RUN_AS_NODE;
+const env={...process.env,HARD_SETUP_QA_DATA:data,HARD_SETUP_QA_RECOVERY:path.join(lab,'recovery'),HARD_USER_DATA:data};delete env.ELECTRON_RUN_AS_NODE;
 const version=JSON.parse(fs.readFileSync(path.join(desk,'package.json'),'utf8')).version;
 const outer=path.join(desk,`setup-qa/soft/soft-${version}-setup.exe`);
 const frontend=path.join(desk,'setup-build/qa-soft/outer/win-unpacked/hard-setup-soft.exe');
 const processes=[];let socket=null;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function run(exe,args,extra={},timeout=120000){const r=spawnSync(exe,args,{env:{...env,...extra},windowsHide:true,encoding:'utf8',timeout});if(r.error)throw r.error;assert.equal(r.status,0,(r.stderr||'').slice(-500));return r;}
-function fixture(dir,make){run(process.execPath,[path.join(desk,'tools/run-electron-test.cjs'),path.join(desk,'tools/test-install-data.cjs')],{HARD_INSTALL_QA_DATA:dir,HARD_INSTALL_QA_MAKE:make?'1':'0',HARD_INSTALL_QA_FIELD_ONLY:'1'},30000);}
+function fixture(dir,make,noToken=false){run(process.execPath,[path.join(desk,'tools/run-electron-test.cjs'),path.join(desk,'tools/test-install-data.cjs')],{HARD_INSTALL_QA_DATA:dir,HARD_INSTALL_QA_MAKE:make?'1':'0',HARD_INSTALL_QA_FIELD_ONLY:'1',HARD_INSTALL_QA_NO_TOKEN:noToken?'1':'0'},30000);}
 function hashes(dir){return Object.fromEntries(fs.readdirSync(dir).filter(n=>n.endsWith('.key')||n.endsWith('.bin')).map(n=>[n,crypto.createHash('sha256').update(fs.readFileSync(path.join(dir,n))).digest('hex')]));}
 function launch(exe,args,extra={}){const p=spawn(exe,args,{env:{...env,...extra},windowsHide:false,stdio:'ignore'});processes.push(p);return p;}
 async function cdp(port){
@@ -50,7 +50,7 @@ async function quitApp(port,p){
  const applied=await remote.evaluate('window.setup.apply('+JSON.stringify(source)+')');assert.equal(applied.ok,true,applied.message);assert.ok(fs.existsSync(path.join(target,'hard-soft.exe')));assert.deepEqual(hashes(source),protectedSource);assert.deepEqual(hashes(data),protectedSource);fixture(data,false);
  console.log('QA: selected source installed and decrypted.');
  await remote.evaluate('setTimeout(()=>window.setup.finish(false),100);true');remote.close();await closed(wizard);
- const executable=path.join(target,'hard-soft.exe');const before=hashes(data);
+ const executable=path.join(target,'hard-soft.exe');let before=hashes(data);
  const testActive=process.env.HARD_SETUP_QA_SKIP_ACTIVE!=='1';
  if(testActive){const active=launch(executable,['--tray','--inspect=23473']);await pause(3500);assert.equal(active.exitCode,null);
  let running=spawnSync(path.join(target,'resources/process-check.exe'),[target,'hard-soft.exe'],{windowsHide:true,timeout:10000});assert.equal(running.status,2);
@@ -63,11 +63,25 @@ async function quitApp(port,p){
  // Verify the actual public SFX argument pass-through, including unquoted /D.
  run(outer,['/S','/D='+target],{},180000);assert.ok(fs.existsSync(executable));assert.deepEqual(hashes(data),before);fixture(data,false);
  console.log('QA: actual SFX silent reinstall passed; active-app test '+(testActive?'included.':'separate.'));
+ const recoveryBefore=hashes(data),workBefore=Object.fromEntries(Object.entries(recoveryBefore).filter(([name])=>name==='calls-pending.bin'||name.startsWith('draft-')));
+ wizard=launch(frontend,['/D='+target,'--remote-debugging-port=23474']);remote=await cdp(23474);
+ assert.equal(await remote.evaluate('window.setup.state().then(s=>s.canRecover)'),true);
+ await remote.evaluate("document.querySelector('#recover').click();true");await remote.screenshot('recovery-confirm.png');
+ const recovered=await remote.evaluate('window.setup.recover()');assert.equal(recovered.ok,true,recovered.message);assert.ok(recovered.backup);
+ assert.ok(fs.existsSync(executable));assert.equal(fs.existsSync(path.join(data,'field.key')),false);
+ const resetSettings=JSON.parse(fs.readFileSync(path.join(data,'settings.json'),'utf8'));
+ assert.equal(resetSettings.fieldDevice.telegram_id,101);assert.equal(resetSettings.fieldDevice.username,undefined);assert.equal(resetSettings.fieldDevice.loginChannel,undefined);
+ const afterRecovery=hashes(data),workAfter=Object.fromEntries(Object.entries(afterRecovery).filter(([name])=>name==='calls-pending.bin'||name.startsWith('draft-')));
+ assert.deepEqual(workAfter,workBefore);assert.ok(fs.existsSync(path.join(recovered.backup,'receipt.json')));
+ assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(recovered.backup,'profile','field.key'))).digest('hex'),recoveryBefore['field.key']);
+ assert.equal(fs.existsSync(path.join(data,'cache')),false);fixture(data,false,true);before=afterRecovery;
+ await remote.evaluate('setTimeout(()=>window.setup.finish(false),100);true');remote.close();await closed(wizard);
+ console.log('QA: recovery reset the login, reinstalled the product and preserved work plus a verified backup.');
  wizard=launch(executable,['--hard-uninstall','--remote-debugging-port=23472']);remote=await cdp(23472);
  const removing=await remote.evaluate('window.setup.state()');assert.equal(removing.removing,true);assert.equal(path.resolve(removing.target),target);await remote.screenshot('uninstall.png');
- const removed=await remote.evaluate('window.setup.apply("")');assert.equal(removed.ok,true,removed.message);assert.equal(fs.existsSync(executable),false);assert.deepEqual(hashes(data),before);fixture(data,false);
+ const removed=await remote.evaluate('window.setup.apply("")');assert.equal(removed.ok,true,removed.message);assert.equal(fs.existsSync(executable),false);assert.deepEqual(hashes(data),before);fixture(data,false,true);
  await remote.evaluate('setTimeout(()=>window.setup.finish(false),100);true');remote.close();
- fs.writeFileSync(path.join(lab,'RESULTS.json'),JSON.stringify({qaProductId:true,realIpc:true,folderWithSpaces:true,selectedProfileImported:true,realDpapi:true,sourceUnchanged:true,activeAppClosedByWizard:testActive?'passed':'separately tested',silentSfxReinstall:true,customUninstall:true,keysQueueDraftPreserved:true},null,2));
+ fs.writeFileSync(path.join(lab,'RESULTS.json'),JSON.stringify({qaProductId:true,realIpc:true,folderWithSpaces:true,selectedProfileImported:true,realDpapi:true,sourceUnchanged:true,activeAppClosedByWizard:testActive?'passed':'separately tested',silentSfxReinstall:true,recoveryResetAndReinstall:true,recoveryBackupVerified:true,customUninstall:true,keysQueueDraftPreserved:true},null,2));
  fs.copyFileSync(path.join(lab,'RESULTS.json'),path.join(base,'RESULTS.json'));fs.writeFileSync(path.join(base,'LATEST.json'),JSON.stringify({lab}));
  console.log('Real custom installer QA passed: source migration, DPAPI, spaced path, SFX silent reinstall and custom removal with preserved work.');
 })().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{
