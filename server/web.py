@@ -1461,6 +1461,7 @@ async def _note_add(request: web.Request) -> web.Response:
     договор с таким номером вообще существует.
     """
     uid, emp = await asyncio.to_thread(_auth, request)
+    _require_field_write(uid)      # ревизия 07.12.2026: «только смотреть» не пишет и заметки
     body = await _body(request)
     text = (body.get("text") or "").strip()
     if not text:
@@ -1487,6 +1488,7 @@ async def _notes(request: web.Request) -> web.Response:
 
 async def _note_delete(request: web.Request) -> web.Response:
     uid, _ = await asyncio.to_thread(_auth, request)
+    _require_field_write(uid)
     body = await _body(request)
     try:
         nid = int(body.get("id"))
@@ -1781,6 +1783,7 @@ async def _track(request: web.Request) -> web.Response:
     Идемпотентна по (session_id, ts): в поле сеть рвётся, и клиент переотправляет
     одну и ту же пачку — дублей это не создаёт."""
     uid, emp = await asyncio.to_thread(_auth, request)
+    _require_field_write(uid)
     try:
         body = await request.json()
     except Exception:                                  # noqa: BLE001
@@ -5812,6 +5815,10 @@ async def _account_root_challenge(request):
     import root_bootstrap
     try: result=await asyncio.to_thread(root_bootstrap.challenge,str((body or {}).get('operation_id') or ''))
     except ValueError: raise _json_error(web.HTTPBadRequest,'operation_id')
+    # Успех тоже считается (своей пометкой): каждый запрос этой ступени пишет в базу,
+    # а её единственная «неудача» — неверный идентификатор. Ревизия дверей без входа
+    # 07.12.2026: иначе дверь без входа писала в базу без всякого предела.
+    _admin_auth_failed(request,scope='root_challenge')
     return web.json_response(result)
 
 
@@ -6569,7 +6576,13 @@ async def _ops_page(request: web.Request) -> web.Response:
 
 
 async def _ops_approve_page(request: web.Request) -> web.Response:
-    """Static mobile form only; all account data/actions use operator-gated APIs."""
+    """Static mobile form only; all account data/actions use operator-gated APIs.
+
+    В строгом режиме страница мертва: код оператора не обменивается на токен, а ручки
+    панели пускают только личный аккаунт. Ревизия дверей без входа 07.12.2026 — как
+    остальные двери прежнего входа, она отвечает «убрано»."""
+    if account_policy.strict():
+        raise _json_error(web.HTTPGone, "legacy_cutover")
     return web.Response(text=ops_panel.approval_page(), content_type="text/html", charset="utf-8")
 
 

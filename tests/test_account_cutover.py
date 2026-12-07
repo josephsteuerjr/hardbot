@@ -377,12 +377,6 @@ def test_cutover_outbox_records_three_explicit_skips_not_uncertain(world):
     assert {r["kind"] for r in attempts} == {db.PUSH_GROUP, db.PUSH_VISIT, db.PUSH_REPORT_CHAT}
 
 
-def test_mobile_approval_page_static_without_account_data(world):
-    status, page = http("GET", "/ops/approve")
-    assert status == 200 and "<!doctype html" in page.lower()
-    assert EMP not in page and "CUT-1" not in page
-
-
 def test_old_account_without_uid_resolves_unambiguously_before_reset(world):
     code = db.create_app_link(STAFF)
     old = db.redeem_app_link(code)
