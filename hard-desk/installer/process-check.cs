@@ -49,6 +49,7 @@ class ProcessCheck {
         // built since 30.11 also keep it under the Uninstall key.
         using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64)) {
           var path = "";
+          string uninstall = "", displayVersion = "";
           bool present = false;
           using (var install = hive.OpenSubKey("Software\\" + args[1])) {
             present = install != null;
@@ -59,7 +60,8 @@ class ProcessCheck {
               present = present || key != null;
               path = key == null ? "" : Convert.ToString(key.GetValue("InstallLocation", ""));
               if (String.IsNullOrWhiteSpace(path) && key != null) {
-                var uninstall = Convert.ToString(key.GetValue("UninstallString", ""));
+                uninstall = Convert.ToString(key.GetValue("UninstallString", ""));
+                displayVersion = Convert.ToString(key.GetValue("DisplayVersion", ""));
                 var match = System.Text.RegularExpressions.Regex.Match(uninstall,
                   @"^\s*(?:""(?<file>[^""]+\.exe)""|(?<file>.+?\.exe))(?:\s|$)",
                   System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -67,7 +69,7 @@ class ProcessCheck {
               }
             }
           if (!Directory.Exists(path)) path = "";
-          File.WriteAllText(args[2], new JavaScriptSerializer().Serialize(new { path = path, present = present }), new UTF8Encoding(false)); return 0;
+          File.WriteAllText(args[2], new JavaScriptSerializer().Serialize(new { path = path, present = present, uninstall = uninstall, display_version = displayVersion }), new UTF8Encoding(false)); return 0;
         }
       }
       if (args.Length == 2 && args[0] == "unregister") {
@@ -100,6 +102,14 @@ class ProcessCheck {
         obj["token_protection"] = "windows-dpapi";
         File.WriteAllText(args[2], json.Serialize(obj), new UTF8Encoding(false)); return 0;
       }
+      if (args.Length == 2 && args[0] == "version") {
+        if (!File.Exists(args[1])) return 3;
+        var info = FileVersionInfo.GetVersionInfo(args[1]);
+        Console.Write(new JavaScriptSerializer().Serialize(new { file_version = info.FileVersion, product_version = info.ProductVersion }));
+        return 0;
+      }
+      if (args.Length == 3 && args[0] == "kill")
+        return EndByForce(Path.Combine(args[1], args[2]), Path.Combine(args[1], "resources", "backend", "hard-backend.exe"));
       bool close = args.Length == 3 && args[0] == "close";
       if (!close && args.Length != 2) return 3;
       return CheckApplication(args[close ? 1 : 0], args[close ? 2 : 1], close);
@@ -206,7 +216,7 @@ class ProcessCheck {
       using (process) {
         try {
           if (process.SessionId==session && !process.HasExited &&
-              String.Equals(ImageName(process),executable,StringComparison.OrdinalIgnoreCase))
+              String.Equals(ImageName(process).Replace('/','\\'),executable.Replace('/','\\'),StringComparison.OrdinalIgnoreCase))
             running.Add((uint)process.Id);
         } catch (InvalidOperationException) {} catch (System.ComponentModel.Win32Exception) {
           if (!process.HasExited) throw;
